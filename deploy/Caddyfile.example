@@ -1,0 +1,10 @@
+# Caddy in front of Facets: automatic HTTPS and a reverse proxy.
+# WebSocket (/ws/rt/…) and server-sent events (/events) work through reverse_proxy without
+# extra configuration: Caddy passes the upgrade through and does not buffer streaming
+# responses. Set PUBLIC_URL=https://facets.example.com for the app so that its origin
+# check, cookies (Secure) and Content-Security-Policy match this address.
+
+facets.example.com {
+	encode zstd gzip
+	reverse_proxy 127.0.0.1:8080
+}

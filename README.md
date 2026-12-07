@@ -1,0 +1,161 @@
+# Facets
+
+Facets is a self-hosted team workspace. Spaces, documents and tables live in one
+sidebar tree and share one data model.
+
+- **Documents** are edited together in real time, with carets and presence.
+- **Tables** have typed columns, relations between tables, inline editing, sorting,
+  filtering and a row page with rich-text fields.
+- **Live updates:** changes appear for everyone without a reload.
+- **Sharing** works on any space, document, table or row, for users and groups.
+- Also included: a draft → review → approved workflow, full-text search, a quick-open
+  palette (`Ctrl/Cmd+K`), an activity list per object, and a trash with restore.
+
+It is one Rust binary with the web assets and database migrations built in, plus
+PostgreSQL 18. Row-level security in the database enforces permissions.
+
+## Requirements
+
+- PostgreSQL 18.
+- Docker with Compose, or the release binary and a systemd host.
+- Building from source needs Rust (stable, edition 2024) and Node.js 22 or later.
+
+## Quick start with Compose
+
+```sh
+cp .env.example deploy/.env        # set the three passwords and PUBLIC_URL
+docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml exec app facets migrate
+docker compose -f deploy/compose.yaml exec app facets set-password system
+```
+
+Open `PUBLIC_URL` (by default http://localhost:8080). Sign in as `system` with the password
+you just set. This is the master account. It creates users and groups under **Users and
+groups** in the account menu.
+
+On first start with an empty volume, `deploy/init-db.sh` creates the roles, the database
+and the schema:
+
+- `facets_owner` owns the schema and runs the migrations.
+- `facets_app` is the application role and is subject to row-level security.
+
+Because `MIGRATE_DATABASE_URL` is set in the Compose file, `facets serve` also applies
+pending migrations when it starts.
+
+For HTTPS, put a reverse proxy in front. `deploy/Caddyfile.example` is a complete Caddy
+configuration. WebSocket and server-sent events pass through it without extra settings.
+Set `PUBLIC_URL` to the `https://` address so that cookies are marked `Secure` and the
+origin check matches.
+
+## Running without Docker
+
+1. Build the binary with `npm ci && npm run build && cargo build --release`. The result is
+   `target/release/facets`.
+2. As a superuser, run `deploy/init-db.sh` with `FACETS_OWNER_PASSWORD` and
+   `FACETS_APP_PASSWORD` set.
+3. Install the systemd unit from `deploy/facets.service`. Its header comment lists the
+   steps.
+
+The command line:
+
+```
+facets serve                  run the server
+facets migrate                apply pending migrations (needs MIGRATE_DATABASE_URL)
+facets set-password <user>    set a password; reads it from the terminal, or stdin if piped
+```
+
+`facets serve` handles `SIGTERM` gracefully. It stops accepting connections, saves open
+documents, closes WebSocket and event streams, and exits. `GET /healthz` answers `200 ok`.
+
+## Configuration
+
+All configuration comes from the environment. `.env.example` documents every variable.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATABASE_URL` | required | Connection as the application role `facets_app` |
+| `MIGRATE_DATABASE_URL` | unset | Connection as the owner `facets_owner`. Required by `migrate`. When set, `serve` migrates on start |
+| `BIND_ADDR` | `0.0.0.0:8080` | Listen address |
+| `PUBLIC_URL` | `http://localhost:8080` | The address users open. Used for the origin check, `Secure` cookies and the CSP |
+| `SESSION_TTL_DAYS` | `14` | Sliding session lifetime |
+| `LOG_FORMAT` | `text` | `text` or `json` |
+| `DB_MAX_CONNECTIONS` | `20` | Pool size |
+
+## Single instance
+
+**Run exactly one Facets process per database.** Collaborative editing rooms live in the
+memory of that process. Two instances against the same database would edit the same
+document in separate rooms, and one would overwrite the other's saves. Do not scale the
+`app` service and do not put a load balancer across several copies. One process serves a
+team comfortably. For availability, rely on a quick restart; documents are saved two
+seconds after the last change and on shutdown.
+
+## Backup and restore
+
+All state is in PostgreSQL, so back up the `facets` database.
+
+```sh
+# backup (custom format, compressed)
+docker compose -f deploy/compose.yaml exec -T db \
+  pg_dump -U facets_owner -d facets -Fc > facets-$(date +%F).dump
+
+# restore into an empty database created by init-db.sh
+docker compose -f deploy/compose.yaml stop app
+docker compose -f deploy/compose.yaml exec -T db \
+  pg_restore -U facets_owner -d facets --clean --if-exists --no-owner --role=facets_owner < facets-2026-12-01.dump
+docker compose -f deploy/compose.yaml start app
+```
+
+Stop the app during a restore so that no open document saves over restored state.
+
+## Upgrading
+
+1. Take a backup.
+2. Run `git pull` (or fetch the new release), then
+   `docker compose -f deploy/compose.yaml up -d --build`.
+3. Run `docker compose -f deploy/compose.yaml exec app facets migrate`. With
+   `MIGRATE_DATABASE_URL` set, the new process has already migrated on start.
+
+The server refuses to start while migrations are pending and it has no owner connection to
+apply them. Migrations are versioned and are applied once each.
+
+## Development
+
+```
+scripts/dev-db.sh                 start PostgreSQL 18 (local binaries or a container); prints the environment
+cargo run -- migrate              apply sql/0*.sql
+cargo run -- set-password system  set the master password
+npm run build                     type-check and bundle web/ into static/dist/
+cargo run -- serve                run the server (rebuild after npm run build: assets are embedded)
+cargo test                        unit and integration tests (each test gets a fresh database)
+npm run e2e                       Playwright end-to-end tests
+```
+
+The layout of the code:
+
+- `src/` holds the server: Axum, maud templates, htmx and sqlx.
+- `web/` holds the browser code: the shell, the Tiptap editor island and the Tabulator grid
+  island.
+- `sql/` holds the migrations.
+- `implementation.md` is the specification.
+
+## Verification
+
+```sh
+TEST_ADMIN_URL=postgres://postgres@localhost:5455/postgres scripts/verify.sh
+```
+
+The script runs these steps and stops at the first failure:
+
+1. Formatting, clippy, and the front-end type-check and bundle.
+2. A fresh database with the migrations and `sql/99_smoke.sql`.
+3. All Rust tests.
+4. The Playwright tests against a freshly started server.
+5. A container build: Docker, or Podman when Docker is missing. It prints `DOCKER SKIPPED`
+   when neither is available.
+
+It prints `VERIFY OK` as its last line only when every step passed.
+
+## Licences
+
+The icons are from [Lucide](https://lucide.dev) under the ISC licence (`web/icons/LICENSE`).

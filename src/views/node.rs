@@ -308,7 +308,7 @@ pub fn move_dialog(
         };
         html! {
             li class="picker-item" style={"--depth:" (depth)} data-title=(p.title.to_lowercase()) {
-                button type="button" class="picker-row" name="container" value=(p.id)
+                button type="submit" class="picker-row" name="container" value=(p.id)
                     disabled[disabled] title=[(!reason.is_empty()).then_some(reason)] {
                     (icon(facet_icon_name(&p.facet)))
                     span class="truncate" { (display_title(&p.title)) }

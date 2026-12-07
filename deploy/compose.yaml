@@ -1,0 +1,52 @@
+# Facets with PostgreSQL 18. Copy .env.example to .env next to this file and set the
+# passwords and PUBLIC_URL, then:
+#   docker compose -f deploy/compose.yaml up -d --build
+#   docker compose -f deploy/compose.yaml exec app facets migrate
+#   docker compose -f deploy/compose.yaml exec app facets set-password system
+# Facets is a single process: never run more than one replica of "app".
+
+name: facets
+
+services:
+  db:
+    image: docker.io/library/postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      FACETS_OWNER_PASSWORD: ${FACETS_OWNER_PASSWORD:?set FACETS_OWNER_PASSWORD in .env}
+      FACETS_APP_PASSWORD: ${FACETS_APP_PASSWORD:?set FACETS_APP_PASSWORD in .env}
+    volumes:
+      # PostgreSQL 18 images keep their data under /var/lib/postgresql/18/...
+      - pgdata:/var/lib/postgresql
+      # Runs once, on first start with an empty volume: roles, database, schema.
+      - ./init-db.sh:/docker-entrypoint-initdb.d/10-facets.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d facets"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: facets:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://facets_app:${FACETS_APP_PASSWORD}@db:5432/facets
+      # Used by "facets migrate"; when set, "facets serve" also applies pending migrations.
+      MIGRATE_DATABASE_URL: postgres://facets_owner:${FACETS_OWNER_PASSWORD}@db:5432/facets
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+      BIND_ADDR: 0.0.0.0:8080
+      SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-14}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-20}
+    ports:
+      - "${FACETS_PORT:-8080}:8080"
+    stop_grace_period: 30s
+
+volumes:
+  pgdata:

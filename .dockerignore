@@ -1,0 +1,11 @@
+target
+node_modules
+static/dist
+.devdb
+e2e/test-results
+e2e/report
+playwright-report
+test-results
+.env
+deploy/.env
+*.tmp.mjs

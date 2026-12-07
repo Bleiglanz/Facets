@@ -95,6 +95,13 @@ function autosize(el: HTMLTextAreaElement) {
   el.style.height = el.scrollHeight + "px";
 }
 
+/** Moves the focus from the title into the body editor, once it has mounted. */
+function focusBody(tries = 50) {
+  const editor = document.querySelector<HTMLElement>("#page .editor-host.is-ready .ProseMirror");
+  if (editor) editor.focus();
+  else if (tries > 0 && document.querySelector("#page .editor-host")) setTimeout(() => focusBody(tries - 1), 100);
+}
+
 function initTitles(root: ParentNode) {
   for (const el of $$<HTMLTextAreaElement>("textarea[data-title-input]", root)) {
     autosize(el);
@@ -126,8 +133,7 @@ function initTitles(root: ParentNode) {
       if (ev.key === "Enter") {
         ev.preventDefault();
         void save();
-        const editor = document.querySelector<HTMLElement>("#page .ProseMirror");
-        editor?.focus();
+        focusBody();
       }
     });
   }
@@ -439,6 +445,17 @@ function init() {
       if (document.documentElement.classList.contains("drawer-open")) closeDrawer();
       else if (!document.querySelector("dialog[open]") && document.querySelector("#panel-root .panel.is-open")) closePanel();
     }
+  });
+
+  // Move dialog: Enter in the filter picks the only enabled match, never an arbitrary row.
+  document.addEventListener("keydown", (ev) => {
+    const input = ev.target as HTMLElement;
+    if (ev.key !== "Enter" || !input.matches?.("[data-picker-filter]")) return;
+    ev.preventDefault();
+    const rows = $$<HTMLButtonElement>(".picker-row:not([disabled])", input.closest("dialog")!).filter(
+      (b) => !b.closest(".picker-item[hidden]") && (b.closest<HTMLElement>(".picker-item")!.dataset.title || "").includes((input as HTMLInputElement).value.trim().toLowerCase()),
+    );
+    if (rows.length === 1) rows[0].click();
   });
 
   // Move dialog: filter the picker.

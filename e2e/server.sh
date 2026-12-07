@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Starts the server for the end-to-end tests on a fresh database (facets_e2e), with the
+# master password set. Needs TEST_ADMIN_URL (superuser) and a built front end.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+PORT="${E2E_PORT:-8091}"
+while IFS= read -r line; do export "${line?}"; done < <(scripts/fresh-db.sh facets_e2e)
+cargo build --quiet --bin facets
+target/debug/facets migrate
+printf '%s\n' "${E2E_MASTER_PASSWORD:-master-password-123}" | target/debug/facets set-password system
+export RUST_LOG="${RUST_LOG:-warn}"
+export PUBLIC_URL="http://127.0.0.1:$PORT" BIND_ADDR="127.0.0.1:$PORT" LOG_FORMAT=text
+exec target/debug/facets serve

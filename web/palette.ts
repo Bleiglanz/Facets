@@ -122,7 +122,15 @@ export function openPalette(navigate: (url: string) => void) {
       open(a, false);
     }
   });
+  let lastX = -1;
+  let lastY = -1;
   d.addEventListener("mousemove", (ev) => {
+    // Only a real pointer movement changes the selection, not results moving under it.
+    if (ev.clientX === lastX && ev.clientY === lastY) return;
+    const first = lastX < 0;
+    lastX = ev.clientX;
+    lastY = ev.clientY;
+    if (first) return;
     const a = (ev.target as HTMLElement).closest<HTMLAnchorElement>(".palette__item");
     if (a) select(items().indexOf(a));
   });

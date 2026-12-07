@@ -1,0 +1,42 @@
+# systemd unit for running Facets without Docker.
+#   install -m 0755 target/release/facets /usr/local/bin/facets
+#   useradd --system --no-create-home --shell /usr/sbin/nologin facets
+#   install -d -m 0750 /etc/facets && cp .env.example /etc/facets/facets.env  (then edit)
+#   cp deploy/facets.service /etc/systemd/system/ && systemctl daemon-reload
+#   sudo -u facets env $(cat /etc/facets/facets.env | xargs) facets migrate
+#   systemctl enable --now facets
+# Facets is a single process; run exactly one instance per database.
+
+[Unit]
+Description=Facets team workspace
+Wants=network-online.target
+After=network-online.target postgresql.service
+
+[Service]
+Type=exec
+User=facets
+Group=facets
+EnvironmentFile=/etc/facets/facets.env
+ExecStart=/usr/local/bin/facets serve
+Restart=on-failure
+RestartSec=3
+# SIGTERM: stop accepting, save open documents, close streams, exit.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
