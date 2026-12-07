@@ -1,0 +1,148 @@
+//! The search page and the quick-open palette results.
+
+use super::layout::{self, Frame, PageAttrs, display_title};
+use super::{empty_state, facet_icon_name, facet_label, icon, node_url, time_ago};
+use crate::model::search::{Hit, MARK_END, MARK_START};
+use maud::{Markup, html};
+
+/// A snippet with <mark> around matches; the text itself stays escaped.
+fn snippet(s: &str) -> Markup {
+    let mut parts = Vec::new();
+    let mut rest = s;
+    while let Some(start) = rest.find(MARK_START) {
+        parts.push((false, &rest[..start]));
+        let after = &rest[start + MARK_START.len()..];
+        match after.find(MARK_END) {
+            Some(end) => {
+                parts.push((true, &after[..end]));
+                rest = &after[end + MARK_END.len()..];
+            }
+            None => {
+                rest = after;
+                break;
+            }
+        }
+    }
+    parts.push((false, rest));
+    html! {
+        @for (marked, text) in parts {
+            @if marked { mark { (text) } } @else { (text) }
+        }
+    }
+}
+
+fn sub(h: &Hit) -> Markup {
+    html! {
+        (facet_label(&h.facet))
+        @if let Some(c) = &h.container_title { " in " (display_title(c)) }
+    }
+}
+
+pub fn search_page(frame: Frame<'_>, q: &str, hits: &[Hit]) -> Markup {
+    let body = html! {
+        div class="content content--doc" {
+            header class="page-header" {
+                h1 class="page-title page-title--md" { "Search" }
+            }
+            form class="search-form" method="get" action="/search" role="search" {
+                (icon("search"))
+                input class="input input--bare" type="search" name="q" value=(q) autofocus
+                    placeholder="Search titles and document text" aria-label="Search";
+            }
+            @if q.trim().is_empty() {
+                (empty_state("search", "Search your workspace", "Find spaces, documents and tables by title, and documents by any word in their text.", None))
+            } @else if hits.is_empty() {
+                (empty_state("search-x", "No results", &format!("Nothing you can open matches “{}”.", q.trim()), None))
+            } @else {
+                p class="search-count" role="status" {
+                    (hits.len()) @if hits.len() == 1 { " result" } @else { " results" }
+                }
+                div class="item-list" {
+                    @for h in hits {
+                        a class="item-row item-row--hover search-hit" href=(node_url(&h.facet, h.id)) {
+                            span class="item-row__icon" { (icon(facet_icon_name(&h.facet))) }
+                            span class="item-row__main" {
+                                span class="item-row__title" { (display_title(&h.title)) }
+                                span class="item-row__sub" {
+                                    @if let Some(s) = &h.snippet { (snippet(s)) } @else { (sub(h)) }
+                                }
+                            }
+                            @if let Some(t) = h.changed_at { span class="item-row__meta" { (time_ago(t)) } }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let page = layout::page(
+        PageAttrs {
+            kind: "search",
+            node: None,
+            path: vec![],
+            scopes: vec![],
+            rights: 0,
+        },
+        layout::topbar(layout::crumb_label("search", "Search"), html! {}),
+        body,
+    );
+    layout::app(frame, "Search", page)
+}
+
+/// Palette results: a list of options; empty query lists recent changes.
+pub fn palette_results(q: &str, hits: &[Hit]) -> Markup {
+    html! {
+        @if hits.is_empty() {
+            div class="palette__section" role="presentation" {
+                @if q.trim().is_empty() { "Nothing changed recently" } @else { "No results" }
+            }
+            @if !q.trim().is_empty() {
+                a class="palette__item" role="option" href={"/search?q=" (urlencode(q.trim()))} id="palette-opt-0" {
+                    (icon("search"))
+                    span class="palette__item-main" {
+                        span class="palette__item-title" { "Search for “" (q.trim()) "”" }
+                    }
+                }
+            }
+        } @else {
+            div class="palette__section" role="presentation" {
+                @if q.trim().is_empty() { "Recently changed" } @else { "Results" }
+            }
+            @for (i, h) in hits.iter().enumerate() {
+                a class="palette__item" role="option" id={"palette-opt-" (i)} href=(node_url(&h.facet, h.id))
+                    aria-selected=(if i == 0 { "true" } else { "false" }) {
+                    (icon(facet_icon_name(&h.facet)))
+                    span class="palette__item-main" {
+                        span class="palette__item-title" { (display_title(&h.title)) }
+                        span class="palette__item-sub" {
+                            @if let Some(s) = &h.snippet { (snippet(s)) } @else { (sub(h)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snippets_mark_matches_and_escape_text() {
+        let s = format!("a <b> {MARK_START}plan{MARK_END} c");
+        let html = snippet(&s).into_string();
+        assert_eq!(html, "a &lt;b&gt; <mark>plan</mark> c");
+    }
+}

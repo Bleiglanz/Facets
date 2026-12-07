@@ -425,3 +425,84 @@
   font-weight: var(--weight-medium);
 }
 
+
+.data-table tr.is-muted td {
+  color: var(--text-muted);
+}
+
+.admin-inline-form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.admin-inline-form .input {
+  width: 220px;
+}
+
+.admin-inline-form .select {
+  width: auto;
+  min-width: 160px;
+}
+
+.group-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+}
+
+.group-card + .group-card {
+  margin-top: var(--space-3);
+}
+
+.group-card__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.group-card .member-list {
+  align-items: center;
+}
+
+.chip--removable {
+  padding-right: var(--space-1);
+}
+
+/* Palette: a spinner while results load. */
+.palette__spinner {
+  display: none;
+  color: var(--text-faint);
+}
+
+.palette:has(.palette__results[aria-busy="true"]) .palette__spinner {
+  display: inline-flex;
+}
+
+.palette__spinner .icon {
+  animation: spin 0.8s linear infinite;
+}
+
+.palette__results mark,
+.search-hit mark {
+  font-weight: var(--weight-medium);
+}
+
+.activity-subject {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+  color: var(--text-muted);
+  font-weight: var(--weight-medium);
+}
+
+.activity-subject span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

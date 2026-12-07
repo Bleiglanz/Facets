@@ -919,11 +919,13 @@ button.badge:focus-visible {
   text-decoration: none;
 }
 
-.tab[aria-selected="true"] {
+.tab[aria-selected="true"],
+.tab[aria-current="page"] {
   color: var(--text);
 }
 
-.tab[aria-selected="true"]::after {
+.tab[aria-selected="true"]::after,
+.tab[aria-current="page"]::after {
   content: "";
   position: absolute;
   left: 0;
@@ -1142,6 +1144,8 @@ a.item-row:hover + .item-row,
 }
 
 .palette__item-main {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
 }

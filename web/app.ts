@@ -4,6 +4,7 @@
 import htmx from "htmx.org";
 import { $, $$, closeDialogs, closeMenu, initDialogs, initMenus, openDialogs, request, toast, toastError } from "./ui";
 import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
+import { initShare } from "./share";
 import { initRowFormEvents, initRowForms } from "./rowform";
 import { onLive, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
 
@@ -345,7 +346,7 @@ function setTheme(choice: string) {
 
 async function openPalette() {
   const { openPalette } = await import("./palette");
-  openPalette();
+  openPalette(navigate);
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +382,7 @@ function init() {
   onLive(onPageEvent);
   onLive(onTreeEvent);
   initRowFormEvents();
+  initShare();
 
   if (isMac) for (const k of $$("[data-mod-key]")) k.textContent = "⌘K";
 

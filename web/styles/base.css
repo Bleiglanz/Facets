@@ -160,3 +160,10 @@ kbd {
     transition-duration: 1ms !important;
   }
 }
+
+/* No native clear button in search inputs; the app offers its own where needed. */
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}

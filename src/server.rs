@@ -109,6 +109,26 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/nodes/{id}/restore", post(ui::restore))
         .route("/ui/nodes/{id}/state", post(ui::set_state))
         .route("/ui/move/{id}", get(ui::move_dialog))
+        .route("/ui/share/{id}", get(routes::sharing::dialog))
+        .route("/ui/share/{id}/restrict", post(routes::sharing::restrict))
+        .route("/ui/share/{id}/inherit", post(routes::sharing::inherit))
+        .route("/ui/share/{id}/grant", post(routes::sharing::grant))
+        .route("/ui/activity/{id}", get(routes::sharing::activity))
+        .route("/ui/palette", get(routes::search::palette))
+        .route("/search", get(routes::search::page))
+        .route("/admin/users", get(routes::admin::users))
+        .route("/admin/groups", get(routes::admin::groups))
+        .route("/ui/admin/users", post(routes::admin::create_user))
+        .route(
+            "/ui/admin/users/password",
+            post(routes::admin::reset_password),
+        )
+        .route(
+            "/ui/admin/users/deactivate",
+            post(routes::admin::deactivate),
+        )
+        .route("/ui/admin/groups", post(routes::admin::create_group))
+        .route("/ui/admin/groups/member", post(routes::admin::set_member))
         .route("/logout", post(routes::auth::logout))
         .route("/account", get(routes::auth::account_page))
         .route("/account/password", post(routes::auth::change_password))

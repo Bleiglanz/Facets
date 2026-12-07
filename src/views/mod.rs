@@ -6,6 +6,8 @@ pub mod layout;
 pub mod node;
 pub mod pages;
 pub mod parts;
+pub mod search;
+pub mod share;
 pub mod table;
 
 use maud::{Markup, PreEscaped, html};

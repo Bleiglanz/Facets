@@ -1,11 +1,14 @@
 //! HTTP routes: pages, fragments (htmx), JSON API, events (SSE) and collaboration (WebSocket).
 
+pub mod admin;
 pub mod api;
 pub mod auth;
 pub mod collab;
 pub mod events;
 pub mod fragments;
 pub mod pages;
+pub mod search;
+pub mod sharing;
 
 use crate::auth::CurrentUser;
 use crate::db::{AppResult, Db};
