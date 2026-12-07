@@ -11,6 +11,29 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=sql");
     println!("cargo:rerun-if-changed=static/dist");
+    println!("cargo:rerun-if-changed=web/icons");
+
+    // Icons: the inner markup of each web/icons/*.svg, looked up by name.
+    let mut icons: Vec<(String, String)> = fs::read_dir(root.join("web/icons"))
+        .expect("web/icons directory")
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.strip_suffix(".svg")?.to_string();
+            let svg = fs::read_to_string(e.path()).ok()?;
+            let start = svg.find('>')? + 1;
+            let end = svg.rfind("</svg>")?;
+            Some((stem, svg[start..end].trim().to_string()))
+        })
+        .collect();
+    icons.sort();
+    let mut src =
+        String::from("pub fn icon_body(name: &str) -> Option<&'static str> {\n    match name {\n");
+    for (name, body) in &icons {
+        writeln!(src, "        {name:?} => Some({body:?}),").unwrap();
+    }
+    src.push_str("        _ => None,\n    }\n}\n");
+    fs::write(out.join("icons.rs"), src).unwrap();
 
     // Migrations: every sql/[0-8]*.sql in name order. 99_smoke.sql is a test, never a migration.
     let mut migrations: Vec<String> = fs::read_dir(root.join("sql"))

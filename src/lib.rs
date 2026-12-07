@@ -1,10 +1,14 @@
 //! Facets: a self-hosted team workspace.
 
+pub mod assets;
 pub mod auth;
 pub mod config;
 pub mod db;
 pub mod migrate;
+pub mod model;
+pub mod routes;
 pub mod server;
 pub mod shutdown;
+pub mod views;
 
 pub use config::Config;

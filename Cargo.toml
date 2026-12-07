@@ -22,12 +22,21 @@ time = { version = "0.3.55", features = ["serde", "formatting", "macros", "parsi
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 tower = "0.5.3"
-tower-http = { version = "0.7.1", features = ["trace", "set-header", "timeout"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
 uuid = { version = "1.29.3", features = ["v4", "serde"] }
 yrs = { version = "0.28.2", features = ["sync"] }
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "cookies", "stream"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "cookies", "stream", "form", "query"] }
 tokio-tungstenite = "0.30.0"
+
+# Password hashing and CRDT code are slow without optimisation; tests use them heavily.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[profile.dev.package.yrs]
+opt-level = 2

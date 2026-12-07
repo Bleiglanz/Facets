@@ -1,14 +1,23 @@
 //! Application state, router and the serve loop.
 
+use crate::auth::CurrentUser;
+use crate::auth::middleware::{csrf, request_id, require_session, security_headers};
+use crate::auth::ratelimit::LoginLimiter;
 use crate::config::Config;
-use crate::db::AppError;
+use crate::db::{AppError, ErrorMarker};
+use crate::routes::{self, Hx};
 use crate::shutdown::Shutdown;
+use crate::views;
 use anyhow::Result;
 use axum::Router;
-use axum::extract::State;
-use axum::routing::get;
+use axum::extract::{FromRequestParts, Request, State};
+use axum::http::Method;
+use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use sqlx::PgPool;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 #[derive(Clone)]
@@ -16,6 +25,7 @@ pub struct AppState {
     pub pool: PgPool,
     pub cfg: Arc<Config>,
     pub shutdown: Shutdown,
+    pub limiter: Arc<LoginLimiter>,
 }
 
 impl AppState {
@@ -24,26 +34,100 @@ impl AppState {
             pool,
             cfg: Arc::new(cfg),
             shutdown: Shutdown::default(),
+            limiter: Arc::new(LoginLimiter::default()),
         }
     }
-}
 
-impl AppState {
-    /// Starts background work: the change listener and periodic cleanup.
+    /// Starts background work: hourly session purge and rate-limit sweep.
     pub async fn start_background(&self) -> Result<()> {
+        let st = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = st.shutdown.wait() => break,
+                }
+                match crate::auth::session::purge_expired(&st.pool).await {
+                    Ok(n) if n > 0 => tracing::info!(sessions = n, "expired sessions purged"),
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!(error = %e, "session purge failed"),
+                }
+                st.limiter.sweep();
+            }
+        });
         Ok(())
     }
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
+    let public = Router::new()
         .route("/healthz", get(healthz))
+        .route("/static/{*path}", get(crate::assets::serve))
+        .route(
+            "/login",
+            get(routes::auth::login_page).post(routes::auth::login),
+        );
+
+    let protected = Router::new()
+        .route("/logout", post(routes::auth::logout))
+        .route("/account", get(routes::auth::account_page))
+        .route("/account/password", post(routes::auth::change_password))
+        .fallback(not_found)
+        .layer(from_fn_with_state(state.clone(), error_pages))
+        .layer(from_fn_with_state(state.clone(), require_session));
+
+    public
+        .merge(protected)
+        .layer(from_fn_with_state(state.clone(), csrf))
+        .layer(from_fn_with_state(state.clone(), security_headers))
+        .layer(from_fn(request_id))
         .with_state(state)
 }
 
 async fn healthz(State(st): State<AppState>) -> Result<&'static str, AppError> {
     sqlx::query("select 1").execute(&st.pool).await?;
     Ok("ok")
+}
+
+async fn not_found() -> AppError {
+    AppError::NotFound
+}
+
+/// Page navigations that fail get a styled error page inside the layout; fragments and the
+/// API keep their short error bodies.
+async fn error_pages(State(_st): State<AppState>, req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let is_page = req.method() == Method::GET
+        && !path.starts_with("/ui/")
+        && !path.starts_with("/api/")
+        && !path.starts_with("/events")
+        && !path.starts_with("/ws/");
+    let (mut parts, body) = req.into_parts();
+    let hx = Hx::from_request_parts(&mut parts, &())
+        .await
+        .unwrap_or_default();
+    let user = parts.extensions.get::<CurrentUser>().cloned();
+    let req = Request::from_parts(parts, body);
+    let res = next.run(req).await;
+    let navigation = is_page && (!hx.request || hx.boosted);
+    match (res.extensions().get::<ErrorMarker>().cloned(), user) {
+        (Some(marker), Some(user))
+            if navigation && marker.status != axum::http::StatusCode::UNAUTHORIZED =>
+        {
+            let frame = views::layout::Frame {
+                user: &user,
+                tree: None,
+                current: None,
+                partial: hx.partial(),
+            };
+            let html = views::pages::error_page(frame, marker.status, &marker.message);
+            let mut out = (marker.status, html).into_response();
+            out.extensions_mut().insert(marker);
+            out
+        }
+        _ => res,
+    }
 }
 
 /// Runs the server on `listener` until `state.shutdown` is triggered.

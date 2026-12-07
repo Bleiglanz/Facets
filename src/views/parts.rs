@@ -1,0 +1,164 @@
+//! Reusable fragments: the sidebar tree, node menus.
+
+use super::layout::display_title;
+use super::{facet_icon_name, icon, node_url, skeleton_rows};
+use crate::model::nodes::TreeNode;
+use maud::{Markup, html};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// The whole sidebar tree: root spaces, then objects shared from unreadable places.
+/// `expanded` holds the children of every node to render open.
+pub fn tree(
+    roots: &[TreeNode],
+    orphans: &[TreeNode],
+    expanded: &HashMap<Uuid, Vec<TreeNode>>,
+    current: Option<Uuid>,
+) -> Markup {
+    html! {
+        div id="tree-root" data-current=[current.map(|c| c.to_string())] {
+            div class="sidebar__label" { "Workspace" }
+            ul class="tree" role="tree" aria-label="Workspace" data-container="root" {
+                @for n in roots { (tree_item(n, 0, expanded, current)) }
+            }
+            @if roots.is_empty() {
+                div class="tree-empty" { "No spaces you can open" }
+            }
+            @if !orphans.is_empty() {
+                div class="sidebar__label" { "Shared with you" }
+                ul class="tree" role="tree" aria-label="Shared with you" data-container="shared" {
+                    @for n in orphans { (tree_item(n, 0, expanded, current)) }
+                }
+            }
+        }
+    }
+}
+
+pub fn tree_item(
+    n: &TreeNode,
+    depth: usize,
+    expanded: &HashMap<Uuid, Vec<TreeNode>>,
+    current: Option<Uuid>,
+) -> Markup {
+    let open = expanded.get(&n.id);
+    let is_current = current == Some(n.id);
+    let can_write = n.rights & 4 != 0;
+    let expandable = n.facet != "datatable" && n.has_children;
+    let title = display_title(&n.title);
+    html! {
+        li class="tree-item" role="treeitem" data-id=(n.id) data-facet=(n.facet)
+            data-container=[n.container_id.map(|c| c.to_string())] data-rights=(n.rights)
+            aria-expanded=[expandable.then_some(if open.is_some() { "true" } else { "false" })]
+            style={"--depth:" (depth)} {
+            div class={"tree-row" @if is_current { " is-current" }} {
+                @if expandable {
+                    button type="button" class="tree-toggle" data-action="tree-toggle" tabindex="-1"
+                        aria-label={"Expand " (title)} {
+                        (icon("chevron-right"))
+                    }
+                } @else {
+                    span class="tree-toggle tree-toggle--leaf" aria-hidden="true" {}
+                }
+                a class="tree-link" href=(node_url(&n.facet, n.id)) aria-current=[is_current.then_some("page")] {
+                    (icon(facet_icon_name(&n.facet)))
+                    span class="tree-title" data-title-of=(n.id) { (title) }
+                }
+                div class="tree-actions" {
+                    @if can_write && n.facet != "datatable" {
+                        div class="menu-anchor" {
+                            button type="button" class="icon-btn icon-btn--xs" data-menu-trigger
+                                aria-haspopup="menu" aria-expanded="false" aria-label={"Add inside " (title)} {
+                                (icon("plus"))
+                            }
+                            (create_menu(n.id))
+                        }
+                    }
+                    div class="menu-anchor" {
+                        button type="button" class="icon-btn icon-btn--xs" data-menu-trigger
+                            aria-haspopup="menu" aria-expanded="false" aria-label={"More actions for " (title)} {
+                            (icon("ellipsis"))
+                        }
+                        (node_menu(n.id, &n.facet, n.rights, n.container_id.is_none(), true))
+                    }
+                }
+            }
+            ul class="tree-children" role="group" {
+                @if let Some(children) = open {
+                    @for c in children { (tree_item(c, depth + 1, expanded, current)) }
+                    @if children.is_empty() {
+                        li class="tree-empty" style={"--depth:" (depth + 1)} { "No pages inside" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Children of one node, for lazy loading in the sidebar.
+pub fn tree_children(children: &[TreeNode], depth: usize) -> Markup {
+    let none = HashMap::new();
+    html! {
+        @for c in children { (tree_item(c, depth, &none, None)) }
+        @if children.is_empty() {
+            li class="tree-empty" style={"--depth:" (depth)} { "No pages inside" }
+        }
+    }
+}
+
+pub fn tree_loading(depth: usize) -> Markup {
+    html! { li class="tree-skeleton" style={"--depth:" (depth)} { (skeleton_rows(2)) } }
+}
+
+/// "New document / table / space" inside a container.
+pub fn create_menu(container: Uuid) -> Markup {
+    html! {
+        div class="menu" role="menu" hidden {
+            @for (facet, label, ic) in [("document", "New document", "file-text"), ("datatable", "New table", "table-2"), ("space", "New space", "folder")] {
+                button type="button" class="menu-item" role="menuitem"
+                    hx-post="/ui/nodes" hx-target="this" hx-swap="none"
+                    hx-vals={"{\"container\":\"" (container) "\",\"facet\":\"" (facet) "\"}"} {
+                    (icon(ic)) (label)
+                }
+            }
+        }
+    }
+}
+
+/// The "⋯" menu of a node (sidebar and top bar).
+pub fn node_menu(id: Uuid, facet: &str, rights: i32, is_root: bool, in_tree: bool) -> Markup {
+    let can_write = rights & 4 != 0;
+    html! {
+        div class="menu" role="menu" hidden {
+            @if in_tree && can_write {
+                button type="button" class="menu-item" role="menuitem" data-action="rename" data-id=(id) {
+                    (icon("pencil")) "Rename"
+                }
+            }
+            @if !in_tree {
+                button type="button" class="menu-item" role="menuitem"
+                    hx-get={"/ui/activity/" (id)} hx-target="#panel-root" hx-swap="innerHTML" {
+                    (icon("history")) "Activity"
+                }
+            }
+            @if can_write && !is_root && facet != "row" {
+                button type="button" class="menu-item" role="menuitem"
+                    hx-get={"/ui/move/" (id)} hx-target="#dialog-root" hx-swap="innerHTML" {
+                    (icon("folder-input")) "Move to…"
+                }
+            }
+            @if in_tree {
+                button type="button" class="menu-item" role="menuitem"
+                    hx-get={"/ui/share/" (id)} hx-target="#dialog-root" hx-swap="innerHTML" {
+                    (icon("share-2")) "Share"
+                }
+            }
+            @if can_write && !is_root {
+                div class="menu-sep" {}
+                button type="button" class="menu-item menu-item--danger" role="menuitem"
+                    data-action="delete" data-id=(id) {
+                    (icon("trash-2")) "Delete"
+                }
+            }
+        }
+    }
+}

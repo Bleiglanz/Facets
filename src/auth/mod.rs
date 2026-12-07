@@ -1,6 +1,11 @@
 //! Authentication: password hashing, sessions, login, middleware.
 
+pub mod middleware;
 pub mod password;
+pub mod ratelimit;
+pub mod session;
+
+pub use middleware::CurrentUser;
 
 use anyhow::{Result, bail};
 use sqlx::PgPool;

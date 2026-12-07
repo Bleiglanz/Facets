@@ -217,3 +217,95 @@ impl TestApp {
         drop_db(&self.db.name).await;
     }
 }
+
+pub const MASTER_PW: &str = "master-password-123";
+
+impl TestApp {
+    /// A client that keeps cookies, does not follow redirects and sends the app's Origin
+    /// (as a browser does on same-origin POSTs).
+    pub fn client(&self) -> reqwest::Client {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("origin", self.base.parse().unwrap());
+        reqwest::Client::builder()
+            .cookie_store(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .default_headers(h)
+            .build()
+            .unwrap()
+    }
+
+    /// Runs `f` in a transaction acting as the master.
+    pub async fn as_master<T>(&self, sql: &str, binds: &[&str]) -> T
+    where
+        T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
+    {
+        let mut tx = facets::db::begin_as(&self.pool, facets::auth::SYSTEM)
+            .await
+            .unwrap();
+        let mut q = sqlx::query_scalar::<_, T>(sqlx::AssertSqlSafe(sql.to_string()));
+        for b in binds {
+            q = q.bind(b.to_string());
+        }
+        let v = q.fetch_one(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        v
+    }
+
+    /// Creates a user with a password (as the master) and returns its id.
+    pub async fn create_user(&self, name: &str, password: &str) -> uuid::Uuid {
+        let hash = facets::auth::password::hash(password).unwrap();
+        let mut tx = facets::db::begin_as(&self.pool, facets::auth::SYSTEM)
+            .await
+            .unwrap();
+        let id: uuid::Uuid = sqlx::query_scalar("select principal_create('user', $1)")
+            .bind(name)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("select auth_set_password($1, $2)")
+            .bind(id)
+            .bind(hash)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        id
+    }
+
+    pub async fn set_master_password(&self) {
+        let hash = facets::auth::password::hash(MASTER_PW).unwrap();
+        facets::auth::set_password_as_master(&self.pool, "system", &hash)
+            .await
+            .unwrap();
+    }
+
+    /// A signed-in client.
+    pub async fn login(&self, name: &str, password: &str) -> reqwest::Client {
+        let c = self.client();
+        let res = c
+            .post(self.url("/login"))
+            .form(&[("username", name), ("password", password), ("next", "/")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 303, "login as {name} failed");
+        c
+    }
+
+    pub async fn master(&self) -> reqwest::Client {
+        self.set_master_password().await;
+        self.login("system", MASTER_PW).await
+    }
+
+    /// A connection as the owner role (bypasses RLS), for test setup and inspection.
+    pub async fn owner(&self) -> PgConnection {
+        PgConnection::connect(&self.db.owner_url).await.unwrap()
+    }
+}
+
+pub fn location(res: &reqwest::Response) -> String {
+    res.headers()
+        .get("location")
+        .map(|v| v.to_str().unwrap().to_string())
+        .unwrap_or_default()
+}

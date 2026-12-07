@@ -1,15 +1,14 @@
 {
   "name": "facets",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "version": "0.1.0",
+  "description": "Facets web front end",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "tsc --noEmit -p . && node web/build.mjs",
+    "build:fast": "node web/build.mjs",
+    "e2e": "playwright test"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
+  "license": "UNLICENSED",
+  "type": "module",
   "dependencies": {
     "@tiptap/core": "^3.35.2",
     "@tiptap/extension-bubble-menu": "^3.35.2",
@@ -33,5 +32,6 @@
     "esbuild": "^0.28.2",
     "lucide-static": "^1.88.0",
     "typescript": "^7.0.2"
-  }
+  },
+  "private": true
 }
