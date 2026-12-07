@@ -1,0 +1,130 @@
+# Visual review
+
+Section 12 of `implementation.md`: ten screens, light and dark, at 1440×900 and 390×844, taken
+by `e2e/07-screens.spec.ts` (`npm run e2e`). File names: `NN-screen-{desktop|mobile}-{light|dark}.png`.
+Each pass opens and inspects all 40 screenshots. The loop ends after two consecutive passes
+without findings.
+
+## Pass 1
+
+Findings:
+
+1. **Document (all):** a paragraph right after a list or task list had no top spacing, and a
+   heading sat tight on the list below it. `.prose p { margin: 0 }` and
+   `.prose ul { margin: … }` overrode the sibling rule `.prose > * + *`.
+2. **Share dialog (all):** when a page only inherits access, the inherited "Everyone" entry
+   showed an editable level select. The spec says inherited entries are not editable in this
+   dialog.
+3. **Row panel (all):** the row title appeared twice, in the panel header and as the large
+   title.
+4. **Row panel (all):** numbers read differently from the grid: "48000" and "4,5" in native
+   number inputs, against "48,000" and "4.5" in the grid. The dates also followed the system
+   locale rather than the browser language.
+5. **Row panel (all):** the native date-picker icon was at full strength and looked foreign to
+   the quiet property list.
+6. **Row panel (mobile):** the timestamp value ran under the picker icon, and the header title
+   wrapped onto two lines.
+7. **All mobile screens:** a grey shadow strip showed along the left edge. The closed
+   off-canvas sidebar still cast its shadow, and its links could take focus.
+8. **Admin users (desktop):** the sidebar's "Workspace" label and the tree sat 2–5 px lower
+   than on every other page. The master's "New top-level space" button made the label row
+   taller.
+9. **Admin users (all):** the "Signed in" status sat 1–2 px below the other cells. On mobile
+   it wrapped onto two lines.
+10. **Share dialog (mobile):** the "Add a user or group" field was clipped to "Add a user or
+    g", and the access text was squeezed into four lines beside the button.
+
+Fixes:
+
+1. `.prose p` and `.prose ul/ol` keep only `margin-bottom: 0`, and headings have no bottom
+   margin. Every block now gets the same 8 px from `.prose > * + *`; headings keep 24 px
+   above.
+2. A level select appears only when the entry is direct and the object has its own settings.
+   All other entries show the level as text and are marked "inherited".
+3. The header no longer repeats the title; the empty span stays as the flex spacer.
+4. Number properties are text inputs with `inputmode` and a pattern. They show the grouped
+   value as the grid does and the raw value while editing; commas are ignored when saving. The
+   screenshot browser runs with locale `en-US` (the UI is English only).
+5. The picker icon has opacity 0.5, rising to 0.9 on hover and focus.
+6. Property inputs take the full cell width (`min-width: 0`). Below 640 px the label column
+   is 96–120 px.
+7. The closed drawer has no shadow and is `visibility: hidden`, delayed until the slide-out
+   ends, so it cannot take focus. The shadow appears only while it is open.
+8. The label's action button has a −4 px vertical margin, so the label row is equally tall
+   with or without it.
+9. The status cell is `nowrap` and vertically centred. Below 640 px the "Groups" and "Last
+   active" columns are hidden.
+10. Below 640 px the share source box wraps its button under the text, and the add row puts
+    the search field on its own line.
+
+## Pass 2
+
+Pass 1's fixes are in place: spacing between blocks, the read-only inherited entry, the
+single panel title, grouped numbers, no drawer shadow, the same sidebar on every page, and the
+status cell.
+
+Findings:
+
+1. **Share dialog (mobile):** the source box still squeezed its text into a narrow column
+   beside "Restrict access". The text block had `flex: 1; min-width: 0`, so it shrank
+   instead of letting the button wrap.
+2. **Row panel (all):** the native date and time inputs showed "15.01.2027" and
+   "02.11.2026, 10:30", next to "Jan 15, 2027" in the grid. On Linux, Chromium formats native
+   date inputs from the process locale (`LANG`, German on the review machine), not from the
+   page or browser-context locale. This is how the screenshots are taken, not the app; in a
+   real browser both follow the user's locale.
+
+Fixes:
+
+1. Below 640 px the text block has `flex-basis: calc(100% - icon - gap)`, so "Restrict
+   access" wraps under it, aligned with the text.
+2. The Playwright browser runs with `--lang=en-US` and `LANG=en_US.UTF-8`, so the native
+   inputs match the English UI and the grid ("01/15/2027", "11/02/2026, 10:30 AM").
+
+## Pass 3
+
+Pass 2's fixes are in place: on mobile, "Restrict access" wraps under the text, and the
+native date and time inputs read like the grid in English.
+
+Findings:
+
+1. **Slash menu (mobile):** two items were highlighted at once: "Text" (keyboard selection)
+   and "Quote" (under the pointer that had tapped the editor). The palette already had one
+   highlight that follows a moving pointer; the slash menu used a separate `:hover` style.
+
+Fixes:
+
+1. The slash menu drops the `:hover` background. A pointer that actually moves over an item
+   makes it the active item, as in the palette; a pointer resting where the menu opened does
+   nothing. Enter and click act on the one highlighted item.
+
+The desktop dark palette frame looked slightly soft in this run (a capture artefact; the CSS
+has no blur and animations are disabled for screenshots). It is checked again in the next pass.
+
+## Pass 4
+
+All 40 screenshots inspected after regenerating. Pass 3's fix is in place: the slash menu
+highlights only the keyboard selection, on desktop and mobile.
+
+No findings.
+
+Notes:
+
+- The desktop dark palette frame looked soft in the image preview again. A 1:1 crop of the
+  palette next to the light variant shows identical sharpness; the softness comes from
+  downscaling a dark, low-contrast frame, not from the page.
+- Row panel, mobile light: the "Kick-off" field shows its hover background because the
+  emulated mouse still rests where the grid row was tapped. This is the intended hover style
+  under a mouse pointer; a touch device has no resting pointer.
+- Avatar colours differ from earlier runs: they are derived from the user id, and the e2e
+  database is created fresh for each run.
+
+## Pass 5
+
+All 40 screenshots inspected, taken by a full `npm run e2e` run (10 passed). The workspace
+now also holds the pages and tables the other specs create, so the space page, sidebar and
+palette are also checked with a longer list: 11 pages, scrolling past the fold on mobile.
+
+No findings.
+
+Passes 4 and 5 are two consecutive passes without findings; the review loop is complete.

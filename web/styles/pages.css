@@ -506,3 +506,59 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.data-table .status-dot {
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+@media (max-width: 640px) {
+  .data-table .col-optional {
+    display: none;
+  }
+
+  .share-source {
+    flex-wrap: wrap;
+  }
+
+  .share-source__main {
+    flex-basis: calc(100% - 32px - var(--space-3));
+  }
+
+  .share-source > .btn {
+    margin-left: calc(32px + var(--space-3));
+  }
+
+  .share-add {
+    flex-wrap: wrap;
+  }
+
+  .share-add .input {
+    flex-basis: 100%;
+  }
+
+  .share-add .select {
+    flex: 1;
+  }
+
+  .props {
+    grid-template-columns: minmax(96px, 120px) 1fr;
+    gap: 2px var(--space-2);
+  }
+}
+
+/* Native date and time pickers: a quiet icon in the text colour. */
+.input::-webkit-calendar-picker-indicator {
+  opacity: 0.5;
+  cursor: pointer;
+}
+
+.input:hover::-webkit-calendar-picker-indicator,
+.input:focus::-webkit-calendar-picker-indicator {
+  opacity: 0.9;
+}
+
+.prop-value .input {
+  width: 100%;
+  min-width: 0;
+}

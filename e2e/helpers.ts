@@ -15,7 +15,7 @@ export async function login(page: Page, who: Who) {
   await page.fill("#password", who.password);
   await page.click("button[type=submit]");
   await page.waitForURL((u) => !u.pathname.startsWith("/login"));
-  await expect(page.locator(".sidebar")).toBeVisible();
+  await expect(page.locator("#main")).toBeVisible();
 }
 
 /** A new browser context signed in as `who`. */
@@ -24,6 +24,8 @@ export async function session(browser: Browser, who: Who, opts: { viewport?: { w
     baseURL: baseURL(),
     viewport: opts.viewport ?? { width: 1440, height: 900 },
     colorScheme: opts.dark ? "dark" : "light",
+    locale: "en-US",
+    timezoneId: "Europe/Berlin",
   });
   const page = await ctx.newPage();
   await login(page, who);

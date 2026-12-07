@@ -681,8 +681,9 @@
     bottom: 0;
     left: 0;
     width: min(var(--sidebar-width), 86vw);
-    box-shadow: var(--shadow-lg);
     transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform var(--duration-slow) var(--ease), visibility 0s linear var(--duration-slow);
   }
 
   .sidebar-collapsed .sidebar {
@@ -691,6 +692,9 @@
 
   .drawer-open .sidebar {
     transform: none;
+    visibility: visible;
+    box-shadow: var(--shadow-lg);
+    transition: transform var(--duration-slow) var(--ease), visibility 0s;
   }
 
   .drawer-open .sidebar-scrim {
@@ -758,6 +762,7 @@
 }
 
 .sidebar__label--action .icon-btn {
+  margin: -4px 0;
   opacity: 0;
 }
 

@@ -26,12 +26,21 @@ function inputValue(input: HTMLInputElement): unknown {
   if (kind === "boolean") return input.checked;
   const v = input.value.trim();
   if (v === "") return null;
-  if (kind === "integer" || kind === "numeric") return Number(v);
+  if (kind === "integer" || kind === "numeric") return Number(v.replace(/,/g, ""));
   if (kind === "timestamp") {
     const d = new Date(v);
     return isNaN(d.getTime()) ? v : d.toISOString();
   }
   return input.value;
+}
+
+const isNumber = (input: HTMLInputElement) => input.dataset.kind === "integer" || input.dataset.kind === "numeric";
+
+/** Numbers read like the grid ("48,000") and are edited raw. */
+function showNumber(input: HTMLInputElement, raw: string) {
+  input.dataset.value = raw;
+  const n = Number(raw);
+  input.value = raw === "" || !isFinite(n) || input === document.activeElement ? raw : n.toLocaleString(undefined, { maximumFractionDigits: 20 });
 }
 
 async function patch(form: HTMLElement, values: Record<string, unknown>): Promise<RowData | null> {
@@ -53,8 +62,9 @@ function fill(form: HTMLElement, row: RowData) {
     const v = row.cells[input.dataset.col!];
     if (input.dataset.kind === "boolean") input.checked = v === true;
     else if (input.dataset.kind === "timestamp") input.value = v ? toLocalInput(String(v)) : "";
+    else if (isNumber(input)) showNumber(input, v == null ? "" : String(v));
     else input.value = v == null ? "" : String(v);
-    input.dataset.saved = input.value;
+    input.dataset.saved = isNumber(input) ? input.dataset.value! : input.value;
   }
   for (const picker of $$<HTMLElement>("[data-relation]", form)) {
     const col = picker.dataset.col!;
@@ -81,12 +91,9 @@ function fill(form: HTMLElement, row: RowData) {
   showTitle(form, title?.value ?? "");
 }
 
-/** The row's title in the breadcrumb, the panel and the document title. */
+/** The row's title in the breadcrumb and the document title (the panel shows it once, in the form). */
 function showTitle(form: HTMLElement, value: string) {
-  const id = form.dataset.row!;
-  applyTitle(id, value);
-  const panelTitle = form.closest(".panel")?.querySelector(".panel__title");
-  if (panelTitle) panelTitle.textContent = value || "Untitled";
+  applyTitle(form.dataset.row!, value);
 }
 
 async function refresh(form: HTMLElement) {
@@ -112,7 +119,10 @@ export function initRowForms(root: ParentNode) {
     for (const input of $$<HTMLInputElement>("input[data-kind=timestamp]", form)) {
       if (input.dataset.value) input.value = toLocalInput(input.dataset.value);
     }
-    for (const input of $$<HTMLInputElement>("input[data-col]", form)) input.dataset.saved = input.value;
+    for (const input of $$<HTMLInputElement>("input[data-col]", form)) {
+      if (isNumber(input)) showNumber(input, input.dataset.value ?? "");
+      input.dataset.saved = isNumber(input) ? input.dataset.value! : input.value;
+    }
     const title = form.querySelector<HTMLTextAreaElement>("textarea[data-row-title]");
     if (title) {
       title.style.height = "auto";
@@ -134,7 +144,8 @@ export function initRowFormEvents() {
     if (!input.matches?.("[data-rowform] input[data-col]")) return;
     const form = formOf(input)!;
     if (!editable(form)) return;
-    if (input.dataset.kind !== "boolean" && input.value === input.dataset.saved) return;
+    const current = isNumber(input) ? input.value.replace(/,/g, "").trim() : input.value;
+    if (input.dataset.kind !== "boolean" && current === input.dataset.saved) return;
     if (input.validity && !input.validity.valid) {
       input.setAttribute("aria-invalid", "true");
       return;
@@ -142,6 +153,22 @@ export function initRowFormEvents() {
     input.removeAttribute("aria-invalid");
     const fresh = await patch(form, { [input.dataset.col!]: inputValue(input) });
     if (fresh) fill(form, fresh);
+  });
+
+  // Numbers: raw while editing, grouped otherwise.
+  document.addEventListener("focusin", (ev) => {
+    const input = ev.target as HTMLInputElement;
+    if (input.matches?.("[data-rowform] input[data-col]") && isNumber(input) && !input.readOnly) {
+      input.value = input.dataset.value ?? input.value;
+    }
+  });
+  document.addEventListener("focusout", (ev) => {
+    const input = ev.target as HTMLInputElement;
+    if (!input.matches?.("[data-rowform] input[data-col]") || !isNumber(input)) return;
+    // After the change handler: show the saved value, grouped.
+    setTimeout(() => {
+      if (input !== document.activeElement && !input.matches(":invalid")) showNumber(input, input.value.replace(/,/g, "").trim());
+    });
   });
 
   // Text and numbers also save on Enter.

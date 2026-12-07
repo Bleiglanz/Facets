@@ -17,7 +17,11 @@ export default defineConfig({
     ...devices["Desktop Chrome"],
     baseURL: BASE,
     viewport: { width: 1440, height: 900 },
+    locale: "en-US",
+    timezoneId: "Europe/Berlin",
     trace: "retain-on-failure",
+    // Native date inputs follow the process locale on Linux; the UI is English.
+    launchOptions: { args: ["--lang=en-US"], env: { ...process.env, LANG: "en_US.UTF-8", LANGUAGE: "en_US", LC_ALL: "en_US.UTF-8" } },
   },
   webServer: {
     command: "bash e2e/server.sh",

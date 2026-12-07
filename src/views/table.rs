@@ -124,8 +124,8 @@ fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
     let id = format!("prop-{}-{}", row.id.simple(), c.id);
     html! {
         @match c.kind.as_str() {
-            "integer" => input class="input" id=(id) type="number" step="1" data-col=(c.id) data-kind="integer" value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty";
-            "numeric" => input class="input" id=(id) type="number" step="any" data-col=(c.id) data-kind="numeric" value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty";
+            "integer" => input class="input" id=(id) type="text" inputmode="numeric" pattern="-?[0-9][0-9,]*" data-col=(c.id) data-kind="integer" value=(v) data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty" autocomplete="off";
+            "numeric" => input class="input" id=(id) type="text" inputmode="decimal" pattern="-?[0-9][0-9,]*([.][0-9]+)?" data-col=(c.id) data-kind="numeric" value=(v) data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty" autocomplete="off";
             "boolean" => input class="checkbox" id=(id) type="checkbox" data-col=(c.id) data-kind="boolean" checked[v == "true"] disabled[!can_write] aria-label=(c.name);
             "date" => input class="input" id=(id) type="date" data-col=(c.id) data-kind="date" value=(v) readonly[!can_write] aria-label=(c.name);
             "timestamp" => input class="input" id=(id) type="datetime-local" data-col=(c.id) data-kind="timestamp" data-value=(v) readonly[!can_write] aria-label=(c.name);

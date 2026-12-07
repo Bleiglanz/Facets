@@ -129,6 +129,21 @@ function slashMenu() {
         const b = (ev.target as HTMLElement).closest<HTMLElement>(".slash-item");
         if (b) choose(Number(b.dataset.index));
       });
+      // A pointer that actually moves selects the item under it (not one resting there).
+      let last = "";
+      el.addEventListener("mousemove", (ev) => {
+        const pos = `${ev.clientX},${ev.clientY}`;
+        const moved = last !== "" && last !== pos;
+        last = pos;
+        const b = (ev.target as HTMLElement).closest<HTMLElement>(".slash-item");
+        if (!moved || !b || !el) return;
+        active = Number(b.dataset.index);
+        for (const it of el.querySelectorAll<HTMLElement>(".slash-item")) {
+          const on = it === b;
+          it.classList.toggle("is-active", on);
+          it.setAttribute("aria-selected", String(on));
+        }
+      });
       document.body.appendChild(el);
       render();
     },

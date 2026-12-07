@@ -64,12 +64,12 @@ pub fn users_page(frame: Frame<'_>, users: &[User], note: Option<(&str, bool)>) 
                 (empty_state("users", "No users yet", "Create the first user so people can sign in.", None))
             } @else {
                 table class="data-table" {
-                    thead { tr { th { "Name" } th { "Groups" } th { "Status" } th { "Last active" } th { span class="sr-only" { "Actions" } } } }
+                    thead { tr { th { "Name" } th class="col-optional" { "Groups" } th { "Status" } th class="col-optional" { "Last active" } th { span class="sr-only" { "Actions" } } } }
                     tbody {
                         @for u in users {
                             tr class=[(!u.active).then_some("is-muted")] {
                                 td { span class="cell-user" { (avatar(u.id, &u.name, "sm")) span { (u.name) } } }
-                                td {
+                                td class="col-optional" {
                                     @if u.groups.is_empty() { span class="faint" { "—" } }
                                     @else { div class="member-list" { @for g in &u.groups { span class="chip" { (g) } } } }
                                 }
@@ -78,7 +78,7 @@ pub fn users_page(frame: Frame<'_>, users: &[User], note: Option<(&str, bool)>) 
                                     @else if u.sessions > 0 { span class="status-dot" { "Signed in" } }
                                     @else { span class="status-dot status-dot--off" { "Signed out" } }
                                 }
-                                td { @if let Some(t) = u.last_seen { (time_ago(t)) } @else { span class="faint" { "Never" } } }
+                                td class="col-optional" { @if let Some(t) = u.last_seen { (time_ago(t)) } @else { span class="faint" { "Never" } } }
                                 td class="actions" {
                                     @if u.active {
                                         div class="menu-anchor" {

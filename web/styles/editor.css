@@ -40,13 +40,13 @@
 }
 
 .prose p {
-  margin: 0;
+  margin-bottom: 0;
 }
 
 .prose h1,
 .prose h2,
 .prose h3 {
-  margin: var(--space-6) 0 var(--space-1);
+  margin: var(--space-6) 0 0;
   font-weight: var(--weight-semibold);
   line-height: var(--leading-tight);
   letter-spacing: -0.01em;
@@ -124,7 +124,7 @@
 
 .prose ul,
 .prose ol {
-  margin: var(--space-1) 0;
+  margin-bottom: 0;
   padding-left: var(--space-6);
 }
 
@@ -334,7 +334,7 @@
   cursor: pointer;
 }
 
-.slash-item:hover,
+/* One highlight: the keyboard selection, which a moving pointer also sets. */
 .slash-item.is-active {
   background: var(--bg-hover);
 }

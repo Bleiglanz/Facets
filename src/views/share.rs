@@ -21,14 +21,14 @@ fn level_select(id: Uuid, principal: Uuid, rights: i32, name: &str) -> Markup {
     }
 }
 
-fn who(e: &Entry) -> Markup {
+fn who(e: &Entry, own: bool) -> Markup {
     html! {
         @if e.kind == "group" { (group_avatar(e.principal_id, &e.name)) } @else { (avatar(e.principal_id, &e.name, "")) }
         div class="share-entry__main" {
             div class="share-entry__name" { (if e.name == "everyone" { "Everyone" } else { &e.name }) }
             div class="share-entry__sub" {
                 @if e.kind == "group" { "Group" } @else { "User" }
-                @if !e.direct { " · inherited" }
+                @if !(e.direct && own) { " · inherited" }
             }
         }
     }
@@ -127,8 +127,9 @@ pub fn share_body(
                 ul class="share-list" aria-label="People with access" {
                     @for e in entries {
                         li class="share-entry" {
-                            (who(e))
-                            @if e.direct {
+                            (who(e, info.is_override))
+                            // Entries are editable only on the object's own settings.
+                                    @if e.direct && info.is_override {
                                 (level_select(id, e.principal_id, e.rights, &e.name))
                             } @else {
                                 span class="share-entry__level" { (sharing::level_label(e.rights)) }

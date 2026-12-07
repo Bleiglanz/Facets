@@ -121,7 +121,7 @@ for (const v of VARIANTS) {
       const opts = { viewport: v.viewport, dark: theme === "dark" };
 
       // Login (signed out).
-      const anon = await browser.newContext({ baseURL: baseURL(), viewport: v.viewport, colorScheme: opts.dark ? "dark" : "light" });
+      const anon = await browser.newContext({ baseURL: baseURL(), viewport: v.viewport, colorScheme: opts.dark ? "dark" : "light", locale: "en-US", timezoneId: "Europe/Berlin" });
       const lp = await anon.newPage();
       await lp.goto("/login");
       await lp.locator("#username").focus();
