@@ -69,7 +69,21 @@ pub fn router(state: AppState) -> Router {
             get(routes::auth::login_page).post(routes::auth::login),
         );
 
+    use routes::{fragments as ui, pages};
     let protected = Router::new()
+        .route("/", get(pages::home))
+        .route("/s/{id}", get(pages::space))
+        .route("/d/{id}", get(pages::document))
+        .route("/trash", get(pages::trash))
+        .route("/ui/tree/root", get(ui::tree_root))
+        .route("/ui/tree/{id}", get(ui::tree_children))
+        .route("/ui/nodes", post(ui::create_node))
+        .route("/ui/nodes/{id}/rename", post(ui::rename))
+        .route("/ui/nodes/{id}/move", post(ui::move_node))
+        .route("/ui/nodes/{id}/delete", post(ui::delete))
+        .route("/ui/nodes/{id}/restore", post(ui::restore))
+        .route("/ui/nodes/{id}/state", post(ui::set_state))
+        .route("/ui/move/{id}", get(ui::move_dialog))
         .route("/logout", post(routes::auth::logout))
         .route("/account", get(routes::auth::account_page))
         .route("/account/password", post(routes::auth::change_password))

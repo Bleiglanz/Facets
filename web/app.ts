@@ -1,7 +1,517 @@
+// The application shell: htmx setup, sidebar, menus, dialogs, panels, toasts, live updates,
+// page titles, delete with undo, and the editor and grid islands (loaded on demand).
+
 import htmx from "htmx.org";
+import { $, $$, closeDialogs, closeMenu, initDialogs, initMenus, openDialogs, request, toast, toastError } from "./ui";
+import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
+import { onLive, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
 
 htmx.config.allowEval = false;
 htmx.config.allowScriptTags = false;
 htmx.config.includeIndicatorStyles = false;
 htmx.config.historyCacheSize = 0;
 htmx.config.selfRequestsOnly = true;
+htmx.config.scrollIntoViewOnBoost = false;
+htmx.config.defaultSwapStyle = "innerHTML";
+
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+
+// ---------------------------------------------------------------------------
+// Islands: editors and grids mount on demand and are destroyed with their page or panel.
+// ---------------------------------------------------------------------------
+
+export interface Island {
+  el: HTMLElement;
+  destroy(): void;
+}
+
+const islands: Island[] = [];
+
+async function mountIslands(root: ParentNode) {
+  const editors = $$<HTMLElement>("[data-editor]:not([data-mounted])", root);
+  const grids = $$<HTMLElement>("[data-grid]:not([data-mounted])", root);
+  for (const el of [...editors, ...grids]) el.dataset.mounted = "1";
+  if (editors.length) {
+    const { mountEditor } = await import("./editor");
+    for (const el of editors) islands.push(mountEditor(el));
+  }
+  if (grids.length) {
+    const { mountGrid } = await import("./grid");
+    for (const el of grids) islands.push(mountGrid(el));
+  }
+}
+
+function destroyIslands(root: Element) {
+  for (let i = islands.length - 1; i >= 0; i--) {
+    if (root.contains(islands[i].el)) {
+      try {
+        islands[i].destroy();
+      } catch (e) {
+        console.error(e);
+      }
+      islands.splice(i, 1);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Navigation
+// ---------------------------------------------------------------------------
+
+/** An htmx navigation (like a boosted link click). */
+export function navigate(url: string) {
+  const a = document.createElement("a");
+  a.href = url;
+  a.hidden = true;
+  (document.getElementById("main") || document.body).appendChild(a);
+  htmx.process(a);
+  a.click();
+  a.remove();
+}
+
+/** Re-fetches the current page and returns its parsed `#page`, without swapping. */
+export async function fetchCurrentPage(): Promise<HTMLElement | null> {
+  try {
+    const res = await fetch(location.pathname + location.search, {
+      headers: { "HX-Request": "true", "HX-Boosted": "true" },
+      credentials: "same-origin",
+    });
+    if (!res.ok) return null;
+    const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+    return doc.getElementById("page");
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Page titles: autosize, debounced save, Enter moves into the body.
+// ---------------------------------------------------------------------------
+
+function autosize(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = el.scrollHeight + "px";
+}
+
+function initTitles(root: ParentNode) {
+  for (const el of $$<HTMLTextAreaElement>("textarea[data-title-input]", root)) {
+    autosize(el);
+    el.addEventListener("autosize", () => autosize(el));
+    if (el.readOnly) continue;
+    const id = el.dataset.id!;
+    let timer: number | undefined;
+    let saved = el.value;
+    const save = async () => {
+      clearTimeout(timer);
+      const value = el.value.replace(/\s*\n\s*/g, " ");
+      if (value === saved) return;
+      try {
+        const r = await request("POST", `/ui/nodes/${id}/rename`, { title: value });
+        saved = value;
+        applyTitle(id, r?.title ?? value, el);
+      } catch (e) {
+        toastError(e);
+      }
+    };
+    el.addEventListener("input", () => {
+      autosize(el);
+      applyTitle(id, el.value, el);
+      clearTimeout(timer);
+      timer = window.setTimeout(save, 600);
+    });
+    el.addEventListener("blur", () => void save());
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        void save();
+        const editor = document.querySelector<HTMLElement>("#page .ProseMirror");
+        editor?.focus();
+      }
+    });
+  }
+}
+
+/** After creating an object (?new=1): focus the title, select "Untitled". */
+function focusNewTitle() {
+  const url = new URL(location.href);
+  if (!url.searchParams.has("new")) return;
+  url.searchParams.delete("new");
+  history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+  const title = $<HTMLTextAreaElement>("#page textarea[data-title-input]");
+  if (title && !title.readOnly) {
+    title.focus();
+    title.select();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Delete with undo, restore
+// ---------------------------------------------------------------------------
+
+async function deleteNode(id: string) {
+  let r: { container: string | null; container_url: string | null };
+  try {
+    r = await request("POST", `/ui/nodes/${id}/delete`);
+  } catch (e) {
+    toastError(e);
+    return;
+  }
+  for (const item of itemsFor(id)) item.remove();
+  if (r.container) void refreshContainer(r.container);
+  const page = document.getElementById("page");
+  const path = (page?.dataset.path || "").split(",");
+  const wasHere = location.pathname + location.search;
+  const leave = page?.dataset.node === id || path.includes(id);
+  if (leave) navigate(r.container_url || "/");
+  for (const row of $$(`#children [data-id="${id}"]`)) row.closest("li")?.remove();
+  toast("Moved to Trash", {
+    action: {
+      label: "Undo",
+      run: async () => {
+        try {
+          await request("POST", `/ui/nodes/${id}/restore`);
+          if (r.container) await refreshContainer(r.container);
+          else await reloadRoot();
+          if (leave) navigate(wasHere);
+          else refreshPage();
+          toast("Restored", { kind: "success" });
+        } catch (e) {
+          toastError(e);
+        }
+      },
+    },
+  });
+}
+
+async function restoreFromTrash(btn: HTMLElement) {
+  const id = btn.dataset.id!;
+  btn.setAttribute("aria-disabled", "true");
+  try {
+    await request("POST", `/ui/nodes/${id}/restore`);
+    const li = btn.closest("li");
+    li?.remove();
+    toast("Restored", { kind: "success" });
+    void reloadRoot();
+    const list = document.getElementById("trash-list");
+    if (list && !list.children.length) refreshPage();
+  } catch (e) {
+    btn.removeAttribute("aria-disabled");
+    toastError(e);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Live updates per page kind
+// ---------------------------------------------------------------------------
+
+let refreshTimer: number | undefined;
+/** Refreshes the dynamic parts of the current page (children, title, state, meta). */
+export function refreshPage() {
+  clearTimeout(refreshTimer);
+  refreshTimer = window.setTimeout(async () => {
+    const fresh = await fetchCurrentPage();
+    const page = document.getElementById("page");
+    if (!page) return;
+    if (!fresh) {
+      // Gone or no longer readable.
+      const res = await fetch(location.pathname, { method: "HEAD", credentials: "same-origin" }).catch(() => null);
+      if (res && res.status === 404) navigate(location.pathname);
+      return;
+    }
+    if (fresh.dataset.node !== page.dataset.node) return;
+    for (const sel of ["#children", "#state-widget", ".page-meta", "#trash-list"]) {
+      const a = page.querySelector(sel);
+      const b = fresh.querySelector(sel);
+      if (a && b && a.outerHTML !== b.outerHTML) {
+        a.replaceWith(b);
+        htmx.process(b as HTMLElement);
+      }
+    }
+    const title = fresh.querySelector<HTMLTextAreaElement>("textarea[data-title-input]");
+    if (title && page.dataset.node) applyTitle(page.dataset.node, title.value);
+    const crumbs = fresh.querySelector(".breadcrumb");
+    const oldCrumbs = page.querySelector(".breadcrumb");
+    if (crumbs && oldCrumbs && crumbs.outerHTML !== oldCrumbs.outerHTML) oldCrumbs.replaceWith(crumbs);
+  }, 250);
+}
+
+function onPageEvent(e: LiveEvent) {
+  const page = document.getElementById("page");
+  if (!page) return;
+  const node = page.dataset.node;
+  const kind = page.dataset.kind;
+  if (!node) return;
+  if (kind === "space" && (e.container === node || e.object === node)) refreshPage();
+  if ((kind === "document" || kind === "row") && e.object === node) refreshPage();
+}
+
+const pendingTree = new Set<string>();
+let treeTimer: number | undefined;
+function onTreeEvent(e: LiveEvent) {
+  const nav = document.getElementById("sidebar-nav");
+  if (!nav) return;
+  if (nav.querySelector(`.tree-item[data-id="${e.object}"]`) || nav.querySelector(`.tree-item[data-id="${e.container}"]`)) {
+    // Title changes, new children, moves and deletions: refresh the affected containers.
+    const inTree = itemsFor(e.object)[0];
+    if (inTree?.dataset.container) pendingTree.add(inTree.dataset.container);
+    else if (inTree && !inTree.dataset.container) pendingTree.add("root");
+    if (e.container) pendingTree.add(e.container);
+    clearTimeout(treeTimer);
+    treeTimer = window.setTimeout(async () => {
+      const ids = [...pendingTree];
+      pendingTree.clear();
+      if (ids.includes("root")) {
+        await reloadRoot();
+        return;
+      }
+      for (const id of ids) {
+        if (itemsFor(id).length) await refreshContainer(id);
+      }
+    }, 200);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Page lifecycle
+// ---------------------------------------------------------------------------
+
+function initPage(page: HTMLElement) {
+  initTitles(page);
+  focusNewTitle();
+  void mountIslands(page);
+  const scopes = (page.dataset.scopes || "").split(",").filter(Boolean);
+  setPageScopes(scopes);
+  void revealCurrent();
+  closeDrawer();
+  updateRelativeTimes();
+}
+
+function updateRelativeTimes() {
+  const now = Date.now();
+  for (const el of $$<HTMLTimeElement>("time[data-relative]")) {
+    const t = Date.parse(el.dateTime);
+    if (!isNaN(t)) el.textContent = relative(now - t, new Date(t));
+  }
+}
+
+function relative(ms: number, d: Date): string {
+  const s = Math.round(ms / 1000);
+  if (s < 45) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return m <= 1 ? "1 minute ago" : `${m} minutes ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return h === 1 ? "1 hour ago" : `${h} hours ago`;
+  const days = Math.floor(h / 24);
+  if (days === 1) return "yesterday";
+  if (days < 7) return `${days} days ago`;
+  return d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar, drawer, theme, keyboard
+// ---------------------------------------------------------------------------
+
+function toggleSidebar() {
+  if (window.matchMedia("(max-width: 899px)").matches) {
+    document.documentElement.classList.toggle("drawer-open");
+    return;
+  }
+  const collapsed = document.documentElement.classList.toggle("sidebar-collapsed");
+  try {
+    localStorage.setItem("facets.sidebar", collapsed ? "collapsed" : "open");
+  } catch {
+    /* ignore */
+  }
+}
+
+function closeDrawer() {
+  document.documentElement.classList.remove("drawer-open");
+}
+
+function setTheme(choice: string) {
+  const root = document.documentElement;
+  if (choice === "light" || choice === "dark") root.dataset.theme = choice;
+  else delete root.dataset.theme;
+  try {
+    if (choice === "system") localStorage.removeItem("facets.theme");
+    else localStorage.setItem("facets.theme", choice);
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new Event("facets:theme"));
+}
+
+async function openPalette() {
+  const { openPalette } = await import("./palette");
+  openPalette();
+}
+
+// ---------------------------------------------------------------------------
+// Side panel (#panel-root)
+// ---------------------------------------------------------------------------
+
+export function closePanel() {
+  const root = document.getElementById("panel-root");
+  const panel = root?.querySelector<HTMLElement>(".panel");
+  if (!root || !panel) return;
+  panel.classList.remove("is-open");
+  destroyIslands(root);
+  setTimeout(() => {
+    if (!panel.classList.contains("is-open")) root.innerHTML = "";
+  }, 220);
+}
+
+function openPanels(root: ParentNode) {
+  for (const p of $$<HTMLElement>(".panel", root)) {
+    requestAnimationFrame(() => p.classList.add("is-open"));
+    p.querySelector<HTMLElement>("[autofocus], .panel__header button")?.focus({ preventScroll: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+function init() {
+  initMenus();
+  initDialogs();
+  initTree();
+  setTreeScopes(treeScopes);
+  onTreeChanged(() => resubscribe());
+  onLive(onPageEvent);
+  onLive(onTreeEvent);
+
+  if (isMac) for (const k of $$("[data-mod-key]")) k.textContent = "⌘K";
+
+  document.addEventListener("click", (ev) => {
+    const t = (ev.target as HTMLElement).closest<HTMLElement>("[data-action], [data-theme-choice], [data-close-panel]");
+    if (!t) return;
+    if (t.dataset.themeChoice) {
+      setTheme(t.dataset.themeChoice);
+      return;
+    }
+    if (t.hasAttribute("data-close-panel")) {
+      closePanel();
+      return;
+    }
+    switch (t.dataset.action) {
+      case "toggle-sidebar":
+        toggleSidebar();
+        break;
+      case "open-drawer":
+        document.documentElement.classList.add("drawer-open");
+        break;
+      case "close-drawer":
+        closeDrawer();
+        break;
+      case "palette":
+        void openPalette();
+        break;
+      case "rename":
+        closeMenu();
+        startRename(t.dataset.id!);
+        break;
+      case "delete":
+        closeMenu();
+        void deleteNode(t.dataset.id!);
+        break;
+      case "restore":
+        void restoreFromTrash(t);
+        break;
+      default:
+        return;
+    }
+    ev.preventDefault();
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    const mod = isMac ? ev.metaKey : ev.ctrlKey;
+    if (mod && !ev.altKey && (ev.key === "k" || ev.key === "K")) {
+      ev.preventDefault();
+      void openPalette();
+    } else if (mod && ev.key === "\\") {
+      ev.preventDefault();
+      toggleSidebar();
+    } else if (ev.key === "Escape") {
+      if (document.documentElement.classList.contains("drawer-open")) closeDrawer();
+      else if (!document.querySelector("dialog[open]") && document.querySelector("#panel-root .panel.is-open")) closePanel();
+    }
+  });
+
+  // Move dialog: filter the picker.
+  document.addEventListener("input", (ev) => {
+    const input = ev.target as HTMLInputElement;
+    if (!input.matches("[data-picker-filter]")) return;
+    const q = input.value.trim().toLowerCase();
+    const dialog = input.closest("dialog")!;
+    for (const li of $$<HTMLElement>(".picker-item", dialog)) {
+      const own = (li.dataset.title || "").includes(q);
+      const sub = $$<HTMLElement>(".picker-item", li).some((c) => (c.dataset.title || "").includes(q));
+      li.hidden = !!q && !own && !sub;
+    }
+  });
+
+  // htmx: errors become toasts; failed navigations still show their error page.
+  document.body.addEventListener("htmx:beforeSwap", (ev: any) => {
+    const d = ev.detail;
+    const boosted = d.boosted || d.requestConfig?.boosted;
+    if (boosted && d.xhr && [403, 404, 500].includes(d.xhr.status)) {
+      d.shouldSwap = true;
+      d.isError = false;
+    }
+    if (d.target?.id === "page") destroyIslands(d.target);
+  });
+  document.body.addEventListener("htmx:responseError", (ev: any) => {
+    const xhr: XMLHttpRequest = ev.detail.xhr;
+    if (xhr.status === 401) {
+      window.location.href = "/login?next=" + encodeURIComponent(location.pathname);
+      return;
+    }
+    const boosted = ev.detail.boosted || ev.detail.requestConfig?.boosted;
+    if (boosted && [403, 404, 500].includes(xhr.status)) return;
+    const msg = xhr.status === 403 ? "You don't have permission to do that" : xhr.status >= 500 ? "Something went wrong. Please try again." : (xhr.responseText || "That did not work.").slice(0, 300);
+    toast(msg, { kind: "error" });
+  });
+  document.body.addEventListener("htmx:sendError", () => {
+    reportConnectionTrouble();
+    toast("You appear to be offline. Try again when the connection is back.", { kind: "error" });
+  });
+  document.body.addEventListener("htmx:afterRequest", (ev: any) => {
+    if (ev.detail.successful) reportConnectionOk();
+  });
+  document.body.addEventListener("htmx:load", (ev: any) => {
+    const elt: HTMLElement = ev.detail.elt;
+    if (elt.id === "page") initPage(elt);
+  });
+  document.body.addEventListener("htmx:afterSwap", (ev: any) => {
+    const target: HTMLElement = ev.detail.target;
+    if (target.id === "dialog-root") {
+      openDialogs(target);
+    } else if (target.id === "panel-root") {
+      openPanels(target);
+      void mountIslands(target);
+    }
+  });
+  // Server-sent triggers (HX-Trigger).
+  document.body.addEventListener("toast", (ev: any) => toast(ev.detail.message, { kind: ev.detail.kind }));
+  document.body.addEventListener("close-dialog", () => closeDialogs());
+  document.body.addEventListener("moved", (ev: any) => {
+    const d = ev.detail;
+    for (const item of itemsFor(d.id)) item.remove();
+    void (async () => {
+      if (d.from) await refreshContainer(d.from);
+      await refreshContainer(d.to);
+      const page = document.getElementById("page");
+      const path = (page?.dataset.path || "").split(",");
+      if (page?.dataset.node === d.id || path.includes(d.id)) navigate(location.pathname);
+      else refreshPage();
+    })();
+  });
+
+  setInterval(updateRelativeTimes, 60_000);
+
+  const page = document.getElementById("page");
+  if (page) initPage(page);
+  else void markCurrent();
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+else init();

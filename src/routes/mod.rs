@@ -1,6 +1,8 @@
 //! HTTP routes: pages, fragments (htmx), JSON API, events (SSE) and collaboration (WebSocket).
 
 pub mod auth;
+pub mod fragments;
+pub mod pages;
 
 use crate::auth::CurrentUser;
 use crate::db::{AppResult, Db};
@@ -68,7 +70,13 @@ pub async fn frame<'a>(
     }
     Ok(Frame {
         user,
-        tree: Some(parts::tree(&roots, &orphans, &expanded, current)),
+        tree: Some(parts::tree(
+            &roots,
+            &orphans,
+            &expanded,
+            current,
+            user.is_master,
+        )),
         current,
         partial: false,
     })

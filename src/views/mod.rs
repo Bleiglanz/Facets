@@ -3,6 +3,7 @@
 pub mod account;
 pub mod admin;
 pub mod layout;
+pub mod node;
 pub mod pages;
 pub mod parts;
 

@@ -219,10 +219,7 @@ async fn security_headers_are_present() {
         ] {
             assert!(csp.contains(part), "{path}: {csp}");
         }
-        assert!(
-            csp.contains("connect-src 'self' ws://127.0.0.1:"),
-            "{csp}"
-        );
+        assert!(csp.contains("connect-src 'self' ws://127.0.0.1:"), "{csp}");
         assert_eq!(h.get("x-content-type-options").unwrap(), "nosniff");
         assert_eq!(h.get("referrer-policy").unwrap(), "same-origin");
     }

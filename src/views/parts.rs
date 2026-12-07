@@ -14,10 +14,20 @@ pub fn tree(
     orphans: &[TreeNode],
     expanded: &HashMap<Uuid, Vec<TreeNode>>,
     current: Option<Uuid>,
+    is_master: bool,
 ) -> Markup {
     html! {
         div id="tree-root" data-current=[current.map(|c| c.to_string())] {
-            div class="sidebar__label" { "Workspace" }
+            div class="sidebar__label sidebar__label--action" {
+                span { "Workspace" }
+                @if is_master {
+                    button type="button" class="icon-btn icon-btn--xs" aria-label="New top-level space"
+                        data-tooltip="New top-level space" data-tooltip-pos="left"
+                        hx-post="/ui/nodes" hx-vals="{\"container\":\"root\",\"facet\":\"space\"}" hx-swap="none" {
+                        (icon("plus"))
+                    }
+                }
+            }
             ul class="tree" role="tree" aria-label="Workspace" data-container="root" {
                 @for n in roots { (tree_item(n, 0, expanded, current)) }
             }

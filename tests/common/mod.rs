@@ -309,3 +309,54 @@ pub fn location(res: &reqwest::Response) -> String {
         .map(|v| v.to_str().unwrap().to_string())
         .unwrap_or_default()
 }
+
+/// The Home space id.
+pub async fn home(app: &TestApp) -> uuid::Uuid {
+    app.as_master::<uuid::Uuid>("select object_id from core_ref where name = 'home'", &[])
+        .await
+}
+
+/// Creates a node through the UI endpoint and returns its id.
+pub async fn create_node(
+    app: &TestApp,
+    c: &reqwest::Client,
+    container: uuid::Uuid,
+    facet: &str,
+) -> uuid::Uuid {
+    let r = c
+        .post(app.url("/ui/nodes"))
+        .form(&[
+            ("container", container.to_string()),
+            ("facet", facet.to_string()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "create {facet}");
+    assert!(r.headers().get("hx-redirect").is_some());
+    let v: serde_json::Value = r.json().await.unwrap();
+    v["id"].as_str().unwrap().parse().unwrap()
+}
+
+pub async fn rename(
+    app: &TestApp,
+    c: &reqwest::Client,
+    id: uuid::Uuid,
+    title: &str,
+) -> reqwest::StatusCode {
+    c.post(app.url(&format!("/ui/nodes/{id}/rename")))
+        .form(&[("title", title)])
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+pub async fn get_text(
+    app: &TestApp,
+    c: &reqwest::Client,
+    path: &str,
+) -> (reqwest::StatusCode, String) {
+    let r = c.get(app.url(path)).send().await.unwrap();
+    (r.status(), r.text().await.unwrap())
+}

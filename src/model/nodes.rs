@@ -184,3 +184,282 @@ pub async fn my_rights(conn: &mut PgConnection, id: Uuid) -> AppResult<i32> {
         .fetch_one(conn)
         .await?)
 }
+
+// ---------------------------------------------------------------------------
+// Actions. Each first checks that the caller can see the object (RLS), so an unreadable
+// object answers 404 like a missing one; the SQL functions then check the rights.
+// ---------------------------------------------------------------------------
+
+use crate::db::AppError;
+
+/// The facet name of a visible object ("space", "document", "datatable", "principal",
+/// or "row" for rows of user tables), and whether it is deleted.
+pub async fn visible_facet(conn: &mut PgConnection, id: Uuid) -> AppResult<(String, bool)> {
+    let row: Option<(String, bool, bool)> = sqlx::query_as(
+        "select f.name, f.is_system, o.deleted_at is not null
+         from object o join facet_def f on f.id = o.facet_id where o.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    match row {
+        Some((name, true, deleted)) => Ok((name, deleted)),
+        Some((_, false, deleted)) => Ok(("row".into(), deleted)),
+        None => Err(AppError::NotFound),
+    }
+}
+
+pub fn clean_title(title: &str) -> AppResult<String> {
+    let t = title.trim().replace(['\n', '\r'], " ");
+    if t.chars().count() > 500 {
+        return Err(AppError::Rule(
+            "The title is too long (500 characters at most)".into(),
+        ));
+    }
+    Ok(t)
+}
+
+/// Creates a root space (the master only; the database enforces it).
+pub async fn create_root_space(conn: &mut PgConnection) -> AppResult<Uuid> {
+    Ok(sqlx::query_scalar("select space_create('Untitled')")
+        .fetch_one(conn)
+        .await?)
+}
+
+/// Creates a space, document or table titled "Untitled" inside `container`.
+pub async fn create(conn: &mut PgConnection, container: Uuid, facet: &str) -> AppResult<Uuid> {
+    let (cf, deleted) = visible_facet(conn, container).await?;
+    if deleted {
+        return Err(AppError::NotFound);
+    }
+    if cf != "space" && cf != "document" {
+        return Err(AppError::Rule(
+            "Pages can only be created inside spaces and documents".into(),
+        ));
+    }
+    let id: Uuid = match facet {
+        "document" => {
+            sqlx::query_scalar("select document_create($1, 'Untitled')")
+                .bind(container)
+                .fetch_one(&mut *conn)
+                .await?
+        }
+        "space" => {
+            sqlx::query_scalar("select space_create('Untitled', $1)")
+                .bind(container)
+                .fetch_one(&mut *conn)
+                .await?
+        }
+        "datatable" => {
+            let id: Uuid = sqlx::query_scalar("select datatable_create($1, 'Untitled')")
+                .bind(container)
+                .fetch_one(&mut *conn)
+                .await?;
+            // Every table starts with its primary column.
+            sqlx::query("select datatable_add_column($1, 'Name', 'text')")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            id
+        }
+        _ => return Err(AppError::BadRequest("unknown kind".into())),
+    };
+    Ok(id)
+}
+
+/// Renames a space, document or table.
+pub async fn rename(conn: &mut PgConnection, id: Uuid, title: &str) -> AppResult<()> {
+    let title = clean_title(title)?;
+    let (facet, deleted) = visible_facet(conn, id).await?;
+    if deleted {
+        return Err(AppError::NotFound);
+    }
+    let sql = match facet.as_str() {
+        "space" => "update space set name = $2 where object_id = $1",
+        "document" => "update document set title = $2 where object_id = $1",
+        "datatable" => {
+            sqlx::query("select datatable_rename($1, $2)")
+                .bind(id)
+                .bind(&title)
+                .execute(&mut *conn)
+                .await?;
+            return Ok(());
+        }
+        _ => {
+            return Err(AppError::BadRequest(
+                "this object cannot be renamed here".into(),
+            ));
+        }
+    };
+    let n = sqlx::query(sql)
+        .bind(id)
+        .bind(&title)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        // Visible but not updatable: RLS refused the write.
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+pub async fn move_to(conn: &mut PgConnection, id: Uuid, container: Uuid) -> AppResult<()> {
+    let (facet, deleted) = visible_facet(conn, id).await?;
+    if deleted || facet == "principal" {
+        return Err(AppError::NotFound);
+    }
+    let (cf, cdeleted) = visible_facet(conn, container).await?;
+    if cdeleted {
+        return Err(AppError::NotFound);
+    }
+    if cf != "space" && cf != "document" {
+        return Err(AppError::Rule(
+            "Pages can only be moved into spaces and documents".into(),
+        ));
+    }
+    if facet == "row" {
+        return Err(AppError::Rule("Rows stay in their table".into()));
+    }
+    sqlx::query("select object_move($1, $2)")
+        .bind(id)
+        .bind(container)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Home and the Directory are referenced by name; they stay where they are.
+async fn is_core(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
+    Ok(
+        sqlx::query_scalar("select exists (select 1 from core_ref where object_id = $1)")
+            .bind(id)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+pub async fn delete(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    let (facet, deleted) = visible_facet(conn, id).await?;
+    if deleted || facet == "principal" {
+        return Err(AppError::NotFound);
+    }
+    if is_core(conn, id).await? {
+        return Err(AppError::Rule(
+            "This space belongs to the workspace and cannot be deleted".into(),
+        ));
+    }
+    sqlx::query("select object_delete($1)")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn restore(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    let (facet, deleted) = visible_facet(conn, id).await?;
+    if !deleted || facet == "principal" {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("select object_restore($1)")
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_state(conn: &mut PgConnection, id: Uuid, state: &str) -> AppResult<()> {
+    let (_, deleted) = visible_facet(conn, id).await?;
+    if deleted {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("select object_set_state($1, $2)")
+        .bind(id)
+        .bind(state)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow, Clone, Debug)]
+pub struct Transition {
+    pub name: String,
+    pub category: String,
+}
+
+/// The states the caller may move the object to from its current state.
+pub async fn transitions(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Transition>> {
+    Ok(sqlx::query_as(
+        "select ws.name, ws.category
+         from object o
+         join workflow_transition t on t.workflow_id = o.workflow_id and t.from_state = o.state_id
+         join workflow_state ws on ws.workflow_id = t.workflow_id and ws.id = t.to_state
+         where o.id = $1 and my_rights(o.id) & t.required_right <> 0
+         order by ws.id",
+    )
+    .bind(id)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// A container for the move dialog's tree picker.
+#[derive(sqlx::FromRow, Clone, Debug)]
+pub struct Place {
+    pub id: Uuid,
+    pub container_id: Option<Uuid>,
+    pub facet: String,
+    pub title: String,
+    pub writable: bool,
+}
+
+/// Every readable, live space and document: the possible move targets.
+pub async fn places(conn: &mut PgConnection) -> AppResult<Vec<Place>> {
+    Ok(sqlx::query_as(
+        "select n.id, n.container_id, n.facet, coalesce(n.title, '') as title,
+                my_rights(n.id) & 4 <> 0 as writable
+         from node n
+         where n.deleted_at is null and n.facet in ('space', 'document')
+           and n.id is distinct from (select object_id from core_ref where name = 'directory')
+         order by n.created_at, n.id",
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+#[derive(sqlx::FromRow, Clone, Debug)]
+pub struct TrashItem {
+    pub id: Uuid,
+    pub facet: String,
+    pub table_id: Option<Uuid>,
+    pub title: Option<String>,
+    pub deleted_at: OffsetDateTime,
+    pub deleted_by: Option<String>,
+    pub container_title: Option<String>,
+}
+
+/// Deleted objects the caller may restore: only the roots of each deletion.
+pub async fn trash(conn: &mut PgConnection) -> AppResult<Vec<TrashItem>> {
+    Ok(sqlx::query_as(
+        "select o.id,
+                case when f.is_system then f.name else 'row' end as facet,
+                case when f.is_system then null else f.owner_object end as table_id,
+                n.title, o.deleted_at,
+                (select p.name from op join principal p on p.object_id = op.actor
+                 where op.object_id = o.id and op.kind = 'delete'
+                 order by op.ts desc limit 1) as deleted_by,
+                cn.title as container_title
+         from object o
+         join facet_def f on f.id = o.facet_id
+         left join node n on n.id = o.id
+         left join node cn on cn.id = o.container_id
+         where o.deleted_at is not null
+           and f.name <> 'principal'
+           and not exists (select 1 from object c
+                           where c.id = o.container_id and c.deleted_at = o.deleted_at)
+           and my_rights(o.id) & 4 <> 0
+         order by o.deleted_at desc
+         limit 500",
+    )
+    .fetch_all(conn)
+    .await?)
+}

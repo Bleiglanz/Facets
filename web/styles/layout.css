@@ -749,3 +749,19 @@
     display: none !important;
   }
 }
+
+.sidebar__label--action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-right: 2px;
+}
+
+.sidebar__label--action .icon-btn {
+  opacity: 0;
+}
+
+.sidebar__nav:hover .sidebar__label--action .icon-btn,
+.sidebar__label--action .icon-btn:focus-visible {
+  opacity: 1;
+}
