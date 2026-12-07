@@ -1,0 +1,33 @@
+[package]
+name = "facets"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+base64 = "0.23.1"
+futures = "0.3.34"
+maud = { version = "0.27.0", features = ["axum"] }
+rand = "0.10.4"
+rpassword = "7.5.5"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "json", "time", "derive", "tls-rustls-ring-webpki"] }
+thiserror = "2.0.21"
+time = { version = "0.3.55", features = ["serde", "formatting", "macros", "parsing"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+tower = "0.5.3"
+tower-http = { version = "0.7.1", features = ["trace", "set-header", "timeout"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+yrs = { version = "0.28.2", features = ["sync"] }
+
+[dev-dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "cookies", "stream"] }
+tokio-tungstenite = "0.30.0"

@@ -1,0 +1,219 @@
+//! Test harness: a fresh database per test (roles as in section 5, migrations applied) and
+//! the server on a free port.
+#![allow(dead_code)]
+
+use facets::server::AppState;
+use facets::{Config, db, migrate};
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{ConnectOptions, Connection, PgConnection, PgPool};
+use std::str::FromStr;
+use std::sync::Once;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const OWNER_PW: &str = "facets_owner_dev";
+pub const APP_PW: &str = "facets_app_dev";
+
+pub fn admin_url() -> String {
+    std::env::var("TEST_ADMIN_URL")
+        .unwrap_or_else(|_| "postgres://postgres@127.0.0.1:5455/postgres".into())
+}
+
+pub struct TestDb {
+    pub name: String,
+    pub app_url: String,
+    pub owner_url: String,
+}
+
+fn url_for(admin: &PgConnectOptions, user: &str, pw: &str, db: &str) -> String {
+    format!(
+        "postgres://{user}:{pw}@{}:{}/{db}",
+        admin.get_host(),
+        admin.get_port()
+    )
+}
+
+static WARN_ONCE: Once = Once::new();
+
+pub async fn fresh_db() -> TestDb {
+    let admin_opts = PgConnectOptions::from_str(&admin_url()).expect("TEST_ADMIN_URL");
+    let mut admin = admin_opts.connect().await.expect("connect TEST_ADMIN_URL");
+
+    // Roles are cluster-wide: create them once, serialised across parallel tests.
+    sqlx::query("select pg_advisory_lock(424242)")
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    let have: bool =
+        sqlx::query_scalar("select exists (select 1 from pg_roles where rolname = 'facets_owner')")
+            .fetch_one(&mut admin)
+            .await
+            .unwrap();
+    if !have {
+        for stmt in [
+            "do $$ begin if not exists (select from pg_roles where rolname = 'app_user') then create role app_user nologin; end if; end $$".to_string(),
+            format!("create role facets_owner login password '{OWNER_PW}'"),
+            format!("create role facets_app login password '{APP_PW}' in role app_user"),
+            "grant app_user to facets_owner".to_string(),
+        ] {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(stmt)).execute(&mut admin).await.unwrap();
+        }
+    }
+    drop_stale(&mut admin).await;
+    sqlx::query("select pg_advisory_unlock(424242)")
+        .execute(&mut admin)
+        .await
+        .unwrap();
+
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let name = format!(
+        "facets_t_{ts}_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..10]
+    );
+    for stmt in [
+        format!("create database {name} owner facets_owner"),
+        format!("alter role facets_owner in database {name} set search_path = facets"),
+        format!("alter role facets_app in database {name} set search_path = facets"),
+    ] {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(stmt))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+    }
+    admin.close().await.ok();
+
+    let owner_url = url_for(&admin_opts, "facets_owner", OWNER_PW, &name);
+    let app_url = url_for(&admin_opts, "facets_app", APP_PW, &name);
+    let mut owner = PgConnection::connect(&owner_url)
+        .await
+        .expect("connect as owner");
+    sqlx::raw_sql("create schema facets authorization facets_owner")
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    let v: String = sqlx::query_scalar("select current_setting('server_version_num')")
+        .fetch_one(&mut owner)
+        .await
+        .unwrap();
+    if v.parse::<i64>().unwrap() < 180000 {
+        WARN_ONCE.call_once(|| {
+            eprintln!("WARNING: test database server is older than PostgreSQL 18; installing scripts/pg-shim-uuidv7.sql for tests only");
+        });
+        let shim = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scripts/pg-shim-uuidv7.sql"
+        ))
+        .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(shim))
+            .execute(&mut owner)
+            .await
+            .unwrap();
+    }
+    owner.close().await.ok();
+    migrate_for_tests(&owner_url).await;
+    TestDb {
+        name,
+        app_url,
+        owner_url,
+    }
+}
+
+async fn migrate_for_tests(owner_url: &str) {
+    migrate::run_unchecked_version(owner_url)
+        .await
+        .expect("migrations");
+}
+
+/// Drops test databases left behind by earlier runs (older than two hours).
+async fn drop_stale(admin: &mut PgConnection) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let names: Vec<String> =
+        sqlx::query_scalar("select datname from pg_database where datname like 'facets\\_t\\_%'")
+            .fetch_all(&mut *admin)
+            .await
+            .unwrap_or_default();
+    for n in names {
+        let ts = n
+            .split('_')
+            .nth(2)
+            .and_then(|t| t.parse::<u64>().ok())
+            .unwrap_or(0);
+        if ts + 7200 < now {
+            let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "drop database if exists {n} with (force)"
+            )))
+            .execute(&mut *admin)
+            .await;
+        }
+    }
+}
+
+pub async fn drop_db(name: &str) {
+    if let Ok(mut admin) = PgConnection::connect(&admin_url()).await {
+        let _ = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "drop database if exists {name} with (force)"
+        )))
+        .execute(&mut admin)
+        .await;
+    }
+}
+
+pub struct TestApp {
+    pub base: String,
+    pub db: TestDb,
+    pub pool: PgPool,
+    pub state: AppState,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl TestApp {
+    pub async fn start() -> TestApp {
+        let db = fresh_db().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base = format!("http://127.0.0.1:{}", addr.port());
+        let cfg = Config {
+            database_url: db.app_url.clone(),
+            migrate_database_url: None,
+            bind_addr: addr,
+            public_url: base.clone(),
+            session_ttl_days: 14,
+            log_json: false,
+            db_max_connections: 8,
+        };
+        let pool = db::connect(&cfg.database_url, cfg.db_max_connections)
+            .await
+            .unwrap();
+        let state = AppState::new(pool.clone(), cfg);
+        state.start_background().await.unwrap();
+        let st = state.clone();
+        let handle = tokio::spawn(async move {
+            facets::server::run(st, listener).await.unwrap();
+        });
+        TestApp {
+            base,
+            db,
+            pool,
+            state,
+            handle,
+        }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("{}{}", self.base, path)
+    }
+
+    /// Stops the server, saves collaborative state and drops the database.
+    pub async fn stop(self) {
+        self.state.shutdown.trigger();
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.handle).await;
+        facets::server::finish(&self.state).await;
+        self.pool.close().await;
+        drop_db(&self.db.name).await;
+    }
+}
