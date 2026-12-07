@@ -4,6 +4,7 @@
 import htmx from "htmx.org";
 import { $, $$, closeDialogs, closeMenu, initDialogs, initMenus, openDialogs, request, toast, toastError } from "./ui";
 import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
+import { initRowFormEvents, initRowForms } from "./rowform";
 import { onLive, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
 
 htmx.config.allowEval = false;
@@ -242,7 +243,7 @@ function onPageEvent(e: LiveEvent) {
   const kind = page.dataset.kind;
   if (!node) return;
   if (kind === "space" && (e.container === node || e.object === node)) refreshPage();
-  if ((kind === "document" || kind === "row") && e.object === node) refreshPage();
+  if ((kind === "document" || kind === "row" || kind === "table") && e.object === node) refreshPage();
 }
 
 const pendingTree = new Set<string>();
@@ -277,6 +278,7 @@ function onTreeEvent(e: LiveEvent) {
 
 function initPage(page: HTMLElement) {
   initTitles(page);
+  initRowForms(page);
   focusNewTitle();
   void mountIslands(page);
   const scopes = (page.dataset.scopes || "").split(",").filter(Boolean);
@@ -378,6 +380,7 @@ function init() {
   onTreeChanged(() => resubscribe());
   onLive(onPageEvent);
   onLive(onTreeEvent);
+  initRowFormEvents();
 
   if (isMac) for (const k of $$("[data-mod-key]")) k.textContent = "⌘K";
 
@@ -487,6 +490,7 @@ function init() {
       openDialogs(target);
     } else if (target.id === "panel-root") {
       openPanels(target);
+      initRowForms(target);
       void mountIslands(target);
     }
   });

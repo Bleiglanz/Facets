@@ -6,6 +6,7 @@ pub mod layout;
 pub mod node;
 pub mod pages;
 pub mod parts;
+pub mod table;
 
 use maud::{Markup, PreEscaped, html};
 use time::OffsetDateTime;

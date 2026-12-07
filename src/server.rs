@@ -14,7 +14,7 @@ use axum::extract::{FromRequestParts, Request, State};
 use axum::http::Method;
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use sqlx::PgPool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,6 +26,7 @@ pub struct AppState {
     pub cfg: Arc<Config>,
     pub shutdown: Shutdown,
     pub limiter: Arc<LoginLimiter>,
+    pub live: crate::live::Hub,
 }
 
 impl AppState {
@@ -35,11 +36,13 @@ impl AppState {
             cfg: Arc::new(cfg),
             shutdown: Shutdown::default(),
             limiter: Arc::new(LoginLimiter::default()),
+            live: crate::live::Hub::default(),
         }
     }
 
     /// Starts background work: hourly session purge and rate-limit sweep.
     pub async fn start_background(&self) -> Result<()> {
+        self.live.start(self.pool.clone(), self.shutdown.clone());
         let st = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -69,12 +72,31 @@ pub fn router(state: AppState) -> Router {
             get(routes::auth::login_page).post(routes::auth::login),
         );
 
-    use routes::{fragments as ui, pages};
+    use routes::{api, fragments as ui, pages};
     let protected = Router::new()
         .route("/", get(pages::home))
         .route("/s/{id}", get(pages::space))
         .route("/d/{id}", get(pages::document))
+        .route("/t/{id}", get(pages::table))
+        .route("/t/{id}/r/{row}", get(pages::row))
         .route("/trash", get(pages::trash))
+        .route("/events", get(routes::events::events))
+        .route("/api/tables", get(api::tables_list))
+        .route("/api/tables/{id}/schema", get(api::schema))
+        .route(
+            "/api/tables/{id}/rows",
+            get(api::rows).post(api::create_row),
+        )
+        .route(
+            "/api/tables/{id}/rows/{row}",
+            get(api::row).patch(api::update_row).delete(api::delete_row),
+        )
+        .route("/api/tables/{id}/columns", post(api::add_column))
+        .route(
+            "/api/columns/{col}",
+            patch(api::rename_column).delete(api::drop_column),
+        )
+        .route("/api/tables/{id}/lookup", get(api::lookup))
         .route("/ui/tree/root", get(ui::tree_root))
         .route("/ui/tree/{id}", get(ui::tree_children))
         .route("/ui/nodes", post(ui::create_node))

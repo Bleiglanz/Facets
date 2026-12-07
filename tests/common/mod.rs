@@ -360,3 +360,62 @@ pub async fn get_text(
     let r = c.get(app.url(path)).send().await.unwrap();
     (r.status(), r.text().await.unwrap())
 }
+
+impl TestApp {
+    /// Runs statements in one transaction acting as `principal`; each statement gets `binds`.
+    pub async fn exec_as(&self, principal: uuid::Uuid, statements: &[(&str, &[uuid::Uuid])]) {
+        let mut tx = facets::db::begin_as(&self.pool, principal).await.unwrap();
+        for (sql, binds) in statements {
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.to_string()));
+            for b in *binds {
+                q = q.bind(*b);
+            }
+            q.execute(&mut *tx).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+    }
+
+    /// Makes `obj` private to `owner` (who must be allowed to change its access).
+    pub async fn restrict(&self, owner: uuid::Uuid, obj: uuid::Uuid) {
+        self.exec_as(
+            owner,
+            &[
+                ("select acl_override($1)", &[obj]),
+                ("select acl_set_inherits($1, false)", &[obj]),
+            ],
+        )
+        .await;
+    }
+}
+
+/// JSON helpers for the API.
+pub async fn api_get(
+    app: &TestApp,
+    c: &reqwest::Client,
+    path: &str,
+) -> (reqwest::StatusCode, serde_json::Value) {
+    let r = c.get(app.url(path)).send().await.unwrap();
+    let s = r.status();
+    (s, r.json().await.unwrap_or(serde_json::Value::Null))
+}
+
+pub async fn api_send(
+    app: &TestApp,
+    c: &reqwest::Client,
+    method: reqwest::Method,
+    path: &str,
+    body: serde_json::Value,
+) -> (reqwest::StatusCode, serde_json::Value) {
+    let r = c
+        .request(method, app.url(path))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let s = r.status();
+    let text = r.text().await.unwrap();
+    (
+        s,
+        serde_json::from_str(&text).unwrap_or(serde_json::Value::String(text)),
+    )
+}

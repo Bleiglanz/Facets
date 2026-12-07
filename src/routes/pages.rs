@@ -3,10 +3,12 @@
 use super::{Hx, frame};
 use crate::auth::CurrentUser;
 use crate::db::{AppError, AppResult, Db};
-use crate::model::{documents, nodes};
+use crate::model::{documents, nodes, tables};
 use crate::views::node as v;
-use axum::extract::Path;
+use crate::views::table as tv;
+use axum::extract::{Path, Query};
 use axum::response::{IntoResponse, Redirect, Response};
+use serde::Deserialize;
 use uuid::Uuid;
 
 pub async fn home(db: Db) -> AppResult<Response> {
@@ -54,7 +56,64 @@ pub async fn document(
 }
 
 pub async fn trash(db: Db, user: CurrentUser, hx: Hx) -> AppResult<Response> {
-    let items = nodes::trash(&mut *db.conn().await?).await?;
+    let items = {
+        let mut c = db.conn().await?;
+        let mut items = nodes::trash(&mut c).await?;
+        for it in items
+            .iter_mut()
+            .filter(|i| i.facet == "row" && i.title.is_none())
+        {
+            it.title = tables::title_of_row(&mut c, it.id).await?;
+        }
+        items
+    };
     let f = frame(&db, &user, hx, None, &[]).await?;
     Ok(v::trash_page(f, &items).into_response())
+}
+
+pub async fn table(db: Db, user: CurrentUser, hx: Hx, Path(id): Path<Uuid>) -> AppResult<Response> {
+    let (node, crumbs, table, incomplete) = {
+        let mut c = db.conn().await?;
+        let node = nodes::get_live(&mut c, id, "datatable")
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let table = tables::load(&mut c, id).await?.ok_or(AppError::NotFound)?;
+        let crumbs = nodes::path(&mut c, id).await?;
+        let incomplete = tables::incomplete(&mut c, id).await?;
+        (node, crumbs, table, incomplete)
+    };
+    let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
+    Ok(tv::table_page(f, &node, &table, &crumbs, incomplete).into_response())
+}
+
+#[derive(Deserialize, Default)]
+pub struct RowQuery {
+    /// Render for the side panel instead of as a page.
+    #[serde(default)]
+    panel: Option<String>,
+}
+
+pub async fn row(
+    db: Db,
+    user: CurrentUser,
+    hx: Hx,
+    Path((id, row)): Path<(Uuid, Uuid)>,
+    Query(q): Query<RowQuery>,
+) -> AppResult<Response> {
+    let (table, data, rights, crumbs) = {
+        let mut c = db.conn().await?;
+        let table = tables::load(&mut c, id).await?.ok_or(AppError::NotFound)?;
+        let data = tables::row(&mut c, &table, row)
+            .await?
+            .ok_or(AppError::NotFound)?;
+        let rights = nodes::my_rights(&mut c, row).await?;
+        // The table's path is shown only when the table itself is readable, which it is here.
+        let crumbs = nodes::path(&mut c, id).await?;
+        (table, data, rights, crumbs)
+    };
+    if q.panel.is_some() {
+        return Ok(tv::row_panel(&table, &data, rights).into_response());
+    }
+    let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
+    Ok(tv::row_page(f, &table, &data, rights, &crumbs).into_response())
 }

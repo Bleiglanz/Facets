@@ -110,6 +110,9 @@
   --dialog-width-wide: 560px;
   --palette-width: 620px;
   --menu-min-width: 200px;
+  --popover-width: 300px;
+  --grid-row-height: 36px;
+  --grid-header-height: 34px;
   --focus-ring: 0 0 0 2px var(--accent-ring);
   --focus-ring-width: 2px;
   --border-width: 1px;

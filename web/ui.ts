@@ -180,8 +180,8 @@ export function closeMenu(focusTrigger = false) {
   if (focusTrigger) trigger.focus();
 }
 
-function openMenuFor(trigger: HTMLElement) {
-  const menu = trigger.nextElementSibling as HTMLElement | null;
+function openMenuFor(trigger: HTMLElement, given?: HTMLElement) {
+  const menu = given ?? (trigger.nextElementSibling as HTMLElement | null);
   if (!menu || !menu.classList.contains("menu")) return;
   closeMenu();
   menu.hidden = false;
@@ -191,6 +191,56 @@ function openMenuFor(trigger: HTMLElement) {
   openMenu = { trigger, menu };
   syncThemeChoice(menu);
   menuItems(menu)[0]?.focus({ preventScroll: true });
+}
+
+export interface MenuEntry {
+  label: string;
+  icon?: string;
+  danger?: boolean;
+  checked?: boolean;
+  separatorBefore?: boolean;
+  run: () => void;
+}
+
+/** Opens a menu built from `entries` next to `trigger` (for menus made in code). */
+export function popupMenu(trigger: HTMLElement, entries: MenuEntry[], label = "Menu") {
+  if (openMenu?.trigger === trigger) {
+    closeMenu();
+    return;
+  }
+  let host = document.getElementById("popup-menus");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "popup-menus";
+    document.body.appendChild(host);
+  }
+  host.innerHTML = "";
+  const menu = document.createElement("div");
+  menu.className = "menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", label);
+  menu.hidden = true;
+  for (const e of entries) {
+    if (e.separatorBefore) {
+      const sep = document.createElement("div");
+      sep.className = "menu-sep";
+      menu.appendChild(sep);
+    }
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "menu-item" + (e.danger ? " menu-item--danger" : "");
+    b.setAttribute("role", e.checked === undefined ? "menuitem" : "menuitemcheckbox");
+    if (e.checked !== undefined) b.setAttribute("aria-checked", String(e.checked));
+    b.innerHTML = (e.icon ? iconMarkup(e.icon) : "") + `<span>${escapeHtml(e.label)}</span>`;
+    b.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeMenu();
+      e.run();
+    });
+    menu.appendChild(b);
+  }
+  host.appendChild(menu);
+  openMenuFor(trigger, menu);
 }
 
 function syncThemeChoice(menu: HTMLElement) {

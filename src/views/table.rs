@@ -1,0 +1,248 @@
+//! The table page and the row page (also shown in the side panel).
+
+use super::layout::{self, Frame, PageAttrs, display_title};
+use super::node::{editor_host, node_actions, path_ids, title_field};
+use super::parts::node_menu;
+use super::{icon, icon_class};
+use crate::model::nodes::{Crumb, Node};
+use crate::model::tables::{Column, RowData, Table};
+use maud::{Markup, html};
+use serde_json::Value;
+use uuid::Uuid;
+
+pub const INCOMPLETE: &str = "May be incomplete: parts of this table are not visible to you";
+
+pub fn kind_icon(kind: &str) -> &'static str {
+    match kind {
+        "text" => "type",
+        "integer" => "hash",
+        "numeric" => "decimals-arrow-right",
+        "boolean" => "square-check-big",
+        "date" => "calendar",
+        "timestamp" => "calendar-clock",
+        "richtext" => "align-left",
+        "relation" => "arrow-left-right",
+        _ => "type",
+    }
+}
+
+pub fn incomplete_chip() -> Markup {
+    html! {
+        span class="chip chip--warning" data-incomplete title=(INCOMPLETE) {
+            (icon("eye-off")) (INCOMPLETE)
+        }
+    }
+}
+
+pub fn table_page(
+    frame: Frame<'_>,
+    node: &Node,
+    table: &Table,
+    crumbs: &[Crumb],
+    incomplete: bool,
+) -> Markup {
+    let body = html! {
+        div class="content content--wide" {
+            header class="table-header" {
+                (title_field(node, "Untitled"))
+                div class="table-header__meta" {
+                    span { (icon_class("table-2", "icon icon--sm")) }
+                    span { "Table" }
+                    span class="dot" {}
+                    span { (table.columns.len()) " columns" }
+                    @if incomplete { (incomplete_chip()) }
+                }
+            }
+            div class="grid-host" data-grid data-table=(table.id) data-rights=(table.rights)
+                data-incomplete=(if incomplete { "true" } else { "false" }) {
+                div class="grid-loading" aria-busy="true" aria-label="Loading rows" {
+                    @for i in 0..6usize {
+                        span class="skeleton" style={"opacity:" (1.0 - i as f32 * 0.13)} {}
+                    }
+                }
+            }
+        }
+    };
+    let page = layout::page(
+        PageAttrs {
+            kind: "table",
+            node: Some(node.id),
+            path: path_ids(crumbs),
+            scopes: vec![node.id],
+            rights: node.rights,
+        },
+        layout::topbar(layout::breadcrumb(crumbs), node_actions(node, &[], false)),
+        body,
+    );
+    layout::app(frame, display_title(&node.title), page)
+}
+
+/// The value of a cell as text for an input.
+fn cell_text(row: &RowData, c: &Column) -> String {
+    match row.cells.get(c.id.to_string()) {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The property list and rich-text fields of a row.
+fn row_body(table: &Table, row: &RowData, rights: i32) -> Markup {
+    let can_write = rights & 4 != 0;
+    let primary = table.primary();
+    let title = primary.map(|p| cell_text(row, p)).unwrap_or_default();
+    html! {
+        div class="row-form" data-rowform data-table=(table.id) data-row=(row.id)
+            data-editable=(if can_write { "true" } else { "false" }) {
+            header class="doc-header" {
+                @if let Some(p) = primary {
+                    textarea class="page-title" rows="1" data-row-title data-col=(p.id) aria-label=(p.name)
+                        placeholder="Untitled" readonly[!can_write] maxlength="2000" { (title) }
+                } @else {
+                    h1 class="page-title" { "Untitled" }
+                }
+            }
+            div class="props" {
+                @for c in table.columns.iter().filter(|c| !c.primary && c.kind != "richtext") {
+                    div class="prop-name" { (icon(kind_icon(&c.kind))) span class="truncate" { (c.name) } }
+                    div class="prop-value" { (prop_input(c, row, can_write)) }
+                }
+            }
+            @for c in table.columns.iter().filter(|c| c.kind == "richtext") {
+                section class="rich-field" {
+                    div class="rich-field__label" { (icon(kind_icon("richtext"))) (c.name) }
+                    (editor_host(row.id, c.id, can_write, &cell_text(row, c), "Write something…"))
+                }
+            }
+        }
+    }
+}
+
+fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
+    let v = cell_text(row, c);
+    let id = format!("prop-{}-{}", row.id.simple(), c.id);
+    html! {
+        @match c.kind.as_str() {
+            "integer" => input class="input" id=(id) type="number" step="1" data-col=(c.id) data-kind="integer" value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty";
+            "numeric" => input class="input" id=(id) type="number" step="any" data-col=(c.id) data-kind="numeric" value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty";
+            "boolean" => input class="checkbox" id=(id) type="checkbox" data-col=(c.id) data-kind="boolean" checked[v == "true"] disabled[!can_write] aria-label=(c.name);
+            "date" => input class="input" id=(id) type="date" data-col=(c.id) data-kind="date" value=(v) readonly[!can_write] aria-label=(c.name);
+            "timestamp" => input class="input" id=(id) type="datetime-local" data-col=(c.id) data-kind="timestamp" data-value=(v) readonly[!can_write] aria-label=(c.name);
+            "relation" => {
+                @let rel = row.relations.get(c.id.to_string());
+                @let rid = rel.and_then(|r| r.get("id")).and_then(Value::as_str);
+                @let access = rel.and_then(|r| r.get("access")).and_then(Value::as_bool);
+                div class="relation-picker" data-relation data-col=(c.id) data-target=[c.target.map(|t| t.to_string())] {
+                    button type="button" class="relation-picker__value" disabled[!can_write] aria-label=(c.name)
+                        data-value=[rid]
+                        data-title=[rel.and_then(|r| r.get("title")).and_then(Value::as_str)]
+                        data-access=[access.map(|a| a.to_string())] {
+                        (relation_chip(rel, None))
+                    }
+                    @if let (Some(t), Some(id), Some(true)) = (c.target, rid, access) {
+                        a class="icon-btn icon-btn--xs relation-picker__open" href={"/t/" (t) "/r/" (id)}
+                            aria-label="Open linked row" data-tooltip="Open linked row" { (icon("arrow-up-right")) }
+                    }
+                }
+            },
+            _ => input class="input" id=(id) type="text" data-col=(c.id) data-kind="text" value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty";
+        }
+    }
+}
+
+pub fn relation_chip(rel: Option<&Value>, target: Option<Uuid>) -> Markup {
+    match rel {
+        Some(r) if r.get("access").and_then(Value::as_bool) == Some(true) => {
+            let title = r.get("title").and_then(Value::as_str).unwrap_or_default();
+            let id = r.get("id").and_then(Value::as_str).unwrap_or_default();
+            html! {
+                @if let Some(t) = target {
+                    a class="chip chip--link" href={"/t/" (t) "/r/" (id)} { (display_title(title)) }
+                } @else {
+                    span class="chip" { (display_title(title)) }
+                }
+            }
+        }
+        Some(Value::Object(_)) => {
+            html! { span class="chip chip--muted" { (icon("lock")) "No access" } }
+        }
+        _ => html! { span class="faint" { "Empty" } },
+    }
+}
+
+fn row_crumbs(table_crumbs: &[Crumb], row: Uuid, title: &str) -> Vec<Crumb> {
+    let mut v = table_crumbs.to_vec();
+    v.push(Crumb {
+        id: row,
+        facet: "row".into(),
+        title: title.to_string(),
+    });
+    v
+}
+
+pub fn row_page(
+    frame: Frame<'_>,
+    table: &Table,
+    row: &RowData,
+    rights: i32,
+    table_crumbs: &[Crumb],
+) -> Markup {
+    let title = table
+        .primary()
+        .map(|p| cell_text(row, p))
+        .unwrap_or_default();
+    let crumbs = row_crumbs(table_crumbs, row.id, &title);
+    let mut path = path_ids(table_crumbs);
+    path.push(row.id);
+    let body = html! { div class="content content--doc" { (row_body(table, row, rights)) } };
+    let right = html! {
+        div class="avatar-stack" id="presence" aria-label="People here" {}
+        button type="button" class="btn btn--subtle btn--sm" hx-get={"/ui/share/" (row.id)}
+            hx-target="#dialog-root" hx-swap="innerHTML" {
+            (icon("share-2")) span class="btn__label" { "Share" }
+        }
+        div class="menu-anchor" {
+            button type="button" class="icon-btn" data-menu-trigger aria-haspopup="menu"
+                aria-expanded="false" aria-label="More actions" { (icon("ellipsis")) }
+            (node_menu(row.id, "row", rights, false, false))
+        }
+    };
+    let page = layout::page(
+        PageAttrs {
+            kind: "row",
+            node: Some(row.id),
+            path,
+            scopes: vec![row.id, table.id],
+            rights,
+        },
+        layout::topbar(layout::breadcrumb(&crumbs), right),
+        body,
+    );
+    layout::app(frame, display_title(&title), page)
+}
+
+/// The row in the side panel (560 px from the right).
+pub fn row_panel(table: &Table, row: &RowData, rights: i32) -> Markup {
+    html! {
+        aside class="panel" role="dialog" aria-label="Row" data-panel-row=(row.id) data-panel-table=(table.id) {
+            div class="panel__header" {
+                button type="button" class="icon-btn" data-close-panel aria-label="Close panel" data-tooltip="Close" {
+                    (icon("chevrons-left"))
+                }
+                a class="btn btn--subtle btn--sm" href={"/t/" (table.id) "/r/" (row.id)} data-close-panel-nav {
+                    (icon("maximize-2")) "Open as page"
+                }
+                span class="panel__title" {}
+                button type="button" class="btn btn--subtle btn--sm" hx-get={"/ui/share/" (row.id)}
+                    hx-target="#dialog-root" hx-swap="innerHTML" { (icon("share-2")) "Share" }
+                div class="menu-anchor" {
+                    button type="button" class="icon-btn" data-menu-trigger aria-haspopup="menu"
+                        aria-expanded="false" aria-label="More actions" { (icon("ellipsis")) }
+                    (node_menu(row.id, "row", rights, false, false))
+                }
+            }
+            div class="panel__body" { (row_body(table, row, rights)) }
+        }
+    }
+}

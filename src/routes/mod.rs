@@ -1,6 +1,8 @@
 //! HTTP routes: pages, fragments (htmx), JSON API, events (SSE) and collaboration (WebSocket).
 
+pub mod api;
 pub mod auth;
+pub mod events;
 pub mod fragments;
 pub mod pages;
 

@@ -1,0 +1,848 @@
+//! User tables: schema, rows, cell updates, columns, relation lookup.
+//!
+//! Queries against `row_<n>` tables are built at run time. Identifiers come only from the
+//! catalog (`facet_def.pg_table`, `column_def.pg_name`), are checked against
+//! `^[a-z_][a-z0-9_]*$` and double-quoted; requests name columns by `column_def.id`. Values
+//! are always bound. The queries are not cached as prepared statements, because adding or
+//! dropping a column changes their result shape.
+
+use crate::db::{AppError, AppResult};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use sqlx::{PgConnection, Row};
+use uuid::Uuid;
+
+/// Quotes a catalog identifier after validating it.
+pub fn ident(name: &str) -> AppResult<String> {
+    let mut chars = name.chars();
+    let ok = matches!(chars.next(), Some('a'..='z' | '_'))
+        && chars.all(|c| matches!(c, 'a'..='z' | '0'..='9' | '_'))
+        && name.len() <= 63;
+    if !ok {
+        return Err(AppError::internal("invalid identifier in catalog"));
+    }
+    Ok(format!("\"{name}\""))
+}
+
+pub const KINDS: [&str; 8] = [
+    "text",
+    "integer",
+    "numeric",
+    "boolean",
+    "date",
+    "timestamp",
+    "richtext",
+    "relation",
+];
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Column {
+    pub id: i32,
+    pub name: String,
+    #[serde(skip)]
+    pub pg_name: String,
+    pub kind: String,
+    /// For relations: the target table (datatable object id).
+    pub target: Option<Uuid>,
+    pub target_name: Option<String>,
+    #[serde(skip)]
+    pub target_facet: Option<i32>,
+    pub primary: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Table {
+    pub id: Uuid,
+    pub name: String,
+    pub container_id: Option<Uuid>,
+    pub facet_id: i32,
+    pub pg_table: String,
+    pub rights: i32,
+    pub columns: Vec<Column>,
+}
+
+impl Table {
+    pub fn primary(&self) -> Option<&Column> {
+        self.columns.iter().find(|c| c.primary)
+    }
+
+    pub fn column(&self, id: i32) -> AppResult<&Column> {
+        self.columns
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| AppError::BadRequest(format!("unknown column {id}")))
+    }
+
+    pub fn can_write(&self) -> bool {
+        self.rights & 4 != 0
+    }
+
+    pub fn can_admin(&self) -> bool {
+        self.rights & 8 != 0
+    }
+}
+
+/// Loads a live table the caller can read, with its columns. None when not visible.
+pub async fn load(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Table>> {
+    let row: Option<(Uuid, String, Option<Uuid>, i32, String, i32)> = sqlx::query_as(
+        "select d.object_id, d.name, o.container_id, f.id, f.pg_table, my_rights(d.object_id)
+         from datatable d
+         join object o on o.id = d.object_id
+         join facet_def f on f.id = d.row_facet
+         where d.object_id = $1 and o.deleted_at is null",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((id, name, container_id, facet_id, pg_table, rights)) = row else {
+        return Ok(None);
+    };
+    let columns = columns(conn, facet_id).await?;
+    Ok(Some(Table {
+        id,
+        name,
+        container_id,
+        facet_id,
+        pg_table,
+        rights,
+        columns,
+    }))
+}
+
+/// id, name, pg_name, kind, target facet, target table, target table name.
+type ColumnRow = (
+    i32,
+    String,
+    String,
+    String,
+    Option<i32>,
+    Option<Uuid>,
+    Option<String>,
+);
+
+pub async fn columns(conn: &mut PgConnection, facet_id: i32) -> AppResult<Vec<Column>> {
+    let rows: Vec<ColumnRow> = sqlx::query_as(
+        "select c.id, c.name, c.pg_name, c.kind, c.target_facet, tf.owner_object, td.name
+             from column_def c
+             left join facet_def tf on tf.id = c.target_facet
+             left join datatable td on td.object_id = tf.owner_object
+             where c.facet_id = $1 and c.dropped_at is null
+             order by c.id",
+    )
+    .bind(facet_id)
+    .fetch_all(conn)
+    .await?;
+    let primary = rows.iter().find(|r| r.3 == "text").map(|r| r.0);
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, name, pg_name, kind, target_facet, target, target_name)| Column {
+                primary: Some(id) == primary,
+                id,
+                name,
+                pg_name,
+                kind,
+                target,
+                target_name,
+                target_facet,
+            },
+        )
+        .collect())
+}
+
+/// The facet table, its primary column and the table id of a row's table.
+pub async fn table_of_row(conn: &mut PgConnection, row: Uuid) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "select f.owner_object from object o join facet_def f on f.id = o.facet_id
+         where o.id = $1 and not f.is_system",
+    )
+    .bind(row)
+    .fetch_optional(conn)
+    .await?
+    .flatten())
+}
+
+// ---------------------------------------------------------------------------
+// Reading rows
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct Filter {
+    pub col: i32,
+    pub op: String,
+    #[serde(default)]
+    pub value: Option<Value>,
+    #[serde(default)]
+    pub value2: Option<Value>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct RowQuery {
+    pub page: i64,
+    pub size: i64,
+    pub sort: Option<(i32, bool)>,
+    pub filters: Vec<Filter>,
+    pub q: Option<String>,
+}
+
+/// SQL building with bound parameters.
+struct Sql {
+    text: String,
+    params: Vec<Option<String>>,
+}
+
+impl Sql {
+    fn bind(&mut self, v: Option<String>) -> String {
+        self.params.push(v);
+        format!("${}", self.params.len())
+    }
+}
+
+fn like_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// The SQL type a kind's values are cast to.
+fn cast(kind: &str) -> &'static str {
+    match kind {
+        "integer" => "bigint",
+        "numeric" => "numeric",
+        "boolean" => "boolean",
+        "date" => "date",
+        "timestamp" => "timestamptz",
+        "relation" => "uuid",
+        _ => "text",
+    }
+}
+
+/// A JSON value as the text form that PostgreSQL casts to the column type.
+fn value_text(kind: &str, v: &Value) -> AppResult<Option<String>> {
+    let bad = || AppError::BadRequest(format!("invalid value for a {kind} column"));
+    Ok(match (kind, v) {
+        (_, Value::Null) => None,
+        ("text" | "richtext", Value::String(s)) => Some(s.clone()),
+        ("text", Value::Number(n)) => Some(n.to_string()),
+        ("integer", Value::Number(n)) if n.is_i64() => Some(n.to_string()),
+        ("integer", Value::Number(n)) => {
+            let f = n.as_f64().ok_or_else(bad)?;
+            if f.fract() != 0.0 {
+                return Err(AppError::BadRequest("whole numbers only".into()));
+            }
+            Some((f as i64).to_string())
+        }
+        ("integer", Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(
+                    s.parse::<i64>()
+                        .map_err(|_| AppError::BadRequest("whole numbers only".into()))?
+                        .to_string(),
+                )
+            }
+        }
+        ("numeric", Value::Number(n)) => Some(n.to_string()),
+        ("numeric", Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                s.parse::<f64>()
+                    .map_err(|_| AppError::BadRequest("not a number".into()))?;
+                Some(s.to_string())
+            }
+        }
+        ("boolean", Value::Bool(b)) => Some(b.to_string()),
+        ("date" | "timestamp", Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.to_string())
+            }
+        }
+        ("relation", Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.parse::<Uuid>().map_err(|_| bad())?.to_string())
+            }
+        }
+        _ => return Err(bad()),
+    })
+}
+
+/// Builds a jsonb object of the cells, keyed by column id.
+fn cells_expr(table: &Table, alias: &str) -> AppResult<String> {
+    if table.columns.is_empty() {
+        return Ok("'{}'::jsonb".into());
+    }
+    let mut parts = Vec::new();
+    for chunk in table.columns.chunks(40) {
+        let mut args = Vec::new();
+        for c in chunk {
+            let col = format!("{alias}.{}", ident(&c.pg_name)?);
+            args.push(format!("'{}', {col}", c.id));
+        }
+        parts.push(format!("jsonb_build_object({})", args.join(", ")));
+    }
+    Ok(parts.join(" || "))
+}
+
+/// Relation titles: for each relation column, the target row's primary title, whether the
+/// target is readable at all.
+async fn relation_exprs(conn: &mut PgConnection, table: &Table, alias: &str) -> AppResult<String> {
+    let mut args = Vec::new();
+    for c in table.columns.iter().filter(|c| c.kind == "relation") {
+        let Some(tf) = c.target_facet else { continue };
+        let target = target_info(conn, tf).await?;
+        let col = format!("{alias}.{}", ident(&c.pg_name)?);
+        let title = match &target.1 {
+            Some(p) => format!("t.{}", ident(p)?),
+            None => "''".into(),
+        };
+        args.push(format!(
+            "'{id}', case when {col} is null then null else jsonb_build_object(
+                'id', {col},
+                'title', (select {title} from {tt} t join object ot on ot.id = t.object_id
+                          where t.object_id = {col} and ot.deleted_at is null),
+                'access', exists (select 1 from object ot where ot.id = {col} and ot.deleted_at is null)) end",
+            id = c.id,
+            tt = ident(&target.0)?,
+        ));
+    }
+    if args.is_empty() {
+        return Ok("'{}'::jsonb".into());
+    }
+    Ok(format!("jsonb_build_object({})", args.join(", ")))
+}
+
+/// (pg_table, primary pg_name) of a target facet.
+async fn target_info(conn: &mut PgConnection, facet: i32) -> AppResult<(String, Option<String>)> {
+    let pg_table: String = sqlx::query_scalar("select pg_table from facet_def where id = $1")
+        .bind(facet)
+        .fetch_one(&mut *conn)
+        .await?;
+    let primary: Option<String> = sqlx::query_scalar(
+        "select pg_name from column_def where facet_id = $1 and kind = 'text' and dropped_at is null
+         order by id limit 1",
+    )
+    .bind(facet)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok((pg_table, primary))
+}
+
+fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String> {
+    let mut conds = vec!["o.deleted_at is null".to_string()];
+    for f in &q.filters {
+        let c = table.column(f.col)?;
+        let col = format!("r.{}", ident(&c.pg_name)?);
+        let ty = cast(&c.kind);
+        let val = |v: &Option<Value>| -> AppResult<Option<String>> {
+            match v {
+                Some(v) => value_text(&c.kind, v),
+                None => Ok(None),
+            }
+        };
+        let cond = match (c.kind.as_str(), f.op.as_str()) {
+            ("text" | "richtext", "contains") => {
+                let v = val(&f.value)?.unwrap_or_default();
+                let p = sql.bind(Some(format!("%{}%", like_escape(&v))));
+                format!("{col} ilike {p}")
+            }
+            ("text" | "richtext", "equals") => {
+                let p = sql.bind(val(&f.value)?);
+                format!("{col} = {p}")
+            }
+            ("text" | "richtext", "empty") => format!("coalesce({col}, '') = ''"),
+            ("integer" | "numeric" | "date" | "timestamp", op @ ("=" | "<" | ">")) => {
+                let p = sql.bind(val(&f.value)?);
+                format!("{col} {op} {p}::{ty}")
+            }
+            ("integer" | "numeric" | "date" | "timestamp", "between") => {
+                let a = sql.bind(val(&f.value)?);
+                let b = sql.bind(val(&f.value2)?);
+                format!("{col} between {a}::{ty} and {b}::{ty}")
+            }
+            ("boolean", "is") => {
+                let p = sql.bind(val(&f.value)?);
+                format!("coalesce({col}, false) = {p}::boolean")
+            }
+            ("relation", "is") => match val(&f.value)? {
+                Some(v) => {
+                    let p = sql.bind(Some(v));
+                    format!("{col} = {p}::uuid")
+                }
+                None => format!("{col} is null"),
+            },
+            (kind, op) => {
+                return Err(AppError::BadRequest(format!(
+                    "filter {op} is not available for {kind} columns"
+                )));
+            }
+        };
+        conds.push(cond);
+    }
+    if let Some(text) = q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let p = sql.bind(Some(format!("%{}%", like_escape(text))));
+        let mut ors = Vec::new();
+        for c in table
+            .columns
+            .iter()
+            .filter(|c| c.kind == "text" || c.kind == "richtext")
+        {
+            ors.push(format!("r.{} ilike {p}", ident(&c.pg_name)?));
+        }
+        if ors.is_empty() {
+            conds.push("false".into());
+        } else {
+            conds.push(format!("({})", ors.join(" or ")));
+        }
+    }
+    Ok(conds.join(" and "))
+}
+
+#[derive(Serialize, Debug)]
+pub struct RowData {
+    pub id: Uuid,
+    pub cells: Value,
+    pub relations: Value,
+}
+
+#[derive(Serialize, Debug)]
+pub struct RowPage {
+    pub last_page: i64,
+    pub last_row: i64,
+    pub data: Vec<RowData>,
+}
+
+async fn run_rows(conn: &mut PgConnection, sql: Sql) -> AppResult<Vec<RowData>> {
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.text)).persistent(false);
+    for p in sql.params {
+        query = query.bind(p);
+    }
+    let rows = query.fetch_all(conn).await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| RowData {
+            id: r.get("id"),
+            cells: r.get("cells"),
+            relations: r.get("relations"),
+        })
+        .collect())
+}
+
+pub async fn rows(conn: &mut PgConnection, table: &Table, q: &RowQuery) -> AppResult<RowPage> {
+    let t = ident(&table.pg_table)?;
+    let mut sql = Sql {
+        text: String::new(),
+        params: Vec::new(),
+    };
+    let wh = where_clause(table, q, &mut sql)?;
+
+    // Count with the same filters.
+    let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "select count(*) from {t} r join object o on o.id = r.object_id where {wh}"
+    )))
+    .persistent(false);
+    for p in &sql.params {
+        count = count.bind(p.clone());
+    }
+    let total = count.fetch_one(&mut *conn).await?;
+
+    let order = match q.sort {
+        Some((col, asc)) => {
+            let c = table.column(col)?;
+            let dir = if asc { "asc" } else { "desc" };
+            let expr = if c.kind == "relation" {
+                // Sort relations by the target's title.
+                match c.target_facet {
+                    Some(tf) => {
+                        let (tt, tp) = target_info(conn, tf).await?;
+                        match tp {
+                            Some(p) => format!(
+                                "(select t.{} from {} t where t.object_id = r.{})",
+                                ident(&p)?,
+                                ident(&tt)?,
+                                ident(&c.pg_name)?
+                            ),
+                            None => format!("r.{}", ident(&c.pg_name)?),
+                        }
+                    }
+                    None => format!("r.{}", ident(&c.pg_name)?),
+                }
+            } else if c.kind == "text" || c.kind == "richtext" {
+                format!("lower(r.{})", ident(&c.pg_name)?)
+            } else {
+                format!("r.{}", ident(&c.pg_name)?)
+            };
+            format!("{expr} {dir} nulls last, o.created_at, o.id")
+        }
+        None => "o.created_at, o.id".into(),
+    };
+    let size = q.size.clamp(1, 200);
+    let page = q.page.max(1);
+    let last_page = ((total + size - 1) / size).max(1);
+    let limit = sql.bind(Some(size.to_string()));
+    let offset = sql.bind(Some(((page - 1) * size).to_string()));
+    sql.text = format!(
+        "select r.object_id as id, {cells} as cells, {rels} as relations
+         from {t} r join object o on o.id = r.object_id
+         where {wh}
+         order by {order}
+         limit {limit}::bigint offset {offset}::bigint",
+        cells = cells_expr(table, "r")?,
+        rels = relation_exprs(conn, table, "r").await?,
+    );
+    let data = run_rows(conn, sql).await?;
+    Ok(RowPage {
+        last_page,
+        last_row: total,
+        data,
+    })
+}
+
+/// One live row of the table, or None when deleted or not visible.
+pub async fn row(conn: &mut PgConnection, table: &Table, id: Uuid) -> AppResult<Option<RowData>> {
+    let t = ident(&table.pg_table)?;
+    let mut sql = Sql {
+        text: String::new(),
+        params: Vec::new(),
+    };
+    let p = sql.bind(Some(id.to_string()));
+    sql.text = format!(
+        "select r.object_id as id, {cells} as cells, {rels} as relations
+         from {t} r join object o on o.id = r.object_id
+         where r.object_id = {p}::uuid and o.deleted_at is null",
+        cells = cells_expr(table, "r")?,
+        rels = relation_exprs(conn, table, "r").await?,
+    );
+    Ok(run_rows(conn, sql).await?.into_iter().next())
+}
+
+/// The title of a row: its primary column's value.
+pub fn row_title(table: &Table, row: &RowData) -> String {
+    table
+        .primary()
+        .and_then(|p| row.cells.get(p.id.to_string()))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The title of any row by id (for trash and activity), or None if not readable.
+pub async fn title_of_row(conn: &mut PgConnection, row: Uuid) -> AppResult<Option<String>> {
+    let Some(table_id) = table_of_row(conn, row).await? else {
+        return Ok(None);
+    };
+    let facet: Option<(i32, String)> = sqlx::query_as(
+        "select f.id, f.pg_table from datatable d join facet_def f on f.id = d.row_facet
+         where d.object_id = $1",
+    )
+    .bind(table_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((facet, pg_table)) = facet else {
+        return Ok(None);
+    };
+    let primary = target_info(conn, facet).await?.1;
+    let Some(p) = primary else {
+        return Ok(Some(String::new()));
+    };
+    let sql = format!(
+        "select coalesce({}, '') from {} where object_id = $1",
+        ident(&p)?,
+        ident(&pg_table)?
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .persistent(false)
+        .bind(row)
+        .fetch_optional(conn)
+        .await?)
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// Checks a relation value: the target row must be a live, readable row of the target table.
+async fn check_relation(
+    conn: &mut PgConnection,
+    c: &Column,
+    value: &Option<String>,
+) -> AppResult<()> {
+    let Some(v) = value else { return Ok(()) };
+    let ok: bool = sqlx::query_scalar(
+        "select exists (select 1 from object where id = $1::uuid and facet_id = $2 and deleted_at is null)",
+    )
+    .bind(v)
+    .bind(c.target_facet)
+    .fetch_one(conn)
+    .await?;
+    if !ok {
+        return Err(AppError::Rule("The linked row does not exist".into()));
+    }
+    Ok(())
+}
+
+/// Updates cells: `{ "<column id>": value }`.
+pub async fn update_cells(
+    conn: &mut PgConnection,
+    table: &Table,
+    row: Uuid,
+    values: &Map<String, Value>,
+) -> AppResult<()> {
+    if values.is_empty() {
+        return Ok(());
+    }
+    // Visible row of this table?
+    let in_table: bool = sqlx::query_scalar(
+        "select exists (select 1 from object where id = $1 and facet_id = $2 and deleted_at is null)",
+    )
+    .bind(row)
+    .bind(table.facet_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !in_table {
+        return Err(AppError::NotFound);
+    }
+    let mut sql = Sql {
+        text: String::new(),
+        params: Vec::new(),
+    };
+    let mut sets = Vec::new();
+    for (key, v) in values {
+        let id: i32 = key
+            .parse()
+            .map_err(|_| AppError::BadRequest(format!("unknown column {key}")))?;
+        let c = table.column(id)?;
+        if c.kind == "richtext" {
+            return Err(AppError::BadRequest(
+                "rich text is edited in its editor".into(),
+            ));
+        }
+        let text = value_text(&c.kind, v)?;
+        if c.kind == "relation" {
+            check_relation(conn, c, &text).await?;
+        }
+        let p = sql.bind(text);
+        sets.push(format!("{} = {p}::{}", ident(&c.pg_name)?, cast(&c.kind)));
+    }
+    let p = sql.bind(Some(row.to_string()));
+    sql.text = format!(
+        "update {} set {} where object_id = {p}::uuid",
+        ident(&table.pg_table)?,
+        sets.join(", ")
+    );
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.text)).persistent(false);
+    for p in sql.params {
+        query = query.bind(p);
+    }
+    let n = query.execute(conn).await?.rows_affected();
+    if n == 0 {
+        // Visible but RLS refused the update: no write right.
+        return Err(AppError::Forbidden);
+    }
+    Ok(())
+}
+
+/// Creates a row; `values` are keyed by column id and passed to `row_create` by display name.
+pub async fn create_row(
+    conn: &mut PgConnection,
+    table: &Table,
+    values: &Map<String, Value>,
+) -> AppResult<Uuid> {
+    let mut by_name = Map::new();
+    for (key, v) in values {
+        let id: i32 = key
+            .parse()
+            .map_err(|_| AppError::BadRequest(format!("unknown column {key}")))?;
+        let c = table.column(id)?;
+        let text = value_text(&c.kind, v)?;
+        if c.kind == "relation" {
+            check_relation(conn, c, &text).await?;
+        }
+        if !v.is_null() {
+            by_name.insert(c.name.clone(), v.clone());
+        }
+    }
+    Ok(sqlx::query_scalar("select row_create($1, $2)")
+        .bind(table.id)
+        .bind(Value::Object(by_name))
+        .fetch_one(conn)
+        .await?)
+}
+
+pub async fn add_column(
+    conn: &mut PgConnection,
+    table: &Table,
+    name: &str,
+    kind: &str,
+    target: Option<Uuid>,
+) -> AppResult<i32> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::Rule("The column needs a name".into()));
+    }
+    if name.chars().count() > 100 {
+        return Err(AppError::Rule("The column name is too long".into()));
+    }
+    if !KINDS.contains(&kind) {
+        return Err(AppError::BadRequest("unknown column kind".into()));
+    }
+    if kind == "relation" {
+        let Some(t) = target else {
+            return Err(AppError::Rule("Choose the table to link to".into()));
+        };
+        if load(conn, t).await?.is_none() {
+            return Err(AppError::Rule("The table to link to does not exist".into()));
+        }
+    }
+    if !table.can_admin() {
+        return Err(AppError::Forbidden);
+    }
+    Ok(
+        sqlx::query_scalar("select datatable_add_column($1, $2, $3, $4)")
+            .bind(table.id)
+            .bind(name)
+            .bind(kind)
+            .bind(if kind == "relation" { target } else { None })
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+/// The table a column belongs to, if the caller can see that table.
+pub async fn table_of_column(conn: &mut PgConnection, column: i32) -> AppResult<Table> {
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "select f.owner_object from column_def c join facet_def f on f.id = c.facet_id
+         where c.id = $1 and c.dropped_at is null and not f.is_system",
+    )
+    .bind(column)
+    .fetch_optional(&mut *conn)
+    .await?
+    .flatten();
+    let Some(owner) = owner else {
+        return Err(AppError::NotFound);
+    };
+    load(conn, owner).await?.ok_or(AppError::NotFound)
+}
+
+pub async fn rename_column(conn: &mut PgConnection, column: i32, name: &str) -> AppResult<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::Rule("The column needs a name".into()));
+    }
+    table_of_column(conn, column).await?;
+    sqlx::query("select facet_rename_column($1, $2)")
+        .bind(column)
+        .bind(name)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub async fn drop_column(conn: &mut PgConnection, column: i32) -> AppResult<()> {
+    let table = table_of_column(conn, column).await?;
+    if table.primary().is_some_and(|p| p.id == column) {
+        return Err(AppError::Rule(
+            "The primary column cannot be deleted".into(),
+        ));
+    }
+    sqlx::query("select facet_drop_column($1)")
+        .bind(column)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Candidate rows for a relation cell: live, readable rows of the target table.
+pub async fn lookup(
+    conn: &mut PgConnection,
+    table: &Table,
+    column: i32,
+    q: &str,
+) -> AppResult<Value> {
+    let c = table.column(column)?;
+    if c.kind != "relation" {
+        return Err(AppError::BadRequest("not a relation column".into()));
+    }
+    let Some(tf) = c.target_facet else {
+        return Ok(json!([]));
+    };
+    let (tt, tp) = target_info(conn, tf).await?;
+    let title = match &tp {
+        Some(p) => format!("coalesce(t.{}, '')", ident(p)?),
+        None => "''".into(),
+    };
+    let sql = format!(
+        "select t.object_id, {title} as title from {} t join object o on o.id = t.object_id
+         where o.deleted_at is null and ($1 = '' or {title} ilike $2)
+         order by lower({title}), o.created_at limit 25",
+        ident(&tt)?
+    );
+    let q = q.trim();
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .persistent(false)
+        .bind(q)
+        .bind(format!("%{}%", like_escape(q)))
+        .fetch_all(conn)
+        .await?;
+    Ok(Value::Array(
+        rows.into_iter()
+            .map(|(id, title)| json!({ "id": id, "title": title }))
+            .collect(),
+    ))
+}
+
+/// Tables the caller can read, for the relation target picker.
+pub async fn readable_tables(conn: &mut PgConnection) -> AppResult<Vec<(Uuid, String)>> {
+    Ok(sqlx::query_as(
+        "select d.object_id, d.name from datatable d join object o on o.id = d.object_id
+         where o.deleted_at is null order by lower(d.name), o.created_at",
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+pub async fn incomplete(conn: &mut PgConnection, table: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("select scope_incomplete($1)")
+        .bind(table)
+        .fetch_one(conn)
+        .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_are_validated() {
+        assert_eq!(ident("row_12").unwrap(), "\"row_12\"");
+        assert_eq!(ident("c_3").unwrap(), "\"c_3\"");
+        assert!(ident("Row").is_err());
+        assert!(ident("x\"; drop").is_err());
+        assert!(ident("1abc").is_err());
+        assert!(ident("").is_err());
+    }
+
+    #[test]
+    fn values_are_typed() {
+        assert_eq!(value_text("integer", &json!(3)).unwrap(), Some("3".into()));
+        assert!(value_text("integer", &json!(3.5)).is_err());
+        assert_eq!(value_text("integer", &json!("")).unwrap(), None);
+        assert_eq!(
+            value_text("boolean", &json!(true)).unwrap(),
+            Some("true".into())
+        );
+        assert!(value_text("boolean", &json!("yes")).is_err());
+        assert!(value_text("relation", &json!("nope")).is_err());
+        assert_eq!(value_text("text", &Value::Null).unwrap(), None);
+        assert_eq!(like_escape("50%_a\\"), "50\\%\\_a\\\\");
+    }
+}
