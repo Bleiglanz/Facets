@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod collab;
 pub mod events;
 pub mod fragments;
 pub mod pages;

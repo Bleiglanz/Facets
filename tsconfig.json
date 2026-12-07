@@ -14,5 +14,6 @@
     "noFallthroughCasesInSwitch": true,
     "types": []
   },
-  "include": ["web/**/*.ts", "web/**/*.d.ts"]
+  "include": ["web/**/*.ts", "web/**/*.d.ts"],
+  "exclude": ["web/spike/**"]
 }

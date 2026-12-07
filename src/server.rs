@@ -27,16 +27,18 @@ pub struct AppState {
     pub shutdown: Shutdown,
     pub limiter: Arc<LoginLimiter>,
     pub live: crate::live::Hub,
+    pub rooms: Arc<crate::collab::Rooms>,
 }
 
 impl AppState {
     pub fn new(pool: PgPool, cfg: Config) -> Self {
         AppState {
-            pool,
+            pool: pool.clone(),
             cfg: Arc::new(cfg),
             shutdown: Shutdown::default(),
             limiter: Arc::new(LoginLimiter::default()),
             live: crate::live::Hub::default(),
+            rooms: Arc::new(crate::collab::Rooms::new(pool.clone())),
         }
     }
 
@@ -81,6 +83,7 @@ pub fn router(state: AppState) -> Router {
         .route("/t/{id}/r/{row}", get(pages::row))
         .route("/trash", get(pages::trash))
         .route("/events", get(routes::events::events))
+        .route("/ws/rt/{object}/{column}", get(routes::collab::ws))
         .route("/api/tables", get(api::tables_list))
         .route("/api/tables/{id}/schema", get(api::schema))
         .route(
@@ -180,4 +183,6 @@ pub async fn run(state: AppState, listener: TcpListener) -> Result<()> {
 }
 
 /// Work after the listener has stopped: save collaborative state, close streams.
-pub async fn finish(_state: &AppState) {}
+pub async fn finish(state: &AppState) {
+    state.rooms.save_all().await;
+}

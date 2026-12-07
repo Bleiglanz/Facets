@@ -49,7 +49,7 @@ pub fn app(frame: Frame<'_>, title: &str, page_el: Markup) -> Markup {
     document(
         title,
         html! {
-            body class="app" data-user=(frame.user.id) hx-boost="true" hx-target="#page" hx-swap="outerHTML" {
+            body class="app" data-user=(frame.user.id) data-user-name=(frame.user.name) hx-boost="true" hx-target="#page" hx-swap="outerHTML" {
                 a class="sr-only" href="#main" { "Skip to content" }
                 div class="app-frame" id="app" {
                     (sidebar(frame.user, frame.tree, frame.current))
