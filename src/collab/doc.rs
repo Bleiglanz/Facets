@@ -2,7 +2,7 @@
 //! `default` holding ProseMirror nodes (elements named after node types, text in XmlText).
 
 use yrs::types::text::TextRef;
-use yrs::types::xml::{XmlElementPrelim, XmlFragment, XmlOut, XmlTextPrelim};
+use yrs::types::xml::{Xml, XmlElementPrelim, XmlFragment, XmlOut, XmlTextPrelim};
 use yrs::updates::decoder::Decode;
 use yrs::{Doc, GetString, ReadTxn, StateVector, Transact, Update, XmlFragmentRef};
 
@@ -105,6 +105,43 @@ fn walk<T: ReadTxn>(txn: &T, node: &XmlOut, in_item: bool, lines: &mut Vec<Strin
     }
 }
 
+/// The objects a document refers to: the targets of its mentions and link chips, and what
+/// its embedded views show. Each id once, in order of appearance; anything that is not an
+/// id is ignored.
+pub fn references(doc: &Doc) -> (Vec<uuid::Uuid>, Vec<uuid::Uuid>) {
+    fn visit<T: ReadTxn>(
+        txn: &T,
+        node: &XmlOut,
+        mentions: &mut Vec<uuid::Uuid>,
+        embeds: &mut Vec<uuid::Uuid>,
+    ) {
+        let XmlOut::Element(el) = node else { return };
+        let list = match el.tag().as_ref() {
+            "mention" => Some(&mut *mentions),
+            "embeddedView" => Some(&mut *embeds),
+            _ => None,
+        };
+        if let Some(list) = list
+            && let Some(id) = el
+                .get_attribute(txn, "id")
+                .and_then(|v| v.to_string(txn).parse::<uuid::Uuid>().ok())
+            && !list.contains(&id)
+        {
+            list.push(id);
+        }
+        for c in el.children(txn) {
+            visit(txn, &c, mentions, embeds);
+        }
+    }
+    let frag = fragment(doc);
+    let txn = doc.transact();
+    let (mut mentions, mut embeds) = (Vec::new(), Vec::new());
+    for child in frag.children(&txn) {
+        visit(&txn, &child, &mut mentions, &mut embeds);
+    }
+    (mentions, embeds)
+}
+
 /// The text of a text block; hard breaks become spaces.
 fn inline_text<T: ReadTxn>(txn: &T, el: &yrs::XmlElementRef) -> String {
     let mut s = String::new();
@@ -131,6 +168,30 @@ mod tests {
         let again = load(&encode(&doc)).unwrap();
         assert_eq!(projection(&again), "First line\n\nThird line");
         assert_eq!(fragment(&again).len(&again.transact()), 3);
+    }
+
+    #[test]
+    fn references_are_the_ids_of_mentions_and_embeds() {
+        let doc = Doc::new();
+        let frag = fragment(&doc);
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        {
+            let mut txn = doc.transact_mut();
+            let p = frag.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            for id in [a.to_string(), a.to_string(), "not an id".to_string()] {
+                let m = p.push_back(&mut txn, XmlElementPrelim::empty("mention"));
+                m.insert_attribute(&mut txn, "id", id);
+            }
+            let e = frag.push_back(&mut txn, XmlElementPrelim::empty("embeddedView"));
+            e.insert_attribute(&mut txn, "id", b.to_string());
+            let list = frag.push_back(&mut txn, XmlElementPrelim::empty("bulletList"));
+            let item = list.push_back(&mut txn, XmlElementPrelim::empty("listItem"));
+            let p = item.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+            let m = p.push_back(&mut txn, XmlElementPrelim::empty("mention"));
+            m.insert_attribute(&mut txn, "id", b.to_string());
+        }
+        assert_eq!(references(&doc), (vec![a, b], vec![b]));
+        assert_eq!(projection(&doc), "\n- ");
     }
 
     #[test]

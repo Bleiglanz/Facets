@@ -10,6 +10,7 @@ pub mod files;
 pub mod fragments;
 pub mod messages;
 pub mod pages;
+pub mod refs;
 pub mod search;
 pub mod sharing;
 pub mod tickets;

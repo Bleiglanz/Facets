@@ -15,6 +15,7 @@ import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import type { Island } from "./app";
 import { FRAGMENT, schemaExtensions } from "./editor-schema";
+import { DocMention, EmbeddedView, openEmbedPicker } from "./docrefs";
 import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover, toast, toastError } from "./ui";
 import { pickFiles, refreshAttachments, uploadFile } from "./files";
 
@@ -29,6 +30,7 @@ import iQuote from "./icons/quote.svg";
 import iCode from "./icons/square-code.svg";
 import iRule from "./icons/minus.svg";
 import iImage from "./icons/image.svg";
+import iEmbed from "./icons/layout-grid.svg";
 import iBold from "./icons/bold.svg";
 import iItalic from "./icons/italic.svg";
 import iStrike from "./icons/strikethrough.svg";
@@ -80,6 +82,14 @@ const BLOCKS: Block[] = [
         if (files.length && !e.isDestroyed) void insertFiles(e, files);
       });
     },
+  },
+  {
+    id: "embed",
+    name: "Embedded view",
+    hint: "",
+    icon: iEmbed,
+    keywords: "view table board chart calendar dashboard grid tickets",
+    run: (e, r) => openEmbedPicker(e, r),
   },
 ];
 
@@ -288,7 +298,7 @@ function wireBubble(el: HTMLElement, editor: Editor) {
   const linkForm = el.querySelector<HTMLFormElement>(".bubble-menu__link")!;
   const linkInput = linkForm.querySelector<HTMLInputElement>("input")!;
   const turn = el.querySelector<HTMLElement>(".bubble-menu__turn")!;
-  const turnBlocks = BLOCKS.filter((b) => b.id !== "rule");
+  const turnBlocks = BLOCKS.filter((b) => b.id !== "rule" && b.id !== "embed");
 
   const sync = () => {
     for (const b of el.querySelectorAll<HTMLElement>("[data-mark]")) {
@@ -451,6 +461,8 @@ export function mountEditor(host: HTMLElement): Island {
       editable,
       extensions: [
         ...schemaExtensions(),
+        DocMention,
+        EmbeddedView,
         Collaboration.configure({ document: ydoc, field: FRAGMENT }),
         CollaborationCaret.configure({
           provider,

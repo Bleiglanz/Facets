@@ -160,6 +160,58 @@ pub async fn resolve(conn: &mut PgConnection, ids: &[Uuid]) -> AppResult<HashMap
     Ok(out)
 }
 
+/// One group of the "Linked from" section.
+#[derive(Debug, Clone)]
+pub struct Links {
+    /// mention, embed, relation, derived (made from this), source (this was made from).
+    pub kind: &'static str,
+    pub items: Vec<Ref>,
+}
+
+/// What links to an object, as far as the caller can read it, grouped by kind: where it
+/// is mentioned, where it (or one of its views) is embedded, the rows related to it, what
+/// was made from it, and what it was made from.
+pub async fn linked_from(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Links>> {
+    // Row level security shows an edge when its source is readable; deleted sources and
+    // the object itself are left out here.
+    let edges: Vec<(Uuid, String)> = sqlx::query_as(
+        "select e.src, e.kind
+         from edge e join object o on o.id = e.src
+         where o.deleted_at is null and e.src <> $1
+           and (e.dst = $1
+                or (e.kind = 'embed'
+                    and e.dst in (select v.object_id from saved_view v where v.source = $1)))
+         union
+         select e.dst, 'source'
+         from edge e join object o on o.id = e.dst
+         where e.src = $1 and e.kind = 'derived' and o.deleted_at is null
+         order by 1
+         limit 200",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    if edges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = edges.iter().map(|e| e.0).collect();
+    let found = resolve(conn, &ids).await?;
+    let mut out = Vec::new();
+    for kind in ["mention", "embed", "relation", "derived", "source"] {
+        let mut items: Vec<Ref> = edges
+            .iter()
+            .filter(|e| e.1 == kind)
+            .filter_map(|e| found.get(&e.0).cloned())
+            .filter(|r| !r.is_person())
+            .collect();
+        items.dedup_by_key(|r| r.id);
+        if !items.is_empty() {
+            out.push(Links { kind, items });
+        }
+    }
+    Ok(out)
+}
+
 /// The names of the given ids as the caller sees them (for plain-text projections).
 pub async fn names(
     conn: &mut PgConnection,

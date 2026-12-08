@@ -6,7 +6,7 @@
 import type Sortable from "sortablejs";
 import type { Chart as ChartJs } from "chart.js";
 import type { Island } from "./app";
-import { onLive, onResync, type LiveEvent } from "./live";
+import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
 import { filterChip, filtersFromConfig, filtersToConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
 import { formatDate, formatTimestamp, type RelationValue } from "./relation";
 import { HttpError, colorIndex, escapeHtml, iconMarkup, initials, plural, request, toastError } from "./ui";
@@ -107,10 +107,14 @@ export function mountView(host: HTMLElement): Island {
   let destroyed = false;
   let announced = false;
   let dragging = false;
+  // The pointer is down on the view: a drag may be about to start, so nothing is redrawn.
+  let pressing = false;
   let saving = 0;
   let sortables: Sortable[] = [];
   let chart: ChartJs | null = null;
   let seq = 0;
+  /** What the body was last drawn from. */
+  let shown = "";
   // The month a calendar shows: its first day, in UTC.
   const now = new Date();
   let month = new Date(Date.UTC(now.getFullYear(), now.getMonth(), 1));
@@ -294,6 +298,7 @@ export function mountView(host: HTMLElement): Island {
 
   function renderError(message: string) {
     stop();
+    shown = "";
     body.innerHTML = `<div class="empty" role="alert"><div class="empty__icon">${iconMarkup(iAlert)}</div>
       <div class="empty__title">This view could not be loaded</div><div class="empty__text">${escapeHtml(message)}</div>
       <div class="empty__action"><button type="button" class="btn btn--secondary" data-act="retry">Try again</button></div></div>`;
@@ -503,6 +508,8 @@ export function mountView(host: HTMLElement): Island {
               back();
               toastError(e);
             } finally {
+              // The cards were moved by hand: draw from the server's answer again.
+              shown = "";
               saving--;
               item.classList.remove("is-saving");
               refresh();
@@ -602,6 +609,7 @@ export function mountView(host: HTMLElement): Island {
               from.insertBefore(item, from.children[ev.oldIndex ?? 0] ?? null);
               toastError(e);
             } finally {
+              shown = "";
               saving--;
               item.classList.remove("is-saving");
               refresh();
@@ -738,7 +746,11 @@ export function mountView(host: HTMLElement): Island {
       return;
     }
     if (destroyed || mine !== seq) return;
-    if (dragging || saving) return refresh();
+    if (dragging || saving || pressing) return refresh();
+    // Nothing changed: what is on the screen stays as it is.
+    const signature = JSON.stringify([q, data]);
+    if (signature === shown && body.firstElementChild) return;
+    shown = signature;
     stop();
     if (renderer === "board") {
       renderBoard(data);
@@ -759,7 +771,7 @@ export function mountView(host: HTMLElement): Island {
     window.clearTimeout(timer);
     timer = window.setTimeout(() => {
       if (destroyed) return;
-      if (dragging || saving) return refresh();
+      if (dragging || saving || pressing) return refresh();
       void load();
     }, 250);
   }
@@ -863,8 +875,17 @@ export function mountView(host: HTMLElement): Island {
     complete();
     changed();
   };
+  const onDown = () => {
+    pressing = true;
+  };
+  const onUp = () => {
+    pressing = false;
+  };
   host.addEventListener("click", onClick);
   host.addEventListener("change", onChange);
+  body.addEventListener("pointerdown", onDown);
+  window.addEventListener("pointerup", onUp, true);
+  window.addEventListener("pointercancel", onUp, true);
 
   const offLive = onLive((e: LiveEvent) => {
     if (destroyed) return;
@@ -883,6 +904,10 @@ export function mountView(host: HTMLElement): Island {
     } else if (e.container === source || body.querySelector(`[data-ticket="${CSS.escape(e.object)}"]`)) refresh();
   });
   const offResync = onResync(() => refresh());
+  // Between the first answer and the moment the stream listens, a change can be missed.
+  const offOpen = onStreamOpen(() => {
+    if (schema) refresh();
+  });
   // Colours come from the theme: draw the chart again when it changes.
   const theme = new MutationObserver(() => {
     if (chart && lastChart) void renderChart(lastChart);
@@ -903,11 +928,14 @@ export function mountView(host: HTMLElement): Island {
       window.clearTimeout(timer);
       offLive();
       offResync();
+      offOpen();
       theme.disconnect();
       scheme.removeEventListener("change", onScheme);
       document.querySelector(".filter-popover")?.remove();
       host.removeEventListener("click", onClick);
       host.removeEventListener("change", onChange);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
       stop();
     },
   };

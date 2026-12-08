@@ -9,6 +9,7 @@ const shot = async (page: Page, name: string) => {
 
 /** Drags an element onto another with the mouse, as a person does. */
 async function drag(page: Page, item: Locator, target: Locator) {
+  await item.waitFor();
   const from = (await item.boundingBox())!;
   const to = (await target.boundingBox())!;
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

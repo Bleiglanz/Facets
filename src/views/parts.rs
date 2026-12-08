@@ -191,3 +191,38 @@ pub fn node_menu(id: Uuid, facet: &str, rights: i32, is_root: bool, in_tree: boo
         }
     }
 }
+
+/// "Linked from": what refers to this object, grouped by the kind of link. Nothing at all
+/// when nothing does.
+pub fn linked_from(groups: &[crate::model::refs::Links]) -> Markup {
+    html! {
+        @if !groups.is_empty() {
+            section class="linked" aria-label="Linked from" data-linked {
+                h2 class="section__title" { (icon("link-2")) "Linked from" }
+                @for g in groups {
+                    div class="linked__group" data-kind=(g.kind) {
+                        h3 class="linked__kind" {
+                            (match g.kind {
+                                "mention" => "Mentioned in",
+                                "embed" => "Embedded in",
+                                "relation" => "Related rows",
+                                "derived" => "Made from this",
+                                _ => "Made from",
+                            })
+                        }
+                        ul class="linked__list" {
+                            @for r in &g.items {
+                                li {
+                                    a class="ref-chip" href=[r.url.as_deref()] {
+                                        (super::icon_class(super::messages::ref_icon(&r.facet), "icon icon--sm"))
+                                        span class="truncate" { (display_title(&r.title)) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

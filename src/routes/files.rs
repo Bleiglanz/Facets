@@ -275,7 +275,9 @@ pub async fn page(db: Db, user: CurrentUser, hx: Hx, Path(id): Path<Uuid>) -> Ap
         Some(p) => refs::resolve(&mut c, &[p]).await?.remove(&p),
         None => None,
     };
-    let below = super::messages::comments_section(&mut c, &user, id).await?;
+    let linked = super::refs::linked_section(&mut c, id).await?;
+    let comments = super::messages::comments_section(&mut c, &user, id).await?;
+    let below = maud::html! { (linked) (comments) };
     drop(c);
     let fr = frame(&db, &user, hx, Some(id), &path_ids(&crumbs)).await?;
     Ok(v::file_page(fr, &node, &f, &crumbs, place.as_ref(), below).into_response())

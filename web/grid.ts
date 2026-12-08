@@ -7,7 +7,7 @@ import { TabulatorFull as Tabulator } from "tabulator-tables";
 import type { CellComponent, ColumnComponent, ColumnDefinition, RowComponent } from "tabulator-tables";
 import htmx from "htmx.org";
 import type { Island } from "./app";
-import { onLive, onResync, type LiveEvent } from "./live";
+import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
 import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
 import { attachDatePicker, closeDatePicker, toDisplay } from "./datepicker";
 import { filterChip as chipHtml, filtersFromConfig, filtersToConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
@@ -372,9 +372,11 @@ export function mountGrid(host: HTMLElement): Island {
   // Set while the pointer is down on an "Open" control, so the cell does not start editing.
   let suppressEdit = false;
 
-  const canWrite = () => !!schema && (schema.rights & 4) !== 0;
+  // Embedded in a document: the rows are shown, nothing is changed from here.
+  const readonly = host.hasAttribute("data-readonly");
+  const canWrite = () => !readonly && !!schema && (schema.rights & 4) !== 0;
   // The fields of tickets are the same everywhere: no column changes from a space.
-  const canAdmin = () => !!schema && (schema.rights & 8) !== 0 && !schema.tickets;
+  const canAdmin = () => !readonly && !!schema && (schema.rights & 8) !== 0 && !schema.tickets;
   const noun = () => (schema?.tickets ? "ticket" : "row");
   const colById = (id: number) => schema?.columns.find((c) => c.id === id);
   const hasStates = () => !!schema?.states?.length;
@@ -399,6 +401,7 @@ export function mountGrid(host: HTMLElement): Island {
     return config;
   }
   function announce() {
+    if (readonly) return;
     host.dispatchEvent(new CustomEvent("viewstate", { bubbles: true, detail: { config: workingConfig(), initial: !announced, renderer: "grid" } }));
     announced = true;
   }
@@ -418,13 +421,17 @@ export function mountGrid(host: HTMLElement): Island {
         ${iconMarkup(iSearch, "icon icon--sm")}
         <input type="search" class="grid-search__input" placeholder="${schema?.tickets ? "Search tickets" : "Search this table"}" aria-label="${schema?.tickets ? "Search tickets" : "Search this table"}" value="${escapeHtml(q)}">
       </label>
-      <button type="button" class="btn btn--subtle btn--sm" data-grid="filter" aria-haspopup="dialog">
+      ${
+        readonly
+          ? ""
+          : `<button type="button" class="btn btn--subtle btn--sm" data-grid="filter" aria-haspopup="dialog">
         ${iconMarkup(iFilter)}<span>Filter</span>${filters.length ? `<span class="count">${filters.length}</span>` : ""}
-      </button>
+      </button>`
+      }
       ${hidden ? `<button type="button" class="btn btn--subtle btn--sm" data-grid="columns">${iconMarkup(iColumns)}<span>${hidden} hidden</span></button>` : ""}
       <span class="grid-toolbar__spacer"></span>
       ${canWrite() && !schema?.tickets ? `<button type="button" class="btn btn--primary btn--sm" data-grid="new">${iconMarkup(iPlus)}<span>New</span></button>` : ""}
-      <div class="grid-filters">${filters.map((f, i) => chipHtml(f, i, filterColumns())).join("")}</div>`;
+      <div class="grid-filters">${filters.map((f, i) => chipHtml(f, i, filterColumns(), !readonly)).join("")}</div>`;
   }
 
   function renderFooter() {
@@ -1067,6 +1074,12 @@ export function mountGrid(host: HTMLElement): Island {
     if (!destroyed && !host.querySelector(".tabulator-editing")) void rebuild();
   });
 
+  // Embedded in a document, the grid's source is subscribed to only after its first rows
+  // are there: fetch them again once the stream listens.
+  const offOpen = onStreamOpen(() => {
+    if (readonly && !destroyed && tab) reload();
+  });
+
   // --- Events --------------------------------------------------------------------------
   let searchTimer: number | undefined;
   const onInput = (ev: Event) => {
@@ -1201,6 +1214,7 @@ export function mountGrid(host: HTMLElement): Island {
       destroyed = true;
       offLive();
       offResync();
+      offOpen();
       closeRelationPicker();
       closeDatePicker();
       document.querySelector(".filter-popover")?.remove();

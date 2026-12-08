@@ -44,8 +44,9 @@ pub async fn page(
         .ok_or(AppError::NotFound)?;
     let transitions = nodes::transitions(&mut c, id).await?;
     let files = super::files::attachments_section(&mut c, id, head.rights & 4 != 0).await?;
+    let linked = super::refs::linked_section(&mut c, id).await?;
     let comments = super::messages::comments_section(&mut c, &user, id).await?;
-    let below = maud::html! { (files) (comments) };
+    let below = maud::html! { (files) (linked) (comments) };
     if q.panel.is_some() {
         return Ok(v::ticket_panel(&table, &row, &head, &transitions, below).into_response());
     }

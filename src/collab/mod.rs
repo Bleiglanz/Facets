@@ -2,7 +2,7 @@
 //!
 //! A room is keyed by (object id, column id), the key of `richtext_state`. It lives in
 //! memory while at least one connection is open (the application is a single process).
-//! Changes are saved through `richtext_save` two seconds after the last change and when the
+//! Changes are saved through `richtext_save_refs` two seconds after the last change and when the
 //! last connection closes, in a transaction whose principal is the last writer.
 
 pub mod doc;
@@ -102,17 +102,25 @@ impl Room {
             (s.version, s.last_writer)
         };
         let Some(writer) = writer else { return true };
-        let (state, text) = {
+        let (state, text, (mentions, embeds)) = {
             let aw = self.awareness.lock().unwrap();
-            (doc::encode(aw.doc()), doc::projection(aw.doc()))
+            (
+                doc::encode(aw.doc()),
+                doc::projection(aw.doc()),
+                doc::references(aw.doc()),
+            )
         };
         let result: Result<(), sqlx::Error> = async {
             let mut tx = begin_as(pool, writer).await?;
-            let saved = sqlx::query("select richtext_save($1, $2, $3, $4)")
+            // With its references: edges to what it mentions and embeds, as far as the
+            // writer can read them, and notifications for people newly mentioned.
+            let saved = sqlx::query("select richtext_save_refs($1, $2, $3, $4, $5, $6)")
                 .bind(self.key.0)
                 .bind(self.key.1)
                 .bind(&state)
                 .bind(&text)
+                .bind(&mentions)
+                .bind(&embeds)
                 .execute(&mut *tx)
                 .await
                 .map(|_| ());

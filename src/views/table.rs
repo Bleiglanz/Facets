@@ -42,6 +42,7 @@ pub fn table_page(
     table: &Table,
     crumbs: &[Crumb],
     shown: &super::viewbar::Shown<'_>,
+    below: Markup,
 ) -> Markup {
     let incomplete = shown.incomplete;
     let body = html! {
@@ -58,6 +59,7 @@ pub fn table_page(
             }
             (super::viewbar::bar(shown, html! {}))
             (super::viewbar::host(shown))
+            (below)
         }
     };
     let page = layout::page(

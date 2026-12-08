@@ -86,8 +86,9 @@ pub async fn document(
         let column = documents::body_column(&mut c).await?;
         let text = documents::body_text(&mut c, id).await?;
         let files = super::files::attachments_section(&mut c, id, node.can_write()).await?;
+        let linked = super::refs::linked_section(&mut c, id).await?;
         let comments = super::messages::comments_section(&mut c, &user, id).await?;
-        let below = maud::html! { (files) (comments) };
+        let below = maud::html! { (files) (linked) (comments) };
         (node, crumbs, transitions, column, text, below)
     };
     let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
@@ -146,7 +147,7 @@ pub async fn table(
     Path(id): Path<Uuid>,
     Query(q): Query<TableQuery>,
 ) -> AppResult<Response> {
-    let (node, crumbs, table, incomplete, saved) = {
+    let (node, crumbs, table, incomplete, saved, linked) = {
         let mut c = db.conn().await?;
         let node = nodes::get_live(&mut c, id, "datatable")
             .await?
@@ -155,7 +156,8 @@ pub async fn table(
         let crumbs = nodes::path(&mut c, id).await?;
         let incomplete = tables::incomplete(&mut c, id).await?;
         let saved = views::of_source(&mut c, id).await?;
-        (node, crumbs, table, incomplete, saved)
+        let linked = super::refs::linked_section(&mut c, id).await?;
+        (node, crumbs, table, incomplete, saved, linked)
     };
     let (view, builtin) = pick(&saved, q.view.as_deref(), "grid")?;
     let shown = vb::Shown {
@@ -168,7 +170,7 @@ pub async fn table(
         incomplete,
     };
     let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
-    Ok(tv::table_page(f, &node, &table, &crumbs, &shown).into_response())
+    Ok(tv::table_page(f, &node, &table, &crumbs, &shown, linked).into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -195,8 +197,9 @@ pub async fn row(
         // The table's path is shown only when the table itself is readable, which it is here.
         let crumbs = nodes::path(&mut c, id).await?;
         let files = super::files::attachments_section(&mut c, row, rights & 4 != 0).await?;
+        let linked = super::refs::linked_section(&mut c, row).await?;
         let comments = super::messages::comments_section(&mut c, &user, row).await?;
-        let below = maud::html! { (files) (comments) };
+        let below = maud::html! { (files) (linked) (comments) };
         (table, data, rights, crumbs, below)
     };
     if q.panel.is_some() {

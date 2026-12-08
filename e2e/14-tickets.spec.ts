@@ -9,6 +9,7 @@ const shot = async (page: Page, name: string) => {
 
 /** Drags a card onto a board column with the mouse, as a person does. */
 async function drag(page: Page, card: Locator, column: Locator) {
+  await card.waitFor();
   const from = (await card.boundingBox())!;
   const to = (await column.locator("[data-cards]").boundingBox())!;
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

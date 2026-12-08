@@ -42,7 +42,7 @@ export function refIcon(facet: string): string {
 }
 
 let lastQuery = 0;
-async function search(query: string): Promise<MentionItem[]> {
+export async function searchMentions(query: string): Promise<MentionItem[]> {
   const mine = ++lastQuery;
   try {
     const res = await fetch("/ui/mention?q=" + encodeURIComponent(query), { credentials: "same-origin", headers: { Accept: "application/json" } });
@@ -53,7 +53,7 @@ async function search(query: string): Promise<MentionItem[]> {
   }
 }
 
-function menu() {
+export function mentionMenu() {
   let el: HTMLElement | null = null;
   let props: SuggestionProps<MentionItem> | null = null;
   let active = 0;
@@ -183,7 +183,7 @@ export const Mentions = Mention.extend({
   suggestion: {
     char: "@",
     allowSpaces: false,
-    items: ({ query }) => search(query),
+    items: ({ query }) => searchMentions(query),
     command: ({ editor, range, props }) => {
       const item = props as unknown as MentionItem;
       editor
@@ -195,6 +195,6 @@ export const Mentions = Mention.extend({
         ])
         .run();
     },
-    render: menu,
+    render: mentionMenu,
   },
 });
