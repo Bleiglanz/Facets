@@ -4,7 +4,15 @@
 # responses. Set PUBLIC_URL=https://facets.example.com for the app so that its origin
 # check, cookies (Secure) and Content-Security-Policy match this address.
 
+#
+# Uploads: the app refuses files larger than MAX_UPLOAD_BYTES (25 MB by default) and says
+# so. The limit here must be a little higher, because the request also carries the form
+# around the file; raise both together.
+
 facets.example.com {
 	encode zstd gzip
+	request_body {
+		max_size 30MB
+	}
 	reverse_proxy 127.0.0.1:8080
 }

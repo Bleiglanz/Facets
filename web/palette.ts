@@ -12,6 +12,19 @@ let dialog: HTMLDialogElement | null = null;
 let go: (url: string) => void = (url) => (location.href = url);
 let seq = 0;
 let timer = 0;
+/** The type filter: a facet name, or "" for everything. */
+let kind = "";
+
+const TYPES: [string, string][] = [
+  ["", "All"],
+  ["document", "Documents"],
+  ["ticket", "Tickets"],
+  ["message", "Messages"],
+  ["channel", "Channels"],
+  ["file", "Files"],
+  ["datatable", "Tables"],
+  ["space", "Spaces"],
+];
 
 function items(): HTMLAnchorElement[] {
   return dialog ? $$<HTMLAnchorElement>(".palette__item", dialog) : [];
@@ -36,7 +49,7 @@ async function load(q: string) {
   const results = dialog!.querySelector<HTMLElement>(".palette__results")!;
   results.setAttribute("aria-busy", "true");
   try {
-    const res = await fetch(`/ui/palette?q=${encodeURIComponent(q)}`, { credentials: "same-origin" });
+    const res = await fetch(`/ui/palette?q=${encodeURIComponent(q)}&type=${kind}`, { credentials: "same-origin" });
     if (my !== seq || !dialog) return;
     if (res.status === 401) {
       location.href = "/login?next=" + encodeURIComponent(location.pathname);
@@ -60,7 +73,9 @@ function open(a: HTMLAnchorElement, newTab: boolean) {
     return;
   }
   dialog?.close();
-  go(a.getAttribute("href")!);
+  // A message's address redirects to its page at the message: a full navigation.
+  if (a.dataset.facet === "message") location.href = a.href;
+  else go(a.getAttribute("href")!);
 }
 
 export function openPalette(navigate: (url: string) => void) {
@@ -79,6 +94,9 @@ export function openPalette(navigate: (url: string) => void) {
       <input class="palette__input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-results"
         aria-autocomplete="list" placeholder="Search or jump to…" aria-label="Search or jump to" autocomplete="off" spellcheck="false">
       <span class="palette__spinner">${iconMarkup(iLoader, "icon spin")}</span>
+    </div>
+    <div class="palette__types" role="group" aria-label="Type">
+      ${TYPES.map(([k, l]) => `<button type="button" class="chip chip--choice" data-type="${k}" aria-pressed="${k === "" ? "true" : "false"}">${l}</button>`).join("")}
     </div>
     <div class="palette__results" id="palette-results" role="listbox" aria-label="Results">
       <div class="skeleton-row"><span class="skeleton skeleton--icon"></span><span class="skeleton" style="width:55%"></span></div>
@@ -111,9 +129,18 @@ export function openPalette(navigate: (url: string) => void) {
       if (a) open(a, ev.ctrlKey || ev.metaKey);
     }
   });
+  kind = "";
   d.addEventListener("click", (ev) => {
     if (ev.target === d) {
       d.close();
+      return;
+    }
+    const type = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-type]");
+    if (type) {
+      kind = type.dataset.type || "";
+      for (const b of $$<HTMLButtonElement>("[data-type]", d)) b.setAttribute("aria-pressed", String(b === type));
+      input.focus();
+      void load(input.value.trim());
       return;
     }
     const a = (ev.target as HTMLElement).closest<HTMLAnchorElement>(".palette__item");

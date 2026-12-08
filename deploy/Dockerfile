@@ -26,10 +26,13 @@ FROM docker.io/library/debian:trixie-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin facets
+ && useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin facets \
+ && install -d -o facets -g facets -m 0750 /var/lib/facets/files
 COPY --from=server /usr/local/bin/facets /usr/local/bin/facets
 USER facets
-ENV BIND_ADDR=0.0.0.0:8080 LOG_FORMAT=json
+ENV BIND_ADDR=0.0.0.0:8080 LOG_FORMAT=json FILES_DIR=/var/lib/facets/files
+# Uploaded files: mount a volume here and back it up together with the database.
+VOLUME /var/lib/facets/files
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
   CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1

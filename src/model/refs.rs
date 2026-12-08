@@ -34,6 +34,8 @@ pub fn url_of(facet: &str, id: Uuid) -> Option<String> {
         "file" => format!("/f/{id}/page"),
         // Resolved to the page of its source, with the view selected.
         "view" => format!("/v/{id}"),
+        // Resolved to the page it was posted on, at the message.
+        "message" => format!("/m/{id}"),
         _ => return None,
     })
 }

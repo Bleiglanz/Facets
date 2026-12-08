@@ -2,7 +2,7 @@
 
 use super::layout::{self, Frame, PageAttrs, display_title};
 use super::{empty_state, facet_icon_name, facet_label, icon, node_url, time_ago};
-use crate::model::search::{Hit, MARK_END, MARK_START};
+use crate::model::search::{Hit, MARK_END, MARK_START, TYPES};
 use maud::{Markup, html};
 
 /// A snippet with <mark> around matches; the text itself stays escaped.
@@ -33,12 +33,40 @@ fn snippet(s: &str) -> Markup {
 
 fn sub(h: &Hit) -> Markup {
     html! {
-        (facet_label(&h.facet))
-        @if let Some(c) = &h.container_title { " in " (display_title(c)) }
+        @if h.facet == "message" {
+            "Message" @if let Some(who) = &h.container_title { " by " (who) }
+        } @else {
+            (facet_label(&h.facet))
+            @if let Some(c) = &h.container_title { " in " (display_title(c)) }
+        }
     }
 }
 
-pub fn search_page(frame: Frame<'_>, q: &str, hits: &[Hit]) -> Markup {
+/// What a hit says under its title: the matching words, and for a message who wrote it.
+fn detail(h: &Hit) -> Markup {
+    html! {
+        @match &h.snippet {
+            Some(s) => {
+                @if h.facet == "message" {
+                    @if let Some(who) = &h.container_title { (who) ": " }
+                }
+                (snippet(s))
+            },
+            None => (sub(h)),
+        }
+    }
+}
+
+fn search_url(q: &str, kind: &str) -> String {
+    let mut url = format!("/search?q={}", urlencode(q.trim()));
+    if !kind.is_empty() {
+        url.push_str("&type=");
+        url.push_str(kind);
+    }
+    url
+}
+
+pub fn search_page(frame: Frame<'_>, q: &str, kind: &str, hits: &[Hit]) -> Markup {
     let body = html! {
         div class="content content--doc" {
             header class="page-header" {
@@ -47,10 +75,17 @@ pub fn search_page(frame: Frame<'_>, q: &str, hits: &[Hit]) -> Markup {
             form class="search-form" method="get" action="/search" role="search" {
                 (icon("search"))
                 input class="input input--bare" type="search" name="q" value=(q) autofocus
-                    placeholder="Search titles and document text" aria-label="Search";
+                    placeholder="Search titles, text, messages and ticket numbers" aria-label="Search";
+                @if !kind.is_empty() { input type="hidden" name="type" value=(kind); }
+            }
+            nav class="search-types" aria-label="Type" {
+                @for (k, label) in TYPES {
+                    a class="chip chip--choice" href=(search_url(q, k)) data-type=(k)
+                        aria-current=[(k == kind).then_some("true")] { (label) }
+                }
             }
             @if q.trim().is_empty() {
-                (empty_state("search", "Search your workspace", "Find spaces, documents and tables by title, and documents by any word in their text.", None))
+                (empty_state("search", "Search your workspace", "Find pages, channels, tickets and files by title, tickets by number, and documents, tickets and messages by any word in their text.", None))
             } @else if hits.is_empty() {
                 (empty_state("search-x", "No results", &format!("Nothing you can open matches “{}”.", q.trim()), None))
             } @else {
@@ -59,13 +94,12 @@ pub fn search_page(frame: Frame<'_>, q: &str, hits: &[Hit]) -> Markup {
                 }
                 div class="item-list" {
                     @for h in hits {
-                        a class="item-row item-row--hover search-hit" href=(node_url(&h.facet, h.id)) {
+                        a class="item-row item-row--hover search-hit" href=(node_url(&h.facet, h.id)) data-facet=(h.facet)
+                            hx-boost=[(h.facet == "message").then_some("false")] {
                             span class="item-row__icon" { (icon(facet_icon_name(&h.facet))) }
                             span class="item-row__main" {
                                 span class="item-row__title" { (display_title(&h.title)) }
-                                span class="item-row__sub" {
-                                    @if let Some(s) = &h.snippet { (snippet(s)) } @else { (sub(h)) }
-                                }
+                                span class="item-row__sub" { (detail(h)) }
                             }
                             @if let Some(t) = h.changed_at { span class="item-row__meta" { (time_ago(t)) } }
                         }
@@ -89,14 +123,14 @@ pub fn search_page(frame: Frame<'_>, q: &str, hits: &[Hit]) -> Markup {
 }
 
 /// Palette results: a list of options; empty query lists recent changes.
-pub fn palette_results(q: &str, hits: &[Hit]) -> Markup {
+pub fn palette_results(q: &str, kind: &str, hits: &[Hit]) -> Markup {
     html! {
         @if hits.is_empty() {
             div class="palette__section" role="presentation" {
                 @if q.trim().is_empty() { "Nothing changed recently" } @else { "No results" }
             }
             @if !q.trim().is_empty() {
-                a class="palette__item" role="option" href={"/search?q=" (urlencode(q.trim()))} id="palette-opt-0" {
+                a class="palette__item" role="option" href=(search_url(q, kind)) id="palette-opt-0" {
                     (icon("search"))
                     span class="palette__item-main" {
                         span class="palette__item-title" { "Search for “" (q.trim()) "”" }
@@ -109,13 +143,11 @@ pub fn palette_results(q: &str, hits: &[Hit]) -> Markup {
             }
             @for (i, h) in hits.iter().enumerate() {
                 a class="palette__item" role="option" id={"palette-opt-" (i)} href=(node_url(&h.facet, h.id))
-                    aria-selected=(if i == 0 { "true" } else { "false" }) {
+                    data-facet=(h.facet) aria-selected=(if i == 0 { "true" } else { "false" }) {
                     (icon(facet_icon_name(&h.facet)))
                     span class="palette__item-main" {
                         span class="palette__item-title" { (display_title(&h.title)) }
-                        span class="palette__item-sub" {
-                            @if let Some(s) = &h.snippet { (snippet(s)) } @else { (sub(h)) }
-                        }
+                        span class="palette__item-sub" { (detail(h)) }
                     }
                 }
             }

@@ -44,9 +44,16 @@ services:
       SESSION_TTL_DAYS: ${SESSION_TTL_DAYS:-14}
       LOG_FORMAT: ${LOG_FORMAT:-json}
       DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-20}
+      # Uploaded files live in the "files" volume; back it up together with the database.
+      FILES_DIR: /var/lib/facets/files
+      # Keep the reverse proxy's request limit above this (see Caddyfile.example).
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-26214400}
+    volumes:
+      - files:/var/lib/facets/files
     ports:
       - "${FACETS_PORT:-8080}:8080"
     stop_grace_period: 30s
 
 volumes:
   pgdata:
+  files:

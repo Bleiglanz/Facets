@@ -18,6 +18,12 @@ pub struct Entry {
     pub state_name: Option<String>,
     pub principal_name: Option<String>,
     pub place_title: Option<String>,
+    /// The entry is about a comment posted on the object.
+    pub is_comment: bool,
+    /// The person a relation column was set to (the assignee of a ticket).
+    pub person_name: Option<String>,
+    /// For "derive": what was made from the object ("ticket", "document").
+    pub made_facet: Option<String>,
 }
 
 pub async fn list(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Entry>> {
@@ -26,16 +32,34 @@ pub async fn list(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Entry>> {
                 op.old, op.new,
                 ws.name as state_name,
                 gp.name as principal_name,
-                pl.title as place_title
+                pl.title as place_title,
+                op.object_id <> $1 as is_comment,
+                sp.name as person_name,
+                df.name as made_facet
          from op
          left join principal p on p.object_id = op.actor
          left join column_def c on c.id = op.column_id
          left join object o on o.id = op.object_id
          left join workflow_state ws on op.kind = 'state' and ws.workflow_id = o.workflow_id
-                                     and ws.id = (op.new #>> '{}')::int
-         left join principal gp on op.kind = 'acl' and gp.object_id = (op.new ->> 'principal')::uuid
-         left join node pl on op.kind = 'move' and pl.id = (op.new #>> '{}')::uuid
+              and ws.id = case when op.kind = 'state' then (op.new #>> '{}')::int end
+         left join principal gp on op.kind = 'acl'
+              and gp.object_id = case when op.kind = 'acl' then (op.new ->> 'principal')::uuid end
+         left join node pl on op.kind = 'move'
+              and pl.id = case when op.kind = 'move' then (op.new #>> '{}')::uuid end
+         left join principal sp on op.kind = 'set' and c.kind = 'relation'
+              and sp.object_id = case when (op.new #>> '{}') ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                                      then (op.new #>> '{}')::uuid end
+         left join object dob on op.kind = 'derive'
+              and dob.id = case when (op.new #>> '{}') ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                                then (op.new #>> '{}')::uuid end
+         left join facet_def df on df.id = dob.facet_id
+         -- A cast is evaluated only inside its CASE: the values of other kinds are not numbers
+         -- or ids.
          where op.object_id = $1
+            -- Comments are objects of their own: their posting belongs to this list.
+            or (op.kind = 'create' and op.object_id in (
+                  select m.id from object m join facet_def mf on mf.id = m.facet_id
+                  where m.container_id = $1 and mf.name = 'message'))
          order by op.ts desc, op.seq desc
          limit 100",
     )
@@ -47,10 +71,21 @@ pub async fn list(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Entry>> {
 /// What happened, in words ("changed Title", "moved to Projects", …).
 pub fn describe(e: &Entry) -> String {
     match e.kind.as_str() {
+        "create" if e.is_comment => "posted a comment".into(),
         "create" => "created this".into(),
-        "set" => match &e.column_name {
-            Some(c) => format!("changed {c}"),
-            None => "changed a value".into(),
+        "set" => match (&e.column_name, &e.person_name) {
+            (Some(c), Some(who)) if c == "Assignee" => format!("assigned to {who}"),
+            (Some(c), None) if c == "Assignee" && e.new.as_ref().is_none_or(Value::is_null) => {
+                "removed the assignee".into()
+            }
+            (Some(c), Some(who)) => format!("set {c} to {who}"),
+            (Some(c), None) => format!("changed {c}"),
+            (None, _) => "changed a value".into(),
+        },
+        "derive" => match e.made_facet.as_deref() {
+            Some("ticket") => "made a ticket from this".into(),
+            Some("document") => "made a document from this".into(),
+            _ => "made something from this".into(),
         },
         "text_version" => match e.column_name.as_deref() {
             Some("Body") | None => "edited the text".into(),

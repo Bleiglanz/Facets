@@ -1,15 +1,25 @@
 # Facets
 
-Facets is a self-hosted team workspace. Spaces, documents and tables live in one
-sidebar tree and share one data model.
+Facets is a self-hosted team workspace. Spaces, documents, tables, channels and tickets
+live in one sidebar tree and share one data model.
 
 - **Documents** are edited together in real time, with carets and presence.
 - **Tables** have typed columns, relations between tables, inline editing, sorting,
   filtering and a row page with rich-text fields.
 - **Live updates:** changes appear for everyone without a reload.
-- **Sharing** works on any space, document, table or row, for users and groups.
-- Also included: a draft → review → approved workflow, full-text search, a quick-open
-  palette (`Ctrl/Cmd+K`), an activity list per object, and a trash with restore.
+- **Channels and direct messages** with threads and unread counts; **comments** on
+  documents, rows and tickets.
+- **Tickets** in every space, with a workflow, an assignee, a board and "My tickets".
+- **Files** attached to documents, rows and messages, and images in text.
+- **Views:** saved grids, boards, calendars and charts on tables and tickets, which can be
+  embedded in documents.
+- **Mentions and links** with `@`, an **inbox** for mentions, assignments, replies and
+  state changes, and "Make a ticket from this".
+- **Sharing** works on any space, document, table, row, channel or ticket, for users and
+  groups, with the levels view, comment, edit and full access.
+- Also included: workflows with an editor for the administrator, full-text search over
+  documents, tickets and messages, a quick-open palette (`Ctrl/Cmd+K`), an activity list
+  per object, and a trash with restore.
 
 It is one Rust binary with the web assets and database migrations built in, plus
 PostgreSQL 18. Row-level security in the database enforces permissions.
@@ -44,6 +54,8 @@ pending migrations when it starts.
 
 For HTTPS, put a reverse proxy in front. `deploy/Caddyfile.example` is a complete Caddy
 configuration. WebSocket and server-sent events pass through it without extra settings.
+It also sets the request size limit that uploads need; keep it a little above
+`MAX_UPLOAD_BYTES`.
 Set `PUBLIC_URL` to the `https://` address so that cookies are marked `Secure` and the
 origin check matches.
 
@@ -80,6 +92,8 @@ All configuration comes from the environment. `.env.example` documents every var
 | `SESSION_TTL_DAYS` | `14` | Sliding session lifetime |
 | `LOG_FORMAT` | `text` | `text` or `json` |
 | `DB_MAX_CONNECTIONS` | `20` | Pool size |
+| `FILES_DIR` | `data/files` | Directory for uploaded files (content-addressed). The Compose file uses the `files` volume at `/var/lib/facets/files` |
+| `MAX_UPLOAD_BYTES` | `26214400` | Largest upload accepted (25 MB). A reverse proxy in front must allow slightly more; see `deploy/Caddyfile.example` |
 
 ## Single instance
 
@@ -92,21 +106,36 @@ seconds after the last change and on shutdown.
 
 ## Backup and restore
 
-All state is in PostgreSQL, so back up the `facets` database.
+The state is in two places that belong together: the `facets` database, and the files
+directory (`FILES_DIR`, the `files` volume in the Compose file), which holds the bytes of
+uploaded files under their content hash. The database says which files exist; without the
+directory their downloads fail, and a directory without its database is a pile of
+unnamed blobs. **Always back up and restore both, as one set.**
+
+Take the database first and the files second: a file uploaded in between is then in the
+archive without a row, which is harmless. The other order could leave a row without its
+bytes.
 
 ```sh
-# backup (custom format, compressed)
+# backup: the database (custom format, compressed), then the files
 docker compose -f deploy/compose.yaml exec -T db \
   pg_dump -U facets_owner -d facets -Fc > facets-$(date +%F).dump
+docker compose -f deploy/compose.yaml exec -T app \
+  tar -C /var/lib/facets/files -cf - . > facets-files-$(date +%F).tar
 
-# restore into an empty database created by init-db.sh
+# restore both into an empty database created by init-db.sh and an empty files volume
 docker compose -f deploy/compose.yaml stop app
 docker compose -f deploy/compose.yaml exec -T db \
   pg_restore -U facets_owner -d facets --clean --if-exists --no-owner --role=facets_owner < facets-2026-12-01.dump
+docker compose -f deploy/compose.yaml run --rm -T --no-deps --entrypoint tar app \
+  -C /var/lib/facets/files -xf - < facets-files-2026-12-01.tar
 docker compose -f deploy/compose.yaml start app
 ```
 
-Stop the app during a restore so that no open document saves over restored state.
+Stop the app during a restore so that no open document saves over restored state. Files
+are never changed once written (a new upload with the same content reuses the stored
+bytes), so an incremental copy of the directory, for example with `rsync`, is safe at any
+time. Without Docker, back up the directory named by `FILES_DIR` the same way.
 
 ## Upgrading
 

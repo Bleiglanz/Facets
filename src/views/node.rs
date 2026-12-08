@@ -243,10 +243,10 @@ pub fn trash_page(frame: Frame<'_>, items: &[TrashItem]) -> Markup {
             header class="page-header" {
                 div class="page-icon" { (icon("trash-2")) }
                 h1 class="page-title page-title--md" { "Trash" }
-                div class="page-meta" { "Deleted pages, tables and rows you can restore." }
+                div class="page-meta" { "Deleted pages, tables, rows, channels, tickets, files and views you can restore." }
             }
             @if items.is_empty() {
-                (empty_state("trash-2", "Trash is empty", "Deleted pages, tables and rows appear here until you restore them.", None))
+                (empty_state("trash-2", "Trash is empty", "What you delete appears here until you restore it. A channel comes back with its messages.", None))
             } @else {
                 ul class="item-list" id="trash-list" {
                     @for i in items {

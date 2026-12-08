@@ -1,7 +1,8 @@
 # systemd unit for running Facets without Docker.
 #   install -m 0755 target/release/facets /usr/local/bin/facets
 #   useradd --system --no-create-home --shell /usr/sbin/nologin facets
-#   install -d -m 0750 /etc/facets && cp .env.example /etc/facets/facets.env  (then edit)
+#   install -d -m 0750 /etc/facets && cp .env.example /etc/facets/facets.env  (then edit;
+#     set FILES_DIR=/var/lib/facets/files, the directory this unit creates and may write)
 #   cp deploy/facets.service /etc/systemd/system/ && systemctl daemon-reload
 #   sudo -u facets env $(cat /etc/facets/facets.env | xargs) facets migrate
 #   systemctl enable --now facets
@@ -17,6 +18,9 @@ Type=exec
 User=facets
 Group=facets
 EnvironmentFile=/etc/facets/facets.env
+# /var/lib/facets, owned by the service user: uploaded files live in its "files" directory.
+StateDirectory=facets
+StateDirectoryMode=0750
 ExecStart=/usr/local/bin/facets serve
 Restart=on-failure
 RestartSec=3

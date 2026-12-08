@@ -456,7 +456,9 @@ pub async fn trash(conn: &mut PgConnection) -> AppResult<Vec<TrashItem>> {
         "select o.id,
                 case when f.is_system then f.name else 'row' end as facet,
                 case when f.is_system then null else f.owner_object end as table_id,
-                n.title, o.deleted_at,
+                case when k.number is not null then 'T-' || k.number || ' ' || coalesce(n.title, '')
+                     else coalesce(n.title, sv.name) end as title,
+                o.deleted_at,
                 (select p.name from op join principal p on p.object_id = op.actor
                  where op.object_id = o.id and op.kind = 'delete'
                  order by op.ts desc limit 1) as deleted_by,
@@ -465,6 +467,8 @@ pub async fn trash(conn: &mut PgConnection) -> AppResult<Vec<TrashItem>> {
          join facet_def f on f.id = o.facet_id
          left join node n on n.id = o.id
          left join node cn on cn.id = o.container_id
+         left join ticket k on k.object_id = o.id
+         left join saved_view sv on sv.object_id = o.id
          where o.deleted_at is not null
            and f.name not in ('principal', 'message')
            and not exists (select 1 from object c
