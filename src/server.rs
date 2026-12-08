@@ -112,7 +112,14 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/nodes/{id}/move", post(ui::move_node))
         .route("/ui/nodes/{id}/delete", post(ui::delete))
         .route("/ui/nodes/{id}/restore", post(ui::restore))
-        .route("/ui/nodes/{id}/state", post(ui::set_state))
+        .route(
+            "/ui/nodes/{id}/state",
+            get(routes::tickets::state).post(ui::set_state),
+        )
+        .route("/k/{id}", get(routes::tickets::page))
+        .route("/my/tickets", get(routes::tickets::mine))
+        .route("/ui/tickets", post(routes::tickets::create))
+        .route("/ui/board/{id}", get(routes::tickets::board))
         .route("/ui/move/{id}", get(ui::move_dialog))
         .route("/ui/share/{id}", get(routes::sharing::dialog))
         .route("/ui/share/{id}/restrict", post(routes::sharing::restrict))

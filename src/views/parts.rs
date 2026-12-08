@@ -144,6 +144,11 @@ pub fn create_menu(container: Uuid, container_facet: &str) -> Markup {
                     (icon(ic)) (label)
                 }
             }
+            @if container_facet == "space" {
+                button type="button" class="menu-item" role="menuitem" data-new-ticket=(container) {
+                    (icon("ticket")) "New ticket"
+                }
+            }
         }
     }
 }

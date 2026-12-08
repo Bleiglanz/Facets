@@ -3,9 +3,10 @@
 use super::{Hx, frame};
 use crate::auth::CurrentUser;
 use crate::db::{AppError, AppResult, Db};
-use crate::model::{documents, nodes, tables};
+use crate::model::{documents, nodes, tables, tickets};
 use crate::views::node as v;
 use crate::views::table as tv;
+use crate::views::tickets as kv;
 use axum::extract::{Path, Query};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -19,8 +20,24 @@ pub async fn home(db: Db) -> AppResult<Response> {
     }
 }
 
-pub async fn space(db: Db, user: CurrentUser, hx: Hx, Path(id): Path<Uuid>) -> AppResult<Response> {
-    let (node, crumbs, children, transitions) = {
+#[derive(Deserialize, Default)]
+pub struct SpaceQuery {
+    /// "tickets" for the Tickets tab; anything else shows the pages.
+    #[serde(default)]
+    tab: Option<String>,
+    /// The view of the Tickets tab: "board" (default) or "grid".
+    #[serde(default)]
+    view: Option<String>,
+}
+
+pub async fn space(
+    db: Db,
+    user: CurrentUser,
+    hx: Hx,
+    Path(id): Path<Uuid>,
+    Query(q): Query<SpaceQuery>,
+) -> AppResult<Response> {
+    let (node, crumbs, children, transitions, tabs, tickets) = {
         let mut c = db.conn().await?;
         let node = nodes::get_live(&mut c, id, "space")
             .await?
@@ -28,10 +45,31 @@ pub async fn space(db: Db, user: CurrentUser, hx: Hx, Path(id): Path<Uuid>) -> A
         let crumbs = nodes::path(&mut c, id).await?;
         let children = nodes::space_children(&mut c, id).await?;
         let transitions = nodes::transitions(&mut c, id).await?;
-        (node, crumbs, children, transitions)
+        let on_tickets = q.tab.as_deref() == Some("tickets");
+        let count = tickets::count(&mut c, id).await?;
+        let tabs = kv::space_tabs(id, on_tickets, children.len(), count);
+        let tab = if on_tickets {
+            let view = if q.view.as_deref() == Some("grid") {
+                "grid"
+            } else {
+                "board"
+            };
+            let (states, cards) = if view == "board" {
+                (
+                    tickets::board_states(&mut c, id).await?,
+                    tickets::cards(&mut c, id).await?,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            Some(kv::tickets_tab(id, node.rights, view, &states, &cards))
+        } else {
+            None
+        };
+        (node, crumbs, children, transitions, tabs, tab)
     };
     let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
-    Ok(v::space_page(f, &node, &crumbs, &children, &transitions).into_response())
+    Ok(v::space_page(f, &node, &crumbs, &children, &transitions, tabs, tickets).into_response())
 }
 
 pub async fn document(

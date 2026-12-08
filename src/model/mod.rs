@@ -12,3 +12,4 @@ pub mod refs;
 pub mod search;
 pub mod sharing;
 pub mod tables;
+pub mod tickets;

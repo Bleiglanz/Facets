@@ -23,6 +23,7 @@
     "@tiptap/suggestion": "^3.35.2",
     "@tiptap/y-tiptap": "^3.3.2",
     "htmx.org": "^2.0.11",
+    "sortablejs": "^1.15.7",
     "tabulator-tables": "^6.7.1",
     "y-protocols": "^1.0.7",
     "y-websocket": "^3.1.0",
@@ -30,6 +31,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",
+    "@types/sortablejs": "^1.15.9",
     "@types/tabulator-tables": "^6.3.6",
     "esbuild": "^0.28.2",
     "lucide-static": "^1.88.0",

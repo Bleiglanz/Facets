@@ -36,6 +36,7 @@ import iCalendarClock from "./icons/calendar-clock.svg";
 import iAlign from "./icons/align-left.svg";
 import iRelation from "./icons/arrow-left-right.svg";
 import iFile from "./icons/paperclip.svg";
+import iUser from "./icons/user.svg";
 
 const NARROW = window.matchMedia("(max-width: 699px)");
 const INCOMPLETE = "May be incomplete: parts of this table are not visible to you";
@@ -49,6 +50,10 @@ interface Column {
   target_name: string | null;
   /** A relation to files: a file attached to the row. */
   file: boolean;
+  /** A relation to people (the assignee of a ticket). */
+  people?: boolean;
+  /** The values a text column is limited to. */
+  choices?: string[];
   primary: boolean;
 }
 
@@ -58,6 +63,8 @@ interface Schema {
   columns: Column[];
   primary: number | null;
   rights: number;
+  /** The source is the tickets of a space, not a user table. */
+  tickets?: boolean;
   incomplete: boolean;
 }
 
@@ -65,6 +72,7 @@ interface RowData {
   id: string;
   cells: Record<string, unknown>;
   relations: Record<string, RelationValue | null>;
+  meta?: { state?: string | null; category?: string | null; number?: number | null };
 }
 
 interface Filter {
@@ -90,6 +98,7 @@ export const KIND_ICONS: Record<string, string> = {
   richtext: iAlign,
   relation: iRelation,
   file: iFile,
+  people: iUser,
 };
 
 export const KIND_LABELS: Record<string, string> = {
@@ -122,7 +131,7 @@ const field = (c: Column | number) => `c${typeof c === "number" ? c : c.id}`;
 // ---------------------------------------------------------------------------
 
 function toRow(r: RowData, columns: Column[]): Record<string, unknown> {
-  const out: Record<string, unknown> = { id: r.id };
+  const out: Record<string, unknown> = { id: r.id, __number: r.meta?.number ?? null, __state: r.meta?.state ?? null, __category: r.meta?.category ?? null };
   for (const c of columns) {
     out[field(c)] = c.kind === "relation" ? (r.relations?.[c.id] ?? null) : (r.cells?.[c.id] ?? null);
   }
@@ -280,6 +289,30 @@ function checkEditor(label: string): EditorFn {
   };
 }
 
+function choiceEditor(choices: string[]): EditorFn {
+  return (cell, onRendered, success, cancel) => {
+    const select = document.createElement("select");
+    select.className = "grid-editor grid-editor--select";
+    for (const c of choices) select.add(new Option(c, c, false, c === cell.getValue()));
+    let done = false;
+    select.addEventListener("change", () => {
+      done = true;
+      success(select.value);
+    });
+    select.addEventListener("blur", () => {
+      if (!done) cancel(cell.getValue());
+    });
+    select.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        done = true;
+        cancel(cell.getValue());
+      }
+    });
+    onRendered(() => select.focus({ preventScroll: true }));
+    return select;
+  };
+}
+
 function relationEditor(table: string, col: Column): EditorFn {
   return (cell, onRendered, success, cancel) => {
     const holder = document.createElement("div");
@@ -346,7 +379,9 @@ export function mountGrid(host: HTMLElement): Island {
   let suppressEdit = false;
 
   const canWrite = () => !!schema && (schema.rights & 4) !== 0;
-  const canAdmin = () => !!schema && (schema.rights & 8) !== 0;
+  // The fields of tickets are the same everywhere: no column changes from a space.
+  const canAdmin = () => !!schema && (schema.rights & 8) !== 0 && !schema.tickets;
+  const noun = () => (schema?.tickets ? "ticket" : "row");
   const colById = (id: number) => schema?.columns.find((c) => c.id === id);
 
   // --- Chrome: toolbar, grid body, footer --------------------------------------------
@@ -362,14 +397,14 @@ export function mountGrid(host: HTMLElement): Island {
     toolbar.innerHTML = `
       <label class="grid-search">
         ${iconMarkup(iSearch, "icon icon--sm")}
-        <input type="search" class="grid-search__input" placeholder="Search this table" aria-label="Search this table" value="${escapeHtml(q)}">
+        <input type="search" class="grid-search__input" placeholder="${schema?.tickets ? "Search tickets" : "Search this table"}" aria-label="${schema?.tickets ? "Search tickets" : "Search this table"}" value="${escapeHtml(q)}">
       </label>
       <button type="button" class="btn btn--subtle btn--sm" data-grid="filter" aria-haspopup="dialog">
         ${iconMarkup(iFilter)}<span>Filter</span>${filters.length ? `<span class="count">${filters.length}</span>` : ""}
       </button>
       ${hidden ? `<button type="button" class="btn btn--subtle btn--sm" data-grid="columns">${iconMarkup(iColumns)}<span>${hidden} hidden</span></button>` : ""}
       <span class="grid-toolbar__spacer"></span>
-      ${canWrite() ? `<button type="button" class="btn btn--primary btn--sm" data-grid="new">${iconMarkup(iPlus)}<span>New</span></button>` : ""}
+      ${canWrite() && !schema?.tickets ? `<button type="button" class="btn btn--primary btn--sm" data-grid="new">${iconMarkup(iPlus)}<span>New</span></button>` : ""}
       <div class="grid-filters">${filters.map((f, i) => filterChip(f, i)).join("")}</div>`;
   }
 
@@ -389,7 +424,7 @@ export function mountGrid(host: HTMLElement): Island {
   }
 
   function renderFooter() {
-    const label = plural(total, "row");
+    const label = plural(total, noun());
     footer.innerHTML = `
       ${canWrite() ? `<button type="button" class="grid-add-row" data-grid="new">${iconMarkup(iPlus, "icon icon--sm")}New</button>` : ""}
       <div class="grid-footer__bar">
@@ -437,9 +472,9 @@ export function mountGrid(host: HTMLElement): Island {
         <div class="empty__text">Try a different search or remove a filter.</div>`;
     } else {
       el.innerHTML = `<div class="empty__icon">${iconMarkup(iTable)}</div>
-        <div class="empty__title">No rows yet</div>
-        <div class="empty__text">${canWrite() ? "Add the first row to start filling this table." : "Nothing has been added to this table yet."}</div>
-        ${canWrite() ? `<div class="empty__action"><button type="button" class="btn btn--secondary btn--sm" data-grid="new">${iconMarkup(iPlus)}New row</button></div>` : ""}`;
+        <div class="empty__title">No ${noun()}s yet</div>
+        <div class="empty__text">${schema?.tickets ? (canWrite() ? "Create the first ticket of this space." : "Nothing has been filed here yet.") : canWrite() ? "Add the first row to start filling this table." : "Nothing has been added to this table yet."}</div>
+        ${canWrite() ? `<div class="empty__action"><button type="button" class="btn btn--secondary btn--sm" data-grid="new">${iconMarkup(iPlus)}New ${noun()}</button></div>` : ""}`;
     }
     return el;
   }
@@ -448,7 +483,7 @@ export function mountGrid(host: HTMLElement): Island {
   function headerTitle(c: Column): HTMLElement {
     const el = document.createElement("span");
     el.className = "grid-th";
-    el.innerHTML = `${iconMarkup(KIND_ICONS[c.file ? "file" : c.kind] ?? iType, "icon icon--sm")}<span class="grid-th__name">${escapeHtml(c.name)}</span>`;
+    el.innerHTML = `${iconMarkup(KIND_ICONS[c.file ? "file" : c.people ? "people" : c.kind] ?? iType, "icon icon--sm")}<span class="grid-th__name">${escapeHtml(c.name)}</span>`;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "icon-btn icon-btn--xs grid-th__menu";
@@ -493,7 +528,7 @@ export function mountGrid(host: HTMLElement): Island {
       visible: c.primary || !layout.hidden.includes(field(c)),
       // On a phone the frozen column would leave no room for the others.
       frozen: c.primary && !NARROW.matches,
-      cssClass: `grid-col--${c.kind}${c.primary ? " grid-col--primary" : ""}`,
+      cssClass: `grid-col--${c.kind}${c.primary ? " grid-col--primary" : ""}${c.choices?.length ? " grid-col--choice" : ""}`,
     };
     switch (c.kind) {
       case "integer":
@@ -540,7 +575,7 @@ export function mountGrid(host: HTMLElement): Island {
           return `<span class="grid-primary"><span class="grid-primary__title${v ? "" : " faint"}">${v || "Untitled"}</span>
             <button type="button" class="grid-open" tabindex="-1" aria-label="Open row">${iconMarkup(iOpen, "icon icon--sm")}Open</button></span>`;
         };
-        if (writable) def.editor = inputEditor("text") as any;
+        if (writable) def.editor = (c.choices?.length ? choiceEditor(c.choices) : inputEditor("text")) as any;
     }
     if (def.editor) def.editable = () => !suppressEdit;
     return def;
@@ -587,13 +622,39 @@ export function mountGrid(host: HTMLElement): Island {
       return ia - ib;
     });
     const defs = cols.map(columnDef);
+    if (schema.tickets) {
+      // Not columns of the catalog: the number and the workflow state of a ticket.
+      defs.unshift({
+        title: "No.",
+        field: "__number",
+        headerSort: false,
+        width: 84,
+        minWidth: 64,
+        cssClass: "grid-col--number",
+        formatter: (cell) => (cell.getValue() == null ? "" : `<span class="faint">T-${escapeHtml(String(cell.getValue()))}</span>`),
+        cellClick: (_e, cell) => openRow(cell.getRow()),
+      });
+      defs.splice(2, 0, {
+        title: "State",
+        field: "__state",
+        headerSort: false,
+        width: 130,
+        minWidth: 90,
+        cssClass: "grid-col--state",
+        formatter: (cell) => {
+          const d = cell.getRow().getData() as Record<string, unknown>;
+          return d.__state ? `<span class="badge badge--${escapeHtml(String(d.__category ?? "open"))}">${escapeHtml(String(d.__state))}</span>` : "";
+        },
+        cellClick: (_e, cell) => openRow(cell.getRow()),
+      });
+    }
     if (canAdmin()) defs.push(addColumnDef());
     return defs;
   }
 
   function rememberLayout() {
     if (!tab) return;
-    const cols = tab.getColumns().filter((c: ColumnComponent) => c.getField() && c.getField() !== "__add");
+    const cols = tab.getColumns().filter((c: ColumnComponent) => c.getField() && !c.getField().startsWith("__"));
     layout = {
       widths: Object.fromEntries(cols.map((c: ColumnComponent) => [c.getField(), Math.round(c.getWidth())])),
       order: cols.map((c: ColumnComponent) => c.getField()),
@@ -692,7 +753,8 @@ export function mountGrid(host: HTMLElement): Island {
 
   function openRow(row: RowComponent) {
     const id = row.getData().id;
-    htmx.ajax("get", `/t/${tableId}/r/${id}?panel=1`, { target: "#panel-root", swap: "innerHTML" });
+    const url = schema?.tickets ? `/k/${id}?panel=1` : `/t/${tableId}/r/${id}?panel=1`;
+    htmx.ajax("get", url, { target: "#panel-root", swap: "innerHTML" });
   }
 
   // --- Sorting, filtering, columns -----------------------------------------------------

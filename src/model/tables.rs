@@ -49,8 +49,16 @@ pub struct Column {
     pub target_facet: Option<i32>,
     /// A "File" column: a relation to the `file` facet, holding a file attached to the row.
     pub file: bool,
+    /// A relation to people (the assignee of a ticket): users are offered, not groups.
+    pub people: bool,
+    /// The values a text column is limited to (the priority of a ticket), else empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
     pub primary: bool,
 }
+
+/// The priorities of a ticket, as the table's check constraint lists them.
+pub const PRIORITIES: [&str; 4] = ["low", "normal", "high", "urgent"];
 
 #[derive(Clone, Debug)]
 pub struct Table {
@@ -61,9 +69,17 @@ pub struct Table {
     pub pg_table: String,
     pub rights: i32,
     pub columns: Vec<Column>,
+    /// For the tickets of a space: the space. The facet table is shared by all spaces, so
+    /// every query is limited to the rows contained in it.
+    pub scope: Option<Uuid>,
 }
 
 impl Table {
+    /// The tickets of a space, not the rows of a user table.
+    pub fn is_tickets(&self) -> bool {
+        self.scope.is_some()
+    }
+
     pub fn primary(&self) -> Option<&Column> {
         self.columns.iter().find(|c| c.primary)
     }
@@ -108,7 +124,75 @@ pub async fn load(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Table>>
         pg_table,
         rights,
         columns,
+        scope: None,
     }))
+}
+
+/// The tickets of a live space the caller can read, as a row source: the ticket facet's
+/// columns from the catalog, limited to the space. None when the space is not visible.
+pub async fn tickets_of(conn: &mut PgConnection, space: Uuid) -> AppResult<Option<Table>> {
+    let row: Option<(String, Option<Uuid>, i32, String, i32)> = sqlx::query_as(
+        "select s.name, o.container_id, f.id, f.pg_table, my_rights(s.object_id)
+         from space s
+         join object o on o.id = s.object_id
+         join facet_def f on f.name = 'ticket'
+         where s.object_id = $1 and o.deleted_at is null",
+    )
+    .bind(space)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((name, container_id, facet_id, pg_table, rights)) = row else {
+        return Ok(None);
+    };
+    let mut columns = columns(conn, facet_id).await?;
+    for c in &mut columns {
+        if c.pg_name == "priority" {
+            c.choices = PRIORITIES.iter().map(|p| p.to_string()).collect();
+        }
+    }
+    Ok(Some(Table {
+        id: space,
+        name,
+        container_id,
+        facet_id,
+        pg_table,
+        rights,
+        columns,
+        scope: Some(space),
+    }))
+}
+
+/// The ticket fields for a ticket whose space the caller cannot read (the ticket itself
+/// was shared): the same columns, with no rights on the space.
+pub async fn tickets_unscoped(conn: &mut PgConnection, space: Uuid) -> AppResult<Table> {
+    let (facet_id, pg_table): (i32, String) =
+        sqlx::query_as("select id, pg_table from facet_def where name = 'ticket'")
+            .fetch_one(&mut *conn)
+            .await?;
+    let mut columns = columns(conn, facet_id).await?;
+    for c in &mut columns {
+        if c.pg_name == "priority" {
+            c.choices = PRIORITIES.iter().map(|p| p.to_string()).collect();
+        }
+    }
+    Ok(Table {
+        id: space,
+        name: String::new(),
+        container_id: None,
+        facet_id,
+        pg_table,
+        rights: 0,
+        columns,
+        scope: Some(space),
+    })
+}
+
+/// A row source by id: a user table, or the tickets of a space.
+pub async fn source(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Table>> {
+    match load(conn, id).await? {
+        Some(t) => Ok(Some(t)),
+        None => tickets_of(conn, id).await,
+    }
 }
 
 /// id, name, pg_name, kind, target facet, target table, target table name.
@@ -121,12 +205,14 @@ type ColumnRow = (
     Option<Uuid>,
     Option<String>,
     bool,
+    bool,
 );
 
 pub async fn columns(conn: &mut PgConnection, facet_id: i32) -> AppResult<Vec<Column>> {
     let rows: Vec<ColumnRow> = sqlx::query_as(
         "select c.id, c.name, c.pg_name, c.kind, c.target_facet, tf.owner_object, td.name,
-                    coalesce(c.target_facet = facet('file'), false)
+                    coalesce(c.target_facet = facet('file'), false),
+                    coalesce(c.target_facet = facet('principal'), false)
              from column_def c
              left join facet_def tf on tf.id = c.target_facet
              left join datatable td on td.object_id = tf.owner_object
@@ -140,8 +226,10 @@ pub async fn columns(conn: &mut PgConnection, facet_id: i32) -> AppResult<Vec<Co
     Ok(rows
         .into_iter()
         .map(
-            |(id, name, pg_name, kind, target_facet, target, target_name, file)| Column {
+            |(id, name, pg_name, kind, target_facet, target, target_name, file, people)| Column {
                 file,
+                people,
+                choices: Vec::new(),
                 primary: Some(id) == primary,
                 id,
                 name,
@@ -352,6 +440,10 @@ async fn target_info(conn: &mut PgConnection, facet: i32) -> AppResult<(String, 
 
 fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String> {
     let mut conds = vec!["o.deleted_at is null".to_string()];
+    if let Some(scope) = table.scope {
+        let p = sql.bind(Some(scope.to_string()));
+        conds.push(format!("o.container_id = {p}::uuid"));
+    }
     for f in &q.filters {
         let c = table.column(f.col)?;
         let col = format!("r.{}", ident(&c.pg_name)?);
@@ -425,7 +517,21 @@ pub struct RowData {
     pub id: Uuid,
     pub cells: Value,
     pub relations: Value,
+    /// What is not a column: the workflow state, and the number of a ticket.
+    pub meta: Value,
 }
+
+/// The `meta` of a row: `{state, category, number}`.
+fn meta_expr(table: &Table) -> &'static str {
+    if table.is_tickets() {
+        "jsonb_build_object('state', ws.name, 'category', ws.category, 'number', r.number)"
+    } else {
+        "jsonb_build_object('state', ws.name, 'category', ws.category)"
+    }
+}
+
+const STATE_JOIN: &str =
+    "left join workflow_state ws on ws.workflow_id = o.workflow_id and ws.id = o.state_id";
 
 #[derive(Serialize, Debug)]
 pub struct RowPage {
@@ -446,6 +552,7 @@ async fn run_rows(conn: &mut PgConnection, sql: Sql) -> AppResult<Vec<RowData>> 
             id: r.get("id"),
             cells: r.get("cells"),
             relations: r.get("relations"),
+            meta: r.get("meta"),
         })
         .collect())
 }
@@ -504,11 +611,12 @@ pub async fn rows(conn: &mut PgConnection, table: &Table, q: &RowQuery) -> AppRe
     let limit = sql.bind(Some(size.to_string()));
     let offset = sql.bind(Some(((page - 1) * size).to_string()));
     sql.text = format!(
-        "select r.object_id as id, {cells} as cells, {rels} as relations
-         from {t} r join object o on o.id = r.object_id
+        "select r.object_id as id, {cells} as cells, {rels} as relations, {meta} as meta
+         from {t} r join object o on o.id = r.object_id {STATE_JOIN}
          where {wh}
          order by {order}
          limit {limit}::bigint offset {offset}::bigint",
+        meta = meta_expr(table),
         cells = cells_expr(table, "r")?,
         rels = relation_exprs(conn, table, "r").await?,
     );
@@ -528,10 +636,18 @@ pub async fn row(conn: &mut PgConnection, table: &Table, id: Uuid) -> AppResult<
         params: Vec::new(),
     };
     let p = sql.bind(Some(id.to_string()));
+    let scoped = match table.scope {
+        Some(scope) => {
+            let p = sql.bind(Some(scope.to_string()));
+            format!(" and o.container_id = {p}::uuid")
+        }
+        None => String::new(),
+    };
     sql.text = format!(
-        "select r.object_id as id, {cells} as cells, {rels} as relations
-         from {t} r join object o on o.id = r.object_id
-         where r.object_id = {p}::uuid and o.deleted_at is null",
+        "select r.object_id as id, {cells} as cells, {rels} as relations, {meta} as meta
+         from {t} r join object o on o.id = r.object_id {STATE_JOIN}
+         where r.object_id = {p}::uuid and o.deleted_at is null{scoped}",
+        meta = meta_expr(table),
         cells = cells_expr(table, "r")?,
         rels = relation_exprs(conn, table, "r").await?,
     );
@@ -594,14 +710,20 @@ async fn check_relation(
     let Some(v) = value else { return Ok(()) };
     let ok: bool = sqlx::query_scalar(
         "select exists (select 1 from object where id = $1::uuid and facet_id = $2 and deleted_at is null
-                        and (not $3 or container_id = $4))",
+                        and (not $3 or container_id = $4)
+                        and (not $5 or exists (select 1 from principal p
+                                               where p.object_id = $1::uuid and p.kind = 'user')))",
     )
     .bind(v)
     .bind(c.target_facet)
     .bind(c.file)
     .bind(row)
+    .bind(c.people)
     .fetch_one(conn)
     .await?;
+    if !ok && c.people {
+        return Err(AppError::Rule("Choose a person".into()));
+    }
     if !ok {
         return Err(AppError::Rule(if c.file {
             "The file is not attached to this row".into()
@@ -610,6 +732,24 @@ async fn check_relation(
         }));
     }
     Ok(())
+}
+
+/// The text form of a value for a column, with the column's own limits applied.
+fn checked_text(c: &Column, v: &Value) -> AppResult<Option<String>> {
+    let text = value_text(&c.kind, v)?;
+    if !c.choices.is_empty() {
+        match &text {
+            Some(t) if c.choices.contains(t) => {}
+            _ => {
+                return Err(AppError::Rule(format!(
+                    "{} is one of: {}",
+                    c.name,
+                    c.choices.join(", ")
+                )));
+            }
+        }
+    }
+    Ok(text)
 }
 
 /// Updates cells: `{ "<column id>": value }`.
@@ -624,10 +764,12 @@ pub async fn update_cells(
     }
     // Visible row of this table?
     let in_table: bool = sqlx::query_scalar(
-        "select exists (select 1 from object where id = $1 and facet_id = $2 and deleted_at is null)",
+        "select exists (select 1 from object where id = $1 and facet_id = $2 and deleted_at is null
+                        and ($3::uuid is null or container_id = $3))",
     )
     .bind(row)
     .bind(table.facet_id)
+    .bind(table.scope)
     .fetch_one(&mut *conn)
     .await?;
     if !in_table {
@@ -648,7 +790,7 @@ pub async fn update_cells(
                 "rich text is edited in its editor".into(),
             ));
         }
-        let text = value_text(&c.kind, v)?;
+        let text = checked_text(c, v)?;
         if c.kind == "relation" {
             check_relation(conn, c, &text, Some(row)).await?;
         }
@@ -679,6 +821,28 @@ pub async fn create_row(
     table: &Table,
     values: &Map<String, Value>,
 ) -> AppResult<Uuid> {
+    if table.is_tickets() {
+        // A ticket is created by its function, with its title; the rest are cell updates.
+        let title_col = table.primary().map(|c| c.id.to_string());
+        let title = title_col
+            .as_ref()
+            .and_then(|k| values.get(k))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let title = crate::model::nodes::clean_title(title)?;
+        let id: Uuid = sqlx::query_scalar("select ticket_create($1, $2)")
+            .bind(table.id)
+            .bind(&title)
+            .fetch_one(&mut *conn)
+            .await?;
+        let rest: Map<String, Value> = values
+            .iter()
+            .filter(|(k, v)| Some(*k) != title_col.as_ref() && !v.is_null())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        update_cells(conn, table, id, &rest).await?;
+        return Ok(id);
+    }
     let mut by_name = Map::new();
     for (key, v) in values {
         let id: i32 = key
@@ -713,6 +877,11 @@ pub async fn add_column(
     }
     if name.chars().count() > 100 {
         return Err(AppError::Rule("The column name is too long".into()));
+    }
+    if table.is_tickets() {
+        return Err(AppError::Rule(
+            "The fields of tickets are the same in every space and are not changed here".into(),
+        ));
     }
     if !table.can_admin() {
         return Err(AppError::Forbidden);
@@ -819,9 +988,10 @@ pub async fn lookup(
     let sql = format!(
         "select t.object_id, {title} as title from {} t join object o on o.id = t.object_id
          where o.deleted_at is null and ($1 = '' or {title} ilike $2)
-           and (not $3 or o.container_id = $4)
+           and (not $3 or o.container_id = $4){people}
          order by lower({title}), o.created_at limit 25",
-        ident(&tt)?
+        ident(&tt)?,
+        people = if c.people { " and t.kind = 'user'" } else { "" },
     );
     let q = q.trim();
     let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))

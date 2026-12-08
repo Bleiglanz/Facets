@@ -13,7 +13,8 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 async fn table(db: &Db, id: Uuid) -> AppResult<tables::Table> {
-    tables::load(&mut *db.conn().await?, id)
+    // A user table, or the tickets of a space: both are row sources.
+    tables::source(&mut *db.conn().await?, id)
         .await?
         .ok_or(AppError::NotFound)
 }
@@ -27,6 +28,7 @@ pub async fn schema(db: Db, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
         "columns": t.columns,
         "primary": t.primary().map(|c| c.id),
         "rights": t.rights,
+        "tickets": t.is_tickets(),
         "incomplete": incomplete,
     })))
 }
@@ -120,7 +122,12 @@ pub async fn update_row(
 pub async fn delete_row(db: Db, Path((id, row)): Path<(Uuid, Uuid)>) -> AppResult<StatusCode> {
     let t = table(&db, id).await?;
     let mut conn = db.conn().await?;
-    if tables::table_of_row(&mut conn, row).await? != Some(t.id) {
+    let inside = if t.is_tickets() {
+        tables::row(&mut conn, &t, row).await?.is_some()
+    } else {
+        tables::table_of_row(&mut conn, row).await? == Some(t.id)
+    };
+    if !inside {
         return Err(AppError::NotFound);
     }
     nodes::delete(&mut conn, row).await?;

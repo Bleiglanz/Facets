@@ -12,7 +12,7 @@ use uuid::Uuid;
 /// The workflow state badge with a menu of the allowed transitions.
 pub fn state_widget(id: Uuid, state: &str, category: &str, transitions: &[Transition]) -> Markup {
     html! {
-        div class="menu-anchor" id="state-widget" {
+        div class="menu-anchor" id="state-widget" data-state-of=(id) {
             @if transitions.is_empty() {
                 span class={"badge badge--" (category)} title="Workflow state" { (state) }
             } @else {
@@ -25,7 +25,7 @@ pub fn state_widget(id: Uuid, state: &str, category: &str, transitions: &[Transi
                     @for t in transitions {
                         button type="button" class="menu-item" role="menuitem"
                             hx-post={"/ui/nodes/" (id) "/state"} hx-vals={"{\"state\":\"" (t.name) "\"}"}
-                            hx-target="#state-widget" hx-swap="outerHTML" {
+                            hx-target="closest [data-state-of]" hx-swap="outerHTML" {
                             (state_badge(&t.name, &t.category))
                         }
                     }
@@ -89,6 +89,8 @@ pub fn space_page(
     crumbs: &[Crumb],
     children: &[Child],
     transitions: &[Transition],
+    tabs: Markup,
+    tickets: Option<Markup>,
 ) -> Markup {
     let count = children.len();
     let body = html! {
@@ -111,10 +113,17 @@ pub fn space_page(
                                 (icon(ic)) (label)
                             }
                         }
+                        button type="button" class="btn btn--secondary btn--sm" data-new-ticket=(node.id) {
+                            (icon("ticket")) "New ticket"
+                        }
                     }
                 }
             }
-            div id="children" { (children_list(node, children)) }
+            (tabs)
+            @match tickets {
+                Some(t) => (t),
+                None => div id="children" { (children_list(node, children)) },
+            }
         }
     };
     let page = layout::page(

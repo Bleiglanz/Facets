@@ -12,6 +12,7 @@ pub mod parts;
 pub mod search;
 pub mod share;
 pub mod table;
+pub mod tickets;
 
 use maud::{Markup, PreEscaped, html};
 use time::OffsetDateTime;

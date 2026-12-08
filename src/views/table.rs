@@ -23,6 +23,7 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "richtext" => "align-left",
         "relation" => "arrow-left-right",
         "file" => "paperclip",
+        "people" => "user",
         _ => "type",
     }
 }
@@ -89,7 +90,7 @@ fn cell_text(row: &RowData, c: &Column) -> String {
 }
 
 /// The property list and rich-text fields of a row.
-fn row_body(table: &Table, row: &RowData, rights: i32) -> Markup {
+pub fn row_body(table: &Table, row: &RowData, rights: i32) -> Markup {
     let can_write = rights & 4 != 0;
     let primary = table.primary();
     let title = primary.map(|p| cell_text(row, p)).unwrap_or_default();
@@ -106,7 +107,7 @@ fn row_body(table: &Table, row: &RowData, rights: i32) -> Markup {
             }
             div class="props" {
                 @for c in table.columns.iter().filter(|c| !c.primary && c.kind != "richtext") {
-                    div class="prop-name" { (icon(kind_icon(if c.file { "file" } else { &c.kind }))) span class="truncate" { (c.name) } }
+                    div class="prop-name" { (icon(kind_icon(if c.file { "file" } else if c.people { "people" } else { &c.kind }))) span class="truncate" { (c.name) } }
                     div class="prop-value" { (prop_input(c, row, can_write)) }
                 }
             }
@@ -125,6 +126,11 @@ fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
     let id = format!("prop-{}-{}", row.id.simple(), c.id);
     html! {
         @match c.kind.as_str() {
+            "text" if !c.choices.is_empty() => {
+                select class="select" id=(id) data-col=(c.id) data-kind="text" disabled[!can_write] aria-label=(c.name) {
+                    @for o in &c.choices { option value=(o) selected[*o == v] { (o) } }
+                }
+            },
             "integer" => input class="input" id=(id) type="text" inputmode="numeric" pattern="-?[0-9][0-9,]*" data-col=(c.id) data-kind="integer" value=(v) data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty" autocomplete="off";
             "numeric" => input class="input" id=(id) type="text" inputmode="decimal" pattern="-?[0-9][0-9,]*([.][0-9]+)?" data-col=(c.id) data-kind="numeric" value=(v) data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty" autocomplete="off";
             "boolean" => input class="checkbox" id=(id) type="checkbox" data-col=(c.id) data-kind="boolean" checked[v == "true"] disabled[!can_write] aria-label=(c.name);

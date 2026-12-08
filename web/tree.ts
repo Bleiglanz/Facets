@@ -2,7 +2,7 @@
 // refresh on live events.
 
 import htmx from "htmx.org";
-import { $, $$, request, toastError } from "./ui";
+import { $$, request, toastError } from "./ui";
 
 const EXPANDED_KEY = "facets.expanded";
 
@@ -144,10 +144,10 @@ export async function markCurrent() {
   const current = page?.dataset.node || null;
   for (const row of $$(".tree-row.is-current")) row.classList.remove("is-current");
   for (const a of $$("#sidebar-nav .tree-link[aria-current]")) a.removeAttribute("aria-current");
-  const trash = $<HTMLElement>('[data-nav="trash"]');
-  if (trash) {
-    if (page?.dataset.kind === "trash") trash.setAttribute("aria-current", "page");
-    else trash.removeAttribute("aria-current");
+  // Sidebar links to pages that are not in the tree (trash, my tickets).
+  for (const link of $$<HTMLElement>("[data-nav]")) {
+    if (page?.dataset.kind === link.dataset.nav) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
   }
   if (!current) return;
   for (const item of itemsFor(current)) {

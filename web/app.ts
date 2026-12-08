@@ -7,6 +7,7 @@ import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshCont
 import { initShare } from "./share";
 import { applyUnread, initUnread } from "./unread";
 import { initFiles } from "./files";
+import { initTicketPage, initTickets } from "./tickets";
 import { initRowFormEvents, initRowForms } from "./rowform";
 import { onLive, onResync, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
 
@@ -294,7 +295,7 @@ function onPageEvent(e: LiveEvent) {
   // Also when something listed here changed elsewhere: moved out of this space.
   const listed = kind === "space" && !!page.querySelector(`#children [data-id="${CSS.escape(e.object)}"]`);
   if (kind === "space" && (e.container === node || e.object === node || listed)) refreshPage();
-  if ((kind === "document" || kind === "row" || kind === "table" || kind === "channel") && e.object === node) refreshPage();
+  if ((kind === "document" || kind === "row" || kind === "ticket" || kind === "table" || kind === "channel") && e.object === node) refreshPage();
 }
 
 const pendingTree = new Set<string>();
@@ -338,6 +339,7 @@ function initPage(page: HTMLElement) {
   const thread = document.querySelector<HTMLElement>("#panel-root [data-thread]");
   if (thread && thread.dataset.threadChannel !== page.dataset.node) closePanel();
   initRowForms(page);
+  initTicketPage(page);
   focusNewTitle();
   void mountIslands(page);
   const scopes = (page.dataset.scopes || "").split(",").filter(Boolean);
@@ -440,6 +442,7 @@ function init() {
   onTreeChanged(() => resubscribe());
   initUnread();
   initFiles();
+  initTickets();
   onTreeChanged(() => applyUnread());
   onLive(onPageEvent);
   onLive(onTreeEvent);

@@ -12,6 +12,7 @@ pub mod messages;
 pub mod pages;
 pub mod search;
 pub mod sharing;
+pub mod tickets;
 
 use crate::auth::CurrentUser;
 use crate::db::{AppResult, Db};

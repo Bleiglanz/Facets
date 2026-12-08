@@ -1,0 +1,312 @@
+/* Tickets: the tabs of a space, the board, cards, the ticket head, "My tickets". */
+
+.tabs,
+.subtabs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.tabs {
+  margin-top: var(--space-6);
+  border-bottom: var(--border-width) solid var(--border);
+}
+
+.tab,
+.subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height-lg);
+  padding: 0 var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.tab {
+  margin-bottom: calc(var(--border-width) * -1);
+  border-bottom: var(--focus-ring-width) solid transparent;
+}
+
+.tab:hover,
+.subtab:hover {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.tab[aria-current="page"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+.tab:focus-visible,
+.subtab:focus-visible {
+  outline: none;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--focus-ring);
+}
+
+.tab__count {
+  min-width: var(--badge-size);
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-full);
+  background: var(--neutral-soft);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: var(--badge-size);
+  text-align: center;
+}
+
+.subtab {
+  height: var(--control-height-sm);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+}
+
+.subtab[aria-current="page"] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.tabs + #children {
+  margin-top: var(--space-6);
+}
+
+.tickets {
+  margin-top: var(--space-4);
+}
+
+.tickets__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+/* The space page widens for its tickets. */
+.content:has(> .tickets) {
+  max-width: none;
+}
+
+/* ---------- Board ---------- */
+
+.board__cols {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+  overflow-x: auto;
+}
+
+.board-col {
+  display: flex;
+  flex: 1 0 var(--board-col-width);
+  flex-direction: column;
+  max-width: calc(var(--board-col-width) * 1.5);
+  min-width: var(--board-col-width);
+  border-radius: var(--radius);
+  background: var(--bg-subtle);
+  transition: opacity var(--duration) var(--ease);
+}
+
+.board-col__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-2);
+}
+
+.board-col__count {
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.board-col__cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: var(--space-16);
+  padding: 0 var(--space-2) var(--space-2);
+}
+
+.board.is-dragging .board-col.is-refused {
+  opacity: 0.4;
+}
+
+.board.is-dragging .board-col:not(.is-refused) {
+  box-shadow: inset 0 0 0 var(--border-width) var(--accent-ring);
+}
+
+/* ---------- Cards ---------- */
+
+.ticket-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+  text-decoration: none;
+  transition: border-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
+}
+
+.ticket-card:hover {
+  border-color: var(--border-strong);
+  text-decoration: none;
+}
+
+.ticket-card:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.board[data-editable="true"] .ticket-card[data-to]:not([data-to=""]) {
+  cursor: grab;
+}
+
+.ticket-card.is-ghost {
+  opacity: 0.35;
+}
+
+.ticket-card.is-dragging {
+  box-shadow: var(--shadow-md);
+  cursor: grabbing;
+}
+
+.ticket-card.is-saving {
+  opacity: 0.7;
+}
+
+.ticket-card__top,
+.ticket-card__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.ticket-card__number {
+  flex: none;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ticket-card__space {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+}
+
+.ticket-card__title {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
+}
+
+.ticket-card__meta {
+  min-height: var(--avatar-size-sm);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.ticket-card__spacer {
+  flex: 1;
+}
+
+.priority,
+.due {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.priority--low {
+  color: var(--text-faint);
+}
+
+.priority--high {
+  color: var(--warning);
+}
+
+.priority--urgent,
+.due--late {
+  color: var(--danger);
+}
+
+/* ---------- The ticket itself ---------- */
+
+.ticket__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+}
+
+.ticket__number {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--weight-medium);
+}
+
+.ticket__by {
+  font-size: var(--text-sm);
+}
+
+.props select.select {
+  width: auto;
+  min-width: var(--menu-min-width);
+  text-transform: capitalize;
+}
+
+/* ---------- My tickets ---------- */
+
+.ticket-group {
+  margin-top: var(--space-8);
+}
+
+.ticket-group .section__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ticket-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--board-col-width), 1fr));
+  gap: var(--space-2);
+}
+
+.sidebar__links {
+  flex: none;
+  padding: 0 var(--space-2) var(--space-1);
+}
+
+.grid-editor--select {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg-input);
+  color: var(--text);
+  font: inherit;
+}
+
+.grid-col--choice {
+  text-transform: capitalize;
+}

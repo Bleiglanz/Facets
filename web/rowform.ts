@@ -69,6 +69,10 @@ function fill(form: HTMLElement, row: RowData) {
     else input.value = v == null ? "" : String(v);
     input.dataset.saved = isNumber(input) ? input.dataset.value! : input.value;
   }
+  for (const select of $$<HTMLSelectElement>("select[data-col]", form)) {
+    const v = row.cells[select.dataset.col!];
+    if (select !== document.activeElement && v != null) select.value = String(v);
+  }
   for (const picker of $$<HTMLElement>("[data-relation]", form)) {
     const col = picker.dataset.col!;
     const v = row.relations[col] ?? null;
@@ -93,7 +97,8 @@ function fill(form: HTMLElement, row: RowData) {
     }
   }
   const title = form.querySelector<HTMLTextAreaElement>("textarea[data-row-title]");
-  if (title && title !== document.activeElement) {
+  // Not while it has focus, and not while what was typed is still waiting to be saved.
+  if (title && title !== document.activeElement && !unsavedTitles.has(title)) {
     const v = row.cells[title.dataset.col!];
     title.value = v == null ? "" : String(v);
     title.dispatchEvent(new Event("autosize"));
@@ -160,6 +165,7 @@ export function initRowForms(root: ParentNode) {
 }
 
 const titleTimers = new WeakMap<HTMLElement, number>();
+const unsavedTitles = new WeakSet<HTMLElement>();
 
 export function initRowFormEvents() {
   document.addEventListener("change", async (ev) => {
@@ -179,6 +185,16 @@ export function initRowFormEvents() {
     // `fill` leaves the focused input alone; what was just saved is its saved value.
     if (input === document.activeElement && !isNumber(input)) input.dataset.saved = current;
     fill(form, fresh);
+  });
+
+  // A choice (the priority of a ticket) is saved when it is made.
+  document.addEventListener("change", async (ev) => {
+    const select = ev.target as HTMLSelectElement;
+    if (!select.matches?.("[data-rowform] select[data-col]")) return;
+    const form = formOf(select)!;
+    if (!editable(form)) return;
+    const fresh = await patch(form, { [select.dataset.col!]: select.value });
+    if (fresh) fill(form, fresh);
   });
 
   // Numbers: raw while editing, grouped otherwise.
@@ -219,10 +235,12 @@ export function initRowFormEvents() {
     t.dispatchEvent(new Event("autosize"));
     showTitle(form, t.value);
     clearTimeout(titleTimers.get(t));
+    unsavedTitles.add(t);
     titleTimers.set(
       t,
       window.setTimeout(async () => {
         const value = t.value.replace(/\s*\n\s*/g, " ");
+        unsavedTitles.delete(t);
         await patch(form, { [t.dataset.col!]: value });
       }, 600),
     );
