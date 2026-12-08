@@ -6,8 +6,8 @@ A self-hosted team workspace: spaces, collaboratively edited documents and datab
 tables on one data model. Rust (Axum, maud, htmx, sqlx) on PostgreSQL 18, with two browser
 islands: Tiptap for rich text and Tabulator for the grid.
 
-**`implementation.md` is the specification. Read it completely, and read every file in
-`sql/`, before writing code.** This file holds only the rules that apply at all times.
+**`implementation.md` and `implementation2.md` are the specification. Read both
+completely, and read every file in `sql/`, before writing code.** This file holds only the rules that apply at all times.
 
 ## The database is the foundation
 
@@ -53,10 +53,10 @@ scripts/verify.sh                 everything; prints VERIFY OK on success
 
 ## Working rules
 
-- Follow the order of work in `implementation.md` section 15. Commit after each phase with a
+- Follow the order of work in `implementation2.md` section 14. Commit after each phase with a
   message that says what now works.
-- Stay inside the scope of section 1. Do not add features that are listed as out of scope or
-  not listed at all.
+- Stay inside the scope of `implementation.md` section 1 as extended by
+  `implementation2.md` section 4. Do not add features that are out of scope or unlisted.
 - Do the collaboration spike (section 15, phase 5) before building on it.
 - Test permission behaviour with ordinary users; the master sees everything.
 - Write a test with each feature, not at the end. A feature without a passing test from
@@ -80,5 +80,5 @@ scripts/verify.sh                 everything; prints VERIFY OK on success
 
 ## Done
 
-Done means the definition of done in `implementation.md` section 16 holds and its evidence,
+Done means the definition of done in `implementation2.md` section 15 holds and its evidence,
 including the full output of `scripts/verify.sh` ending in `VERIFY OK`, has been shown.
