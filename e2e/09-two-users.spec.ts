@@ -417,9 +417,17 @@ test("a page moved, deleted and restored by one user follows for the other", asy
   await expect(bHome.locator("a:has-text('Archive shelf')")).toBeVisible();
   await expandHome(b.page);
   const shelf = b.page.locator(".sidebar .tree-item", { has: b.page.locator(":scope > .tree-row .tree-title:text-is('Archive shelf')") }).first();
-  if ((await shelf.getAttribute("aria-expanded")) !== "true") await shelf.locator(":scope > .tree-row .tree-toggle").click();
   const inShelf = shelf.locator(".tree-children .tree-title:text-is('Travelling page')");
-  await expect(inShelf).toBeVisible();
+  // Opens the shelf in the tree; retried, because a live refresh may re-render the tree
+  // between looking at it and clicking.
+  const openShelf = () =>
+    expect(async () => {
+      if (!(await inShelf.isVisible()) && (await shelf.getAttribute("aria-expanded")) !== "true") {
+        await shelf.locator(":scope > .tree-row .tree-toggle").click({ timeout: 1_000 });
+      }
+      await expect(inShelf).toBeVisible({ timeout: 1_500 });
+    }).toPass({ timeout: 15_000 });
+  await openShelf();
   expect(shelfUrl).not.toBe(pageUrl);
 
   // Delete: gone for Bob without a reload, and 404 by its address.
@@ -436,8 +444,7 @@ test("a page moved, deleted and restored by one user follows for the other", asy
   await expect(item).toHaveCount(0);
   // The shelf, empty in between, can be opened again and holds the page.
   await expect(shelf).toHaveAttribute("aria-expanded", /true|false/);
-  if ((await shelf.getAttribute("aria-expanded")) !== "true") await shelf.locator(":scope > .tree-row .tree-toggle").click();
-  await expect(inShelf).toBeVisible();
+  await openShelf();
   expect((await b.page.request.get(pageUrl)).status()).toBe(200);
   await b.page.goto(pageUrl);
   await expect(b.page.locator("textarea.page-title")).toHaveValue("Travelling page");
