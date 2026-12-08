@@ -21,7 +21,10 @@ async fn table(db: &Db, id: Uuid) -> AppResult<tables::Table> {
 
 pub async fn schema(db: Db, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
     let t = table(&db, id).await?;
-    let incomplete = tables::incomplete(&mut *db.conn().await?, id).await?;
+    let mut c = db.conn().await?;
+    let incomplete = tables::incomplete(&mut c, id).await?;
+    // The states new rows of this source can be in; empty without a workflow.
+    let states = crate::model::views::states(&mut c, &t).await?;
     Ok(Json(json!({
         "id": t.id,
         "name": t.name,
@@ -29,6 +32,7 @@ pub async fn schema(db: Db, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
         "primary": t.primary().map(|c| c.id),
         "rights": t.rights,
         "tickets": t.is_tickets(),
+        "states": states,
         "incomplete": incomplete,
     })))
 }
@@ -39,9 +43,9 @@ pub struct RowsQuery {
     page: Option<i64>,
     #[serde(default)]
     size: Option<i64>,
-    /// Column id to sort by.
+    /// Column id (or pseudo-column) to sort by.
     #[serde(default)]
-    sort: Option<i32>,
+    sort: Option<tables::Key>,
     /// "asc" or "desc".
     #[serde(default)]
     dir: Option<String>,
@@ -50,6 +54,16 @@ pub struct RowsQuery {
     filters: Option<String>,
     #[serde(default)]
     q: Option<String>,
+    /// JSON array of {column, dir}: several sorts, in place of `sort` and `dir`.
+    #[serde(default)]
+    sorts: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SortParam {
+    column: tables::Key,
+    #[serde(default)]
+    dir: Option<String>,
 }
 
 pub async fn rows(
@@ -66,9 +80,23 @@ pub async fn rows(
     let rq = tables::RowQuery {
         page: q.page.unwrap_or(1),
         size: q.size.unwrap_or(50),
-        sort: q.sort.map(|c| (c, q.dir.as_deref() != Some("desc"))),
+        sorts: match q.sorts.as_deref().filter(|f| !f.trim().is_empty()) {
+            Some(f) => serde_json::from_str::<Vec<SortParam>>(f)
+                .map_err(|e| AppError::BadRequest(format!("invalid sorts: {e}")))?
+                .into_iter()
+                .take(8)
+                .map(|s| (s.column, s.dir.as_deref() != Some("desc")))
+                .collect(),
+            None => q
+                .sort
+                .map(|c| (c, q.dir.as_deref() != Some("desc")))
+                .into_iter()
+                .collect(),
+        },
         filters,
         q: q.q,
+        cap: None,
+        moves: false,
     };
     let mut conn = db.conn().await?;
     let page = tables::rows(&mut conn, &t, &rq).await?;

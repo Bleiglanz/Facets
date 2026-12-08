@@ -3,10 +3,11 @@
 use super::{Hx, frame};
 use crate::auth::CurrentUser;
 use crate::db::{AppError, AppResult, Db};
-use crate::model::{documents, nodes, tables, tickets};
+use crate::model::{documents, nodes, tables, tickets, views};
 use crate::views::node as v;
 use crate::views::table as tv;
 use crate::views::tickets as kv;
+use crate::views::viewbar as vb;
 use axum::extract::{Path, Query};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -49,20 +50,17 @@ pub async fn space(
         let count = tickets::count(&mut c, id).await?;
         let tabs = kv::space_tabs(id, on_tickets, children.len(), count);
         let tab = if on_tickets {
-            let view = if q.view.as_deref() == Some("grid") {
-                "grid"
-            } else {
-                "board"
-            };
-            let (states, cards) = if view == "board" {
-                (
-                    tickets::board_states(&mut c, id).await?,
-                    tickets::cards(&mut c, id).await?,
-                )
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            Some(kv::tickets_tab(id, node.rights, view, &states, &cards))
+            let saved = views::of_source(&mut c, id).await?;
+            let (view, builtin) = pick(&saved, q.view.as_deref(), "board")?;
+            Some(kv::tickets_tab(&vb::Shown {
+                source: id,
+                tickets: true,
+                rights: node.rights,
+                saved: &saved,
+                view,
+                builtin,
+                incomplete: false,
+            }))
         } else {
             None
         };
@@ -112,8 +110,43 @@ pub async fn trash(db: Db, user: CurrentUser, hx: Hx) -> AppResult<Response> {
     Ok(v::trash_page(f, &items).into_response())
 }
 
-pub async fn table(db: Db, user: CurrentUser, hx: Hx, Path(id): Path<Uuid>) -> AppResult<Response> {
-    let (node, crumbs, table, incomplete) = {
+#[derive(Deserialize, Default)]
+pub struct TableQuery {
+    /// A saved view of the table; without it, the grid of all rows.
+    #[serde(default)]
+    view: Option<String>,
+}
+
+/// The saved view an address names, or the built-in one. An address that names a view
+/// that is not there is not found.
+fn pick<'a>(
+    saved: &'a [views::View],
+    key: Option<&str>,
+    default: &'static str,
+) -> AppResult<(Option<&'a views::View>, &'static str)> {
+    match key {
+        None | Some("") => Ok((None, default)),
+        Some("grid") => Ok((None, "grid")),
+        Some("board") => Ok((None, default)),
+        Some(k) => {
+            let id: Uuid = k.parse().map_err(|_| AppError::NotFound)?;
+            let v = saved
+                .iter()
+                .find(|v| v.id == id)
+                .ok_or(AppError::NotFound)?;
+            Ok((Some(v), default))
+        }
+    }
+}
+
+pub async fn table(
+    db: Db,
+    user: CurrentUser,
+    hx: Hx,
+    Path(id): Path<Uuid>,
+    Query(q): Query<TableQuery>,
+) -> AppResult<Response> {
+    let (node, crumbs, table, incomplete, saved) = {
         let mut c = db.conn().await?;
         let node = nodes::get_live(&mut c, id, "datatable")
             .await?
@@ -121,10 +154,21 @@ pub async fn table(db: Db, user: CurrentUser, hx: Hx, Path(id): Path<Uuid>) -> A
         let table = tables::load(&mut c, id).await?.ok_or(AppError::NotFound)?;
         let crumbs = nodes::path(&mut c, id).await?;
         let incomplete = tables::incomplete(&mut c, id).await?;
-        (node, crumbs, table, incomplete)
+        let saved = views::of_source(&mut c, id).await?;
+        (node, crumbs, table, incomplete, saved)
+    };
+    let (view, builtin) = pick(&saved, q.view.as_deref(), "grid")?;
+    let shown = vb::Shown {
+        source: id,
+        tickets: false,
+        rights: table.rights,
+        saved: &saved,
+        view,
+        builtin,
+        incomplete,
     };
     let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
-    Ok(tv::table_page(f, &node, &table, &crumbs, incomplete).into_response())
+    Ok(tv::table_page(f, &node, &table, &crumbs, &shown).into_response())
 }
 
 #[derive(Deserialize, Default)]

@@ -13,6 +13,7 @@ pub mod search;
 pub mod share;
 pub mod table;
 pub mod tickets;
+pub mod viewbar;
 
 use maud::{Markup, PreEscaped, html};
 use time::OffsetDateTime;

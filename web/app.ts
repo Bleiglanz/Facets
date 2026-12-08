@@ -7,7 +7,8 @@ import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshCont
 import { initShare } from "./share";
 import { applyUnread, initUnread } from "./unread";
 import { initFiles } from "./files";
-import { initTicketPage, initTickets } from "./tickets";
+import { initTickets } from "./tickets";
+import { initViewBar } from "./viewbar";
 import { initRowFormEvents, initRowForms } from "./rowform";
 import { onLive, onResync, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
 
@@ -36,7 +37,8 @@ async function mountIslands(root: ParentNode) {
   const editors = $$<HTMLElement>("[data-editor]:not([data-mounted])", root);
   const grids = $$<HTMLElement>("[data-grid]:not([data-mounted])", root);
   const lists = $$<HTMLElement>("[data-messages]:not([data-mounted])", root);
-  for (const el of [...editors, ...grids, ...lists]) el.dataset.mounted = "1";
+  const views = $$<HTMLElement>("[data-view]:not([data-mounted])", root);
+  for (const el of [...editors, ...grids, ...lists, ...views]) el.dataset.mounted = "1";
   if (editors.length) {
     const { mountEditor } = await import("./editor");
     for (const el of editors) islands.push(mountEditor(el));
@@ -44,6 +46,10 @@ async function mountIslands(root: ParentNode) {
   if (grids.length) {
     const { mountGrid } = await import("./grid");
     for (const el of grids) islands.push(mountGrid(el));
+  }
+  if (views.length) {
+    const { mountView } = await import("./views");
+    for (const el of views) islands.push(mountView(el));
   }
   if (lists.length) {
     const { mountMessages } = await import("./messages");
@@ -270,7 +276,7 @@ export function refreshPage() {
       topic.replaceWith(freshTopic);
       initTopics(page);
     }
-    for (const sel of ["#children", "#state-widget", ".page-meta", "#trash-list", ".channel__members", ".channel__topic--static"]) {
+    for (const sel of ["#children", "nav.tabs", ".viewbar .subtabs", "#state-widget", ".page-meta", "#trash-list", ".channel__members", ".channel__topic--static"]) {
       const a = page.querySelector(sel);
       const b = fresh.querySelector(sel);
       if (a && b && a.outerHTML !== b.outerHTML) {
@@ -339,7 +345,6 @@ function initPage(page: HTMLElement) {
   const thread = document.querySelector<HTMLElement>("#panel-root [data-thread]");
   if (thread && thread.dataset.threadChannel !== page.dataset.node) closePanel();
   initRowForms(page);
-  initTicketPage(page);
   focusNewTitle();
   void mountIslands(page);
   const scopes = (page.dataset.scopes || "").split(",").filter(Boolean);
@@ -443,6 +448,7 @@ function init() {
   initUnread();
   initFiles();
   initTickets();
+  initViewBar();
   onTreeChanged(() => applyUnread());
   onLive(onPageEvent);
   onLive(onTreeEvent);

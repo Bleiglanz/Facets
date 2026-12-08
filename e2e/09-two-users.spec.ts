@@ -244,7 +244,7 @@ async function addFilter(page: Page, column: string, op: string, value: FilterVa
 }
 
 async function clearFilters(page: Page) {
-  while (await page.locator("[data-grid=unfilter]").count()) await page.locator("[data-grid=unfilter]").first().click();
+  while (await page.locator("[data-unfilter]").count()) await page.locator("[data-unfilter]").first().click();
 }
 
 /** Applies one filter and compares the titles of the rows that remain. */

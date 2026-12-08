@@ -22,6 +22,7 @@
     "@tiptap/starter-kit": "^3.35.2",
     "@tiptap/suggestion": "^3.35.2",
     "@tiptap/y-tiptap": "^3.3.2",
+    "chart.js": "^4.6.3",
     "htmx.org": "^2.0.11",
     "sortablejs": "^1.15.7",
     "tabulator-tables": "^6.7.1",

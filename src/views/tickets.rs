@@ -9,7 +9,7 @@ use super::table::row_body;
 use super::{avatar, empty_state, icon, icon_class, state_badge, time_ago};
 use crate::model::nodes::{Crumb, Transition};
 use crate::model::tables::{RowData, Table};
-use crate::model::tickets::{Card, Head, StateCol};
+use crate::model::tickets::{Card, Head};
 use maud::{Markup, html};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
@@ -34,87 +34,19 @@ pub fn space_tabs(space: Uuid, tickets_active: bool, pages: usize, tickets: i64)
 }
 
 /// The Tickets tab: the views as sub-tabs (two built-in ones: the board by state and the
-/// grid of all tickets) and the view itself.
-pub fn tickets_tab(
-    space: Uuid,
-    rights: i32,
-    view: &str,
-    states: &[StateCol],
-    cards: &[Card],
-) -> Markup {
-    let can_write = rights & 4 != 0;
+/// grid of all tickets, then the saved ones) and the view itself.
+pub fn tickets_tab(shown: &super::viewbar::Shown<'_>) -> Markup {
+    let space = shown.source;
     html! {
         section class="tickets" data-tickets=(space) aria-label="Tickets" {
-            div class="tickets__bar" {
-                nav class="subtabs" aria-label="Views" {
-                    a class="subtab" href={"/s/" (space) "?tab=tickets"} aria-current=[(view != "grid").then_some("page")] {
-                        (icon("square-kanban")) "Board"
-                    }
-                    a class="subtab" href={"/s/" (space) "?tab=tickets&view=grid"} aria-current=[(view == "grid").then_some("page")] {
-                        (icon("table-2")) "All tickets"
-                    }
-                }
-                @if can_write {
+            (super::viewbar::bar(shown, html! {
+                @if shown.rights & 4 != 0 {
                     button type="button" class="btn btn--primary btn--sm" data-new-ticket=(space) {
                         (icon("plus")) span class="btn__label" { "New ticket" }
                     }
                 }
-            }
-            @if view == "grid" {
-                div class="grid-host" data-grid data-table=(space) data-rights=(rights) data-incomplete="false" {
-                    div class="grid-loading" aria-busy="true" aria-label="Loading tickets" {
-                        @for i in 0..6usize {
-                            span class="skeleton" style={"opacity:" (1.0 - i as f32 * 0.13)} {}
-                        }
-                    }
-                }
-            } @else {
-                (board(space, states, cards, can_write))
-            }
-        }
-    }
-}
-
-/// The board: one column per workflow state, in workflow order.
-pub fn board(space: Uuid, states: &[StateCol], cards: &[Card], can_write: bool) -> Markup {
-    html! {
-        div class="board" id="board" data-board=(space) data-editable=(if can_write { "true" } else { "false" }) {
-            @if cards.is_empty() {
-                (empty_state("ticket", "No tickets yet",
-                    if can_write { "Create the first ticket of this space." } else { "Nothing has been filed here yet." },
-                    can_write.then(|| html! {
-                        button type="button" class="btn btn--primary" data-new-ticket=(space) { (icon("plus")) "New ticket" }
-                    })))
-            } @else {
-                div class="board__cols" {
-                    @for s in states {
-                        @let mine: Vec<&Card> = cards.iter().filter(|c| c.state.as_deref() == Some(s.name.as_str())).collect();
-                        section class="board-col" data-state=(s.name) aria-label={(s.name) ", " (mine.len()) " tickets"} {
-                            header class="board-col__head" {
-                                (state_badge(&s.name, &s.category))
-                                span class="board-col__count" data-count { (mine.len()) }
-                            }
-                            div class="board-col__cards" data-cards {
-                                @for c in mine { (card(c, false)) }
-                            }
-                        }
-                    }
-                    // Tickets in a state of another workflow (the space's workflow changed).
-                    @let other: Vec<&Card> = cards.iter()
-                        .filter(|c| !states.iter().any(|s| Some(s.name.as_str()) == c.state.as_deref())).collect();
-                    @if !other.is_empty() {
-                        section class="board-col board-col--other" aria-label="Other states" {
-                            header class="board-col__head" {
-                                span class="badge badge--open" { "Other" }
-                                span class="board-col__count" { (other.len()) }
-                            }
-                            div class="board-col__cards" {
-                                @for c in other { (card(c, true)) }
-                            }
-                        }
-                    }
-                }
-            }
+            }))
+            (super::viewbar::host(shown))
         }
     }
 }

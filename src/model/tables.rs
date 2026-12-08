@@ -259,23 +259,98 @@ pub async fn table_of_row(conn: &mut PgConnection, row: Uuid) -> AppResult<Optio
 // Reading rows
 // ---------------------------------------------------------------------------
 
+/// What a filter, a sort or a grouping refers to: a column of the catalog, or one of the
+/// pseudo-columns every object has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Col(i32),
+    State,
+    CreatedAt,
+    CreatedBy,
+}
+
+impl Key {
+    /// From JSON: a column id, or "state", "created_at", "created_by".
+    pub fn from_json(v: &Value) -> Option<Key> {
+        match v {
+            Value::Number(n) => n.as_i64().and_then(|n| i32::try_from(n).ok()).map(Key::Col),
+            Value::String(s) => match s.as_str() {
+                "state" => Some(Key::State),
+                "created_at" => Some(Key::CreatedAt),
+                "created_by" => Some(Key::CreatedBy),
+                other => other.parse().ok().map(Key::Col),
+            },
+            _ => None,
+        }
+    }
+
+    pub fn to_json(self) -> Value {
+        match self {
+            Key::Col(id) => json!(id),
+            Key::State => json!("state"),
+            Key::CreatedAt => json!("created_at"),
+            Key::CreatedBy => json!("created_by"),
+        }
+    }
+
+    /// The kind whose operators and values apply.
+    pub fn kind(self, table: &Table) -> AppResult<&str> {
+        Ok(match self {
+            Key::Col(id) => table.column(id)?.kind.as_str(),
+            Key::State => "state",
+            Key::CreatedAt => "timestamp",
+            Key::CreatedBy => "relation",
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Key::from_json(&v).ok_or_else(|| serde::de::Error::custom("unknown column"))
+    }
+}
+
+/// The filter operators a kind has.
+pub fn ops_of(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "text" => &["contains", "equals", "empty"],
+        "richtext" => &["contains", "equals", "empty"],
+        "integer" | "numeric" | "date" => &["=", "<", ">", "between"],
+        "timestamp" => &["=", "<", ">", "between"],
+        "boolean" => &["is"],
+        "relation" => &["is"],
+        "state" => &["is", "is_not"],
+        _ => &[],
+    }
+}
+
 #[derive(Deserialize, Debug, Clone)]
 pub struct Filter {
-    pub col: i32,
+    #[serde(alias = "column")]
+    pub col: Key,
     pub op: String,
     #[serde(default)]
     pub value: Option<Value>,
     #[serde(default)]
     pub value2: Option<Value>,
+    /// What a relation filter shows for its value (the target's title when it was chosen).
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Default, Clone)]
 pub struct RowQuery {
     pub page: i64,
     pub size: i64,
-    pub sort: Option<(i32, bool)>,
+    /// (key, ascending), in order of precedence.
+    pub sorts: Vec<(Key, bool)>,
     pub filters: Vec<Filter>,
     pub q: Option<String>,
+    /// More than a grid page at once (boards and calendars): the most rows to return.
+    pub cap: Option<i64>,
+    /// Also say, per row, which states the caller may move it to.
+    pub moves: bool,
 }
 
 /// SQL building with bound parameters.
@@ -311,7 +386,7 @@ fn cast(kind: &str) -> &'static str {
 }
 
 /// A JSON value as the text form that PostgreSQL casts to the column type.
-fn value_text(kind: &str, v: &Value) -> AppResult<Option<String>> {
+pub(crate) fn value_text(kind: &str, v: &Value) -> AppResult<Option<String>> {
     let bad = || AppError::BadRequest(format!("invalid value for a {kind} column"));
     Ok(match (kind, v) {
         (_, Value::Null) => None,
@@ -423,7 +498,10 @@ async fn relation_exprs(conn: &mut PgConnection, table: &Table, alias: &str) -> 
 }
 
 /// (pg_table, primary pg_name) of a target facet.
-async fn target_info(conn: &mut PgConnection, facet: i32) -> AppResult<(String, Option<String>)> {
+pub(crate) async fn target_info(
+    conn: &mut PgConnection,
+    facet: i32,
+) -> AppResult<(String, Option<String>)> {
     let pg_table: String = sqlx::query_scalar("select pg_table from facet_def where id = $1")
         .bind(facet)
         .fetch_one(&mut *conn)
@@ -438,6 +516,16 @@ async fn target_info(conn: &mut PgConnection, facet: i32) -> AppResult<(String, 
     Ok((pg_table, primary))
 }
 
+/// The SQL expression of a key, on the row `r` and its object `o` (state: `ws`).
+fn key_expr(table: &Table, key: Key) -> AppResult<String> {
+    Ok(match key {
+        Key::Col(id) => format!("r.{}", ident(&table.column(id)?.pg_name)?),
+        Key::State => "ws.name".into(),
+        Key::CreatedAt => "o.created_at".into(),
+        Key::CreatedBy => "o.created_by".into(),
+    })
+}
+
 fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String> {
     let mut conds = vec!["o.deleted_at is null".to_string()];
     if let Some(scope) = table.scope {
@@ -445,16 +533,24 @@ fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String>
         conds.push(format!("o.container_id = {p}::uuid"));
     }
     for f in &q.filters {
-        let c = table.column(f.col)?;
-        let col = format!("r.{}", ident(&c.pg_name)?);
-        let ty = cast(&c.kind);
+        let kind = f.col.kind(table)?.to_string();
+        let col = key_expr(table, f.col)?;
+        let ty = cast(&kind);
         let val = |v: &Option<Value>| -> AppResult<Option<String>> {
             match v {
-                Some(v) => value_text(&c.kind, v),
+                Some(v) => value_text(if kind == "state" { "text" } else { &kind }, v),
                 None => Ok(None),
             }
         };
-        let cond = match (c.kind.as_str(), f.op.as_str()) {
+        let cond = match (kind.as_str(), f.op.as_str()) {
+            ("state", "is") => {
+                let p = sql.bind(val(&f.value)?);
+                format!("ws.name = {p}")
+            }
+            ("state", "is_not") => {
+                let p = sql.bind(val(&f.value)?);
+                format!("ws.name is distinct from {p}")
+            }
             ("text" | "richtext", "contains") => {
                 let v = val(&f.value)?.unwrap_or_default();
                 let p = sql.bind(Some(format!("%{}%", like_escape(&v))));
@@ -512,6 +608,16 @@ fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String>
     Ok(conds.join(" and "))
 }
 
+/// The filter of a query as SQL over `r`, `o` and `ws`, with its bound values in order.
+pub(crate) fn where_sql(table: &Table, q: &RowQuery) -> AppResult<(String, Vec<Option<String>>)> {
+    let mut sql = Sql {
+        text: String::new(),
+        params: Vec::new(),
+    };
+    let wh = where_clause(table, q, &mut sql)?;
+    Ok((wh, sql.params))
+}
+
 #[derive(Serialize, Debug)]
 pub struct RowData {
     pub id: Uuid,
@@ -530,7 +636,15 @@ fn meta_expr(table: &Table) -> &'static str {
     }
 }
 
-const STATE_JOIN: &str =
+/// `{to: [state names]}`: the transitions the caller may make from the row's state.
+const MOVES: &str = "jsonb_build_object('to', coalesce((
+    select jsonb_agg(s2.name order by s2.position, s2.id)
+    from workflow_transition t
+    join workflow_state s2 on s2.workflow_id = t.workflow_id and s2.id = t.to_state
+    where t.workflow_id = o.workflow_id and t.from_state = o.state_id
+      and my_rights(o.id) & t.required_right <> 0), '[]'::jsonb))";
+
+pub(crate) const STATE_JOIN: &str =
     "left join workflow_state ws on ws.workflow_id = o.workflow_id and ws.id = o.state_id";
 
 #[derive(Serialize, Debug)]
@@ -567,7 +681,7 @@ pub async fn rows(conn: &mut PgConnection, table: &Table, q: &RowQuery) -> AppRe
 
     // Count with the same filters.
     let mut count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "select count(*) from {t} r join object o on o.id = r.object_id where {wh}"
+        "select count(*) from {t} r join object o on o.id = r.object_id {STATE_JOIN} where {wh}"
     )))
     .persistent(false);
     for p in &sql.params {
@@ -575,37 +689,47 @@ pub async fn rows(conn: &mut PgConnection, table: &Table, q: &RowQuery) -> AppRe
     }
     let total = count.fetch_one(&mut *conn).await?;
 
-    let order = match q.sort {
-        Some((col, asc)) => {
-            let c = table.column(col)?;
-            let dir = if asc { "asc" } else { "desc" };
-            let expr = if c.kind == "relation" {
-                // Sort relations by the target's title.
-                match c.target_facet {
-                    Some(tf) => {
-                        let (tt, tp) = target_info(conn, tf).await?;
-                        match tp {
-                            Some(p) => format!(
-                                "(select t.{} from {} t where t.object_id = r.{})",
-                                ident(&p)?,
-                                ident(&tt)?,
-                                ident(&c.pg_name)?
-                            ),
-                            None => format!("r.{}", ident(&c.pg_name)?),
+    let mut order = Vec::new();
+    for (key, asc) in &q.sorts {
+        let dir = if *asc { "asc" } else { "desc" };
+        let expr = match key {
+            Key::State => "ws.position".to_string(),
+            Key::CreatedAt => "o.created_at".to_string(),
+            Key::CreatedBy => {
+                "(select p.name from principal p where p.object_id = o.created_by)".to_string()
+            }
+            Key::Col(col) => {
+                let c = table.column(*col)?;
+                let plain = format!("r.{}", ident(&c.pg_name)?);
+                if c.kind == "relation" {
+                    // Sort relations by the target's title.
+                    match c.target_facet {
+                        Some(tf) => {
+                            let (tt, tp) = target_info(conn, tf).await?;
+                            match tp {
+                                Some(p) => format!(
+                                    "(select t.{} from {} t where t.object_id = {plain})",
+                                    ident(&p)?,
+                                    ident(&tt)?,
+                                ),
+                                None => plain,
+                            }
                         }
+                        None => plain,
                     }
-                    None => format!("r.{}", ident(&c.pg_name)?),
+                } else if c.kind == "text" || c.kind == "richtext" {
+                    format!("lower({plain})")
+                } else {
+                    plain
                 }
-            } else if c.kind == "text" || c.kind == "richtext" {
-                format!("lower(r.{})", ident(&c.pg_name)?)
-            } else {
-                format!("r.{}", ident(&c.pg_name)?)
-            };
-            format!("{expr} {dir} nulls last, o.created_at, o.id")
-        }
-        None => "o.created_at, o.id".into(),
-    };
-    let size = q.size.clamp(1, 200);
+            }
+        };
+        order.push(format!("{expr} {dir} nulls last"));
+    }
+    order.push("o.created_at".into());
+    order.push("o.id".into());
+    let order = order.join(", ");
+    let size = q.size.clamp(1, q.cap.unwrap_or(200).clamp(1, 2000));
     let page = q.page.max(1);
     let last_page = ((total + size - 1) / size).max(1);
     let limit = sql.bind(Some(size.to_string()));
@@ -616,7 +740,11 @@ pub async fn rows(conn: &mut PgConnection, table: &Table, q: &RowQuery) -> AppRe
          where {wh}
          order by {order}
          limit {limit}::bigint offset {offset}::bigint",
-        meta = meta_expr(table),
+        meta = if q.moves {
+            format!("{} || {MOVES}", meta_expr(table))
+        } else {
+            meta_expr(table).to_string()
+        },
         cells = cells_expr(table, "r")?,
         rels = relation_exprs(conn, table, "r").await?,
     );

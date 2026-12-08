@@ -36,7 +36,7 @@ test("a ticket is created, assigned and dragged across the board; an illegal dra
   await expect(b.page.locator("#board")).toContainText("No tickets yet");
 
   // "New ticket" creates one and opens it in the side panel, the title ready to type.
-  await a.page.locator(".tickets__bar [data-new-ticket]").click();
+  await a.page.locator(".viewbar [data-new-ticket]").click();
   const panel = a.page.locator("#panel-root .panel");
   await expect(panel).toBeVisible();
   await expect(panel.locator(".ticket__number")).toHaveText(/T-\d+/);

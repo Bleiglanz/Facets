@@ -87,18 +87,6 @@ pub async fn create(db: Db, Form(f): Form<NewTicket>) -> AppResult<Response> {
         .into_response())
 }
 
-/// `GET /ui/board/{space}`: the board, as a fragment for live updates.
-pub async fn board(db: Db, Path(space): Path<Uuid>) -> AppResult<Markup> {
-    let mut c = db.conn().await?;
-    let rights = nodes::my_rights(&mut c, space).await?;
-    if rights & 1 == 0 || nodes::get_live(&mut c, space, "space").await?.is_none() {
-        return Err(AppError::NotFound);
-    }
-    let states = tickets::board_states(&mut c, space).await?;
-    let cards = tickets::cards(&mut c, space).await?;
-    Ok(v::board(space, &states, &cards, rights & 4 != 0))
-}
-
 /// `GET /ui/nodes/{id}/state`: the state badge with its transition menu.
 pub async fn state(db: Db, Path(id): Path<Uuid>) -> AppResult<Markup> {
     let mut c = db.conn().await?;

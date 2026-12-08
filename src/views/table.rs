@@ -41,8 +41,9 @@ pub fn table_page(
     node: &Node,
     table: &Table,
     crumbs: &[Crumb],
-    incomplete: bool,
+    shown: &super::viewbar::Shown<'_>,
 ) -> Markup {
+    let incomplete = shown.incomplete;
     let body = html! {
         div class="content content--wide" {
             header class="table-header" {
@@ -55,14 +56,8 @@ pub fn table_page(
                     @if incomplete { (incomplete_chip()) }
                 }
             }
-            div class="grid-host" data-grid data-table=(table.id) data-rights=(table.rights)
-                data-incomplete=(if incomplete { "true" } else { "false" }) {
-                div class="grid-loading" aria-busy="true" aria-label="Loading rows" {
-                    @for i in 0..6usize {
-                        span class="skeleton" style={"opacity:" (1.0 - i as f32 * 0.13)} {}
-                    }
-                }
-            }
+            (super::viewbar::bar(shown, html! {}))
+            (super::viewbar::host(shown))
         }
     };
     let page = layout::page(

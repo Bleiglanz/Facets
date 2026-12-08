@@ -185,33 +185,26 @@ async fn transitions_follow_the_workflow() {
 
     // The board has the workflow's states in order, the card in its column, and offers
     // the reader no moves.
-    let (s, board) = get_text(app, &w.ada, &format!("/ui/board/{}", w.space)).await;
+    let board = |c: &reqwest::Client| {
+        let c = c.clone();
+        let body = json!({"source": w.space, "renderer": "board", "config": {"group_by": "state"}});
+        async move { api_send(app, &c, Method::POST, "/api/views/query", body).await }
+    };
+    let (s, b) = board(&w.ada).await;
     assert_eq!(s, 200);
-    let at = |name: &str| board.find(&format!("data-state=\"{name}\"")).unwrap();
-    assert!(
-        at("open") < at("in progress")
-            && at("in progress") < at("on hold")
-            && at("on hold") < at("closed")
-    );
-    assert!(
-        board.contains(&format!(
-            "data-ticket=\"{id}\" data-state=\"closed\" data-to=\"open\""
-        )),
-        "{board}"
-    );
-    let (_, board) = get_text(app, &w.bob, &format!("/ui/board/{}", w.space)).await;
-    assert!(
-        board.contains(&format!(
-            "data-ticket=\"{id}\" data-state=\"closed\" data-to=\"\""
-        )),
-        "{board}"
-    );
-    assert_eq!(
-        get_text(app, &w.cy, &format!("/ui/board/{}", w.space))
-            .await
-            .0,
-        404
-    );
+    let states: Vec<_> = b["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["key"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(states, ["open", "in progress", "on hold", "closed"]);
+    assert_eq!(b["rows"][0]["id"], id.as_str());
+    assert_eq!(b["rows"][0]["meta"]["state"], "closed");
+    assert_eq!(b["rows"][0]["meta"]["to"], json!(["open"]));
+    let (_, b) = board(&w.bob).await;
+    assert_eq!(b["rows"][0]["meta"]["to"], json!([]), "{b}");
+    assert_eq!(board(&w.cy).await.0, 404);
 
     // The state badge of the page offers exactly the allowed transitions.
     let (_, widget) = get_text(app, &w.ada, &format!("/ui/nodes/{id}/state")).await;
@@ -418,7 +411,7 @@ async fn fields_come_from_the_catalog_and_the_assignee_is_an_edge() {
     }
     // The space page has the tab, the board and the grid.
     let (_, tab) = get_text(app, &w.ada, &format!("/s/{}?tab=tickets", w.space)).await;
-    assert!(tab.contains("data-board=") && tab.contains("Order twelve chairs"));
+    assert!(tab.contains("data-renderer=\"board\"") && tab.contains("data-view"));
     let (_, tab) = get_text(
         app,
         &w.ada,

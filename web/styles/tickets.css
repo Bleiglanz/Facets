@@ -80,14 +80,6 @@
   margin-top: var(--space-4);
 }
 
-.tickets__bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
-}
-
 /* The space page widens for its tickets. */
 .content:has(> .tickets) {
   max-width: none;

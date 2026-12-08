@@ -39,16 +39,6 @@ const CARD: &str = "select k.object_id as id, k.number, k.title, ws.name as stat
      left join principal ap on ap.object_id = k.assignee
      left join space sp on sp.object_id = o.container_id";
 
-/// The live tickets of a space, oldest first.
-pub async fn cards(conn: &mut PgConnection, space: Uuid) -> AppResult<Vec<Card>> {
-    let sql =
-        format!("{CARD} where o.container_id = $1 and o.deleted_at is null order by k.number");
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(space)
-        .fetch_all(conn)
-        .await?)
-}
-
 /// The live tickets assigned to `me`, across all spaces.
 pub async fn mine(conn: &mut PgConnection, me: Uuid) -> AppResult<Vec<Card>> {
     let sql = format!(
@@ -59,25 +49,6 @@ pub async fn mine(conn: &mut PgConnection, me: Uuid) -> AppResult<Vec<Card>> {
         .bind(me)
         .fetch_all(conn)
         .await?)
-}
-
-#[derive(sqlx::FromRow, Debug, Clone)]
-pub struct StateCol {
-    pub name: String,
-    pub category: String,
-}
-
-/// The columns of a space's board: the states of the workflow that applies to tickets
-/// there, in workflow order.
-pub async fn board_states(conn: &mut PgConnection, space: Uuid) -> AppResult<Vec<StateCol>> {
-    Ok(sqlx::query_as(
-        "select name, category from workflow_state
-         where workflow_id = workflow_for(facet('ticket'), $1)
-         order by position, id",
-    )
-    .bind(space)
-    .fetch_all(conn)
-    .await?)
 }
 
 /// What the ticket page shows beside the cells.

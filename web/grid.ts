@@ -9,8 +9,9 @@ import htmx from "htmx.org";
 import type { Island } from "./app";
 import { onLive, onResync, type LiveEvent } from "./live";
 import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
-import { attachDatePicker, closeDatePicker, parseTyped, toDisplay } from "./datepicker";
-import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, positionPopover, request, toast, toastError, withBusy } from "./ui";
+import { attachDatePicker, closeDatePicker, toDisplay } from "./datepicker";
+import { filterChip as chipHtml, filtersFromConfig, filtersToConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, request, toast, toastError, withBusy } from "./ui";
 
 import iPlus from "./icons/plus.svg";
 import iChevronDown from "./icons/chevron-down.svg";
@@ -65,6 +66,8 @@ interface Schema {
   rights: number;
   /** The source is the tickets of a space, not a user table. */
   tickets?: boolean;
+  /** The states of the source's workflow; empty without one. */
+  states?: { name: string; category: string }[];
   incomplete: boolean;
 }
 
@@ -73,13 +76,6 @@ interface RowData {
   cells: Record<string, unknown>;
   relations: Record<string, RelationValue | null>;
   meta?: { state?: string | null; category?: string | null; number?: number | null };
-}
-
-interface Filter {
-  col: number;
-  op: string;
-  value?: unknown;
-  value2?: unknown;
 }
 
 interface Layout {
@@ -111,17 +107,6 @@ export const KIND_LABELS: Record<string, string> = {
   richtext: "Rich text",
   relation: "Link to table",
   file: "File",
-};
-
-const OPS: Record<string, [string, string][]> = {
-  text: [["contains", "contains"], ["equals", "is"], ["empty", "is empty"]],
-  richtext: [["contains", "contains"], ["empty", "is empty"]],
-  integer: [["=", "="], ["<", "<"], [">", ">"], ["between", "between"]],
-  numeric: [["=", "="], ["<", "<"], [">", ">"], ["between", "between"]],
-  date: [["=", "is"], ["<", "before"], [">", "after"], ["between", "between"]],
-  timestamp: [["<", "before"], [">", "after"], ["between", "between"]],
-  boolean: [["is", "is"]],
-  relation: [["is", "is"]],
 };
 
 const field = (c: Column | number) => `c${typeof c === "number" ? c : c.id}`;
@@ -367,10 +352,19 @@ export function mountGrid(host: HTMLElement): Island {
   const tableId = host.dataset.table!;
   let schema: Schema | null = null;
   let tab: Tabulator | null = null;
-  let layout = loadLayout(tableId);
-  let filters: Filter[] = [];
+  // A saved view keeps its own layout; its filters, sorts and visible columns come from
+  // its configuration.
+  const viewId = host.dataset.viewId || "";
+  const stored: { filters?: unknown; sorts?: { column: number | string; dir?: string }[]; columns?: number[] } | null = host.dataset.config
+    ? JSON.parse(host.dataset.config)
+    : null;
+  const layoutId = viewId ? `${tableId}.${viewId}` : tableId;
+  let layout = loadLayout(layoutId);
+  let filters: Filter[] = filtersFromConfig(stored?.filters);
   let q = "";
-  let sort: { col: number; dir: "asc" | "desc" } | null = null;
+  type Sort = { col: number | string; dir: "asc" | "desc" };
+  let sorts: Sort[] = (stored?.sorts ?? []).map((x) => ({ col: x.column, dir: x.dir === "desc" ? "desc" : "asc" }));
+  let announced = false;
   let total = 0;
   let incomplete = host.dataset.incomplete === "true";
   let destroyed = false;
@@ -383,6 +377,31 @@ export function mountGrid(host: HTMLElement): Island {
   const canAdmin = () => !!schema && (schema.rights & 8) !== 0 && !schema.tickets;
   const noun = () => (schema?.tickets ? "ticket" : "row");
   const colById = (id: number) => schema?.columns.find((c) => c.id === id);
+  const hasStates = () => !!schema?.states?.length;
+  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states)];
+
+  /** The working state as a view configuration; tells the view bar when it changed. */
+  function workingConfig(): Record<string, unknown> {
+    const config: Record<string, unknown> = {};
+    if (filters.length) config.filters = filtersToConfig(filters);
+    if (sorts.length) config.sorts = sorts.map((x) => ({ column: x.col, dir: x.dir }));
+    if (layout.hidden.length && schema) {
+      const order = layout.order;
+      const visible = schema.columns.filter((c) => !layout.hidden.includes(field(c)));
+      visible.sort((a, b) => {
+        if (a.primary !== b.primary) return a.primary ? -1 : 1;
+        const ia = order.indexOf(field(a));
+        const ib = order.indexOf(field(b));
+        return (ia === -1 ? 1e9 : ia) - (ib === -1 ? 1e9 : ib) || a.id - b.id;
+      });
+      config.columns = visible.map((c) => c.id);
+    }
+    return config;
+  }
+  function announce() {
+    host.dispatchEvent(new CustomEvent("viewstate", { bubbles: true, detail: { config: workingConfig(), initial: !announced, renderer: "grid" } }));
+    announced = true;
+  }
 
   // --- Chrome: toolbar, grid body, footer --------------------------------------------
   const toolbar = document.createElement("div");
@@ -405,22 +424,7 @@ export function mountGrid(host: HTMLElement): Island {
       ${hidden ? `<button type="button" class="btn btn--subtle btn--sm" data-grid="columns">${iconMarkup(iColumns)}<span>${hidden} hidden</span></button>` : ""}
       <span class="grid-toolbar__spacer"></span>
       ${canWrite() && !schema?.tickets ? `<button type="button" class="btn btn--primary btn--sm" data-grid="new">${iconMarkup(iPlus)}<span>New</span></button>` : ""}
-      <div class="grid-filters">${filters.map((f, i) => filterChip(f, i)).join("")}</div>`;
-  }
-
-  function filterChip(f: Filter, i: number): string {
-    const c = colById(f.col);
-    if (!c) return "";
-    const op = OPS[c.kind]?.find((o) => o[0] === f.op)?.[1] ?? f.op;
-    let val = "";
-    if (f.op === "between") val = `${f.value ?? ""} – ${f.value2 ?? ""}`;
-    else if (f.op !== "empty") {
-      if (c.kind === "relation") val = (f as any).label ?? (f.value ? "a row" : "empty");
-      else if (c.kind === "boolean") val = f.value ? "checked" : "unchecked";
-      else val = String(f.value ?? "");
-    }
-    return `<span class="chip chip--filter">${escapeHtml(c.name)} <span class="faint">${escapeHtml(op)}</span> ${escapeHtml(val)}
-      <button type="button" class="chip__remove" data-grid="unfilter" data-index="${i}" aria-label="Remove filter">${iconMarkup(iX, "icon icon--sm")}</button></span>`;
+      <div class="grid-filters">${filters.map((f, i) => chipHtml(f, i, filterColumns())).join("")}</div>`;
   }
 
   function renderFooter() {
@@ -506,7 +510,7 @@ export function mountGrid(host: HTMLElement): Island {
       { label: "Sort ascending", icon: iArrowUp, run: () => setSort(c.id, "asc") },
       { label: "Sort descending", icon: iArrowDown, run: () => setSort(c.id, "desc") },
     ];
-    if (sort?.col === c.id) entries.push({ label: "Clear sort", icon: iX, run: () => setSort(null) });
+    if (sorts.some((x) => x.col === c.id)) entries.push({ label: "Clear sort", icon: iX, run: () => setSort(null) });
     entries.push({ label: "Filter", icon: iFilter, run: () => openFilter(btn, c.id) } as any);
     if (!c.primary) entries.push({ label: "Hide", icon: iEyeOff, run: () => hideColumn(c) });
     if (canAdmin()) {
@@ -623,7 +627,7 @@ export function mountGrid(host: HTMLElement): Island {
     });
     const defs = cols.map(columnDef);
     if (schema.tickets) {
-      // Not columns of the catalog: the number and the workflow state of a ticket.
+      // Not a column of the catalog: the number of a ticket.
       defs.unshift({
         title: "No.",
         field: "__number",
@@ -634,7 +638,10 @@ export function mountGrid(host: HTMLElement): Island {
         formatter: (cell) => (cell.getValue() == null ? "" : `<span class="faint">T-${escapeHtml(String(cell.getValue()))}</span>`),
         cellClick: (_e, cell) => openRow(cell.getRow()),
       });
-      defs.splice(2, 0, {
+    }
+    if (hasStates()) {
+      // Nor is the workflow state.
+      defs.splice(schema.tickets ? 2 : 1, 0, {
         title: "State",
         field: "__state",
         headerSort: false,
@@ -660,16 +667,14 @@ export function mountGrid(host: HTMLElement): Island {
       order: cols.map((c: ColumnComponent) => c.getField()),
       hidden: cols.filter((c: ColumnComponent) => !c.isVisible()).map((c: ColumnComponent) => c.getField()),
     };
-    saveLayout(tableId, layout);
+    saveLayout(layoutId, layout);
+    announce();
   }
 
   // --- Data ---------------------------------------------------------------------------
   function rowsUrl(page: number, size: number): string {
     const p = new URLSearchParams({ page: String(page), size: String(size) });
-    if (sort) {
-      p.set("sort", String(sort.col));
-      p.set("dir", sort.dir);
-    }
+    if (sorts.length) p.set("sorts", JSON.stringify(sorts.map((x) => ({ column: x.col, dir: x.dir }))));
     if (filters.length) p.set("filters", JSON.stringify(filters.map(({ col, op, value, value2 }) => ({ col, op, value, value2 }))));
     if (q.trim()) p.set("q", q.trim());
     return `/api/tables/${tableId}/rows?${p}`;
@@ -759,7 +764,14 @@ export function mountGrid(host: HTMLElement): Island {
 
   // --- Sorting, filtering, columns -----------------------------------------------------
   function setSort(col: number | null, dir: "asc" | "desc" = "asc") {
-    sort = col == null ? null : { col, dir };
+    sorts = col == null ? [] : [{ col, dir }];
+    markSort();
+    announce();
+    reload(true);
+  }
+
+  function markSort() {
+    const sort = sorts.length && typeof sorts[0].col === "number" ? (sorts[0] as { col: number; dir: "asc" | "desc" }) : null;
     for (const th of host.querySelectorAll<HTMLElement>(".tabulator-col")) {
       th.removeAttribute("aria-sort");
       th.classList.remove("is-sorted-asc", "is-sorted-desc");
@@ -769,7 +781,6 @@ export function mountGrid(host: HTMLElement): Island {
       el?.setAttribute("aria-sort", sort.dir === "asc" ? "ascending" : "descending");
       el?.classList.add(`is-sorted-${sort.dir}`);
     }
-    reload(true);
   }
 
   function hideColumn(c: Column) {
@@ -803,128 +814,18 @@ export function mountGrid(host: HTMLElement): Island {
 
   function openFilter(anchor: HTMLElement, preset?: number) {
     if (!schema) return;
-    document.querySelector(".filter-popover")?.remove();
-    const pop = document.createElement("form");
-    pop.className = "popover filter-popover";
-    pop.setAttribute("role", "dialog");
-    pop.setAttribute("aria-label", "Add a filter");
-    const cols = schema.columns.filter((c) => !c.file);
-    pop.innerHTML = `
-      <div class="filter-popover__row">
-        <select class="select select--sm" name="col" aria-label="Column">
-          ${cols.map((c) => `<option value="${c.id}" ${c.id === preset ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}
-        </select>
-        <select class="select select--sm" name="op" aria-label="Condition"></select>
-      </div>
-      <div class="filter-popover__row filter-popover__values"></div>
-      <div class="filter-popover__actions">
-        <button type="button" class="btn btn--subtle btn--sm" data-cancel>Cancel</button>
-        <button type="submit" class="btn btn--primary btn--sm">Apply</button>
-      </div>`;
-    document.body.appendChild(pop);
-    const colSel = pop.querySelector<HTMLSelectElement>("[name=col]")!;
-    const opSel = pop.querySelector<HTMLSelectElement>("[name=op]")!;
-    const values = pop.querySelector<HTMLElement>(".filter-popover__values")!;
-    let relationPick: RelationValue | null = null;
-
-    const inputFor = (c: Column, name: string) => {
-      switch (c.kind) {
-        case "integer":
-        case "numeric":
-          return `<input class="input input--sm" type="number" step="any" name="${name}" aria-label="Value" required>`;
-        case "date":
-          return `<input class="input input--sm" type="text" name="${name}" aria-label="Value" data-picker="date" required>`;
-        case "timestamp":
-          return `<input class="input input--sm" type="text" name="${name}" aria-label="Value" data-picker="time" required>`;
-        default:
-          return `<input class="input input--sm" type="text" name="${name}" aria-label="Value" placeholder="Value">`;
-      }
-    };
-    const renderValues = () => {
-      const c = colById(Number(colSel.value))!;
-      const op = opSel.value;
-      relationPick = null;
-      if (op === "empty") values.innerHTML = "";
-      else if (c.kind === "boolean")
-        values.innerHTML = `<select class="select select--sm" name="value" aria-label="Value"><option value="true">Checked</option><option value="false">Unchecked</option></select>`;
-      else if (c.kind === "relation")
-        values.innerHTML = `<button type="button" class="btn btn--secondary btn--sm filter-relation" data-pick>Choose a row…</button>`;
-      else if (op === "between") values.innerHTML = inputFor(c, "value") + `<span class="faint">and</span>` + inputFor(c, "value2");
-      else values.innerHTML = inputFor(c, "value");
-      for (const input of $$<HTMLInputElement>("[data-picker]", values)) {
-        // Enter applies the filter, as in the other value fields.
-        attachDatePicker(input, { time: input.dataset.picker === "time", commit: () => {}, enter: () => pop.requestSubmit(), anchor: pop });
-      }
-      values.querySelector<HTMLElement>("input, select, button")?.focus();
-    };
-    const renderOps = () => {
-      const c = colById(Number(colSel.value))!;
-      opSel.innerHTML = (OPS[c.kind] ?? []).map(([v, l]) => `<option value="${v}">${escapeHtml(l)}</option>`).join("");
-      renderValues();
-    };
-    const close = () => {
-      closeDatePicker();
-      pop.remove();
-      document.removeEventListener("mousedown", outside, true);
-    };
-    const outside = (ev: MouseEvent) => {
-      const t = ev.target as HTMLElement;
-      if (!pop.contains(t) && !t.closest(".relation-popover, .date-popover")) close();
-    };
-    colSel.addEventListener("change", renderOps);
-    opSel.addEventListener("change", renderValues);
-    pop.addEventListener("click", (ev) => {
-      const t = ev.target as HTMLElement;
-      if (t.closest("[data-cancel]")) close();
-      const pick = t.closest<HTMLElement>("[data-pick]");
-      if (pick) {
-        const c = colById(Number(colSel.value))!;
-        openRelationPicker(pick, tableId, c.id, null, (v) => {
-          relationPick = v;
-          pick.textContent = v ? v.title || "Untitled" : "Empty";
-        });
-      }
-    });
-    pop.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") {
-        ev.stopPropagation();
-        close();
-        anchor.focus();
-      }
-    });
-    pop.addEventListener("submit", (ev) => {
-      ev.preventDefault();
-      const c = colById(Number(colSel.value))!;
-      const f: Filter & { label?: string } = { col: c.id, op: opSel.value };
-      const fd = new FormData(pop);
-      const v = fd.get("value");
-      const v2 = fd.get("value2");
-      if (c.kind === "boolean") f.value = v === "true";
-      else if (c.kind === "relation") {
-        f.value = relationPick?.id ?? null;
-        f.label = relationPick ? relationPick.title || "Untitled" : "empty";
-      } else if (f.op !== "empty") {
-        // Dates are typed or picked as text; anything that is not a date is refused here.
-        const typed = (x: FormDataEntryValue | null) =>
-          c.kind === "date" || c.kind === "timestamp" ? (parseTyped(String(x ?? ""), c.kind === "timestamp") ?? null) : x;
-        f.value = fromCell(c, typed(v));
-        if (f.op === "between") f.value2 = fromCell(c, typed(v2));
-        const inputs = $$<HTMLInputElement>("input", values);
-        const missing = f.value == null ? inputs[0] : f.op === "between" && f.value2 == null ? inputs[1] : null;
-        if (f.value == null || (f.op === "between" && f.value2 == null)) {
-          if (missing?.dataset.picker) missing.setAttribute("aria-invalid", "true");
-          missing?.focus();
-          return;
-        }
-      }
-      filters.push(f);
-      close();
-      renderToolbar();
-      reload(true);
-    });
-    renderOps();
-    positionPopover(anchor, pop);
-    document.addEventListener("mousedown", outside, true);
+    openFilterPopover(
+      anchor,
+      tableId,
+      filterColumns(),
+      (f) => {
+        filters.push(f);
+        renderToolbar();
+        announce();
+        reload(true);
+      },
+      preset,
+    );
   }
 
   // --- Schema dialogs ------------------------------------------------------------------
@@ -1098,8 +999,8 @@ export function mountGrid(host: HTMLElement): Island {
 
   async function rebuild() {
     if (!(await loadSchema()) || !tab) return;
-    if (sort && !colById(sort.col)) sort = null;
-    filters = filters.filter((f) => colById(f.col));
+    sorts = sorts.filter((x) => typeof x.col !== "number" || colById(x.col));
+    filters = filters.filter((f) => filterColumns().some((c) => c.id === f.col));
     tab.setColumns(columnDefs());
     renderToolbar();
     reload();
@@ -1130,7 +1031,7 @@ export function mountGrid(host: HTMLElement): Island {
         // Leave a cell that is being edited alone.
         if (host.querySelector(".tabulator-editing")?.closest(".tabulator-row") === existing.getElement()) return;
         void existing.update(data);
-      } else if (!filters.length && !q && !sort) {
+      } else if (!filters.length && !q && !sorts.length) {
         // A new row: show it at the end of the last page; filtered views reload instead.
         const max = (tab.getPageMax() as number) || 1;
         if (((tab.getPage() as number) || 1) === max) await tab.addRow(data, false);
@@ -1192,6 +1093,14 @@ export function mountGrid(host: HTMLElement): Island {
       // Relation chips navigate like any other link (htmx boost handles it).
       return;
     }
+    const un = t.closest<HTMLElement>("[data-unfilter]");
+    if (un) {
+      filters.splice(Number(un.dataset.unfilter), 1);
+      renderToolbar();
+      announce();
+      reload(true);
+      return;
+    }
     const b = t.closest<HTMLElement>("[data-grid]");
     if (!b || b === host) return;
     switch (b.dataset.grid) {
@@ -1200,11 +1109,6 @@ export function mountGrid(host: HTMLElement): Island {
         break;
       case "filter":
         openFilter(b);
-        break;
-      case "unfilter":
-        filters.splice(Number(b.dataset.index), 1);
-        renderToolbar();
-        reload(true);
         break;
       case "columns":
         showColumnsMenu(b);
@@ -1236,6 +1140,16 @@ export function mountGrid(host: HTMLElement): Island {
   async function start() {
     loadError = false;
     if (!(await loadSchema()) || destroyed) return;
+    if (stored?.columns?.length && schema) {
+      // The view names its visible columns, in order.
+      const shown = stored.columns.map((id) => field(id));
+      layout = {
+        ...layout,
+        order: shown,
+        hidden: schema.columns.filter((c) => !c.primary && !shown.includes(field(c))).map((c) => field(c)),
+      };
+    }
+    filters = filters.filter((f) => filterColumns().some((c) => c.id === f.col));
     host.innerHTML = "";
     host.append(toolbar, body, footer);
     renderToolbar();
@@ -1270,6 +1184,10 @@ export function mountGrid(host: HTMLElement): Island {
     tab.on("columnResized", rememberLayout);
     tab.on("columnMoved", rememberLayout);
     tab.on("pageLoaded", () => renderFooter());
+    tab.on("tableBuilt", () => {
+      markSort();
+      announce();
+    });
     tab.on("dataLoadError", () => {
       if (!loadError) toast("The rows could not be loaded", { kind: "error" });
     });
