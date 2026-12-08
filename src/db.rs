@@ -20,7 +20,12 @@ pub type Tx = Transaction<'static, Postgres>;
 pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub async fn connect(url: &str, max_connections: u32) -> Result<PgPool> {
-    let opts = PgConnectOptions::from_str(url).context("invalid database URL")?;
+    // No just-in-time compilation: the queries are short, but the navigation view joins
+    // many row-level-secured tables, which the planner prices high enough to compile them,
+    // and compiling takes far longer (most of a second) than running them.
+    let opts = PgConnectOptions::from_str(url)
+        .context("invalid database URL")?
+        .options([("jit", "off")]);
     let pool = PgPoolOptions::new()
         .max_connections(max_connections)
         // A full pool answers 503 ("busy, retry") after this, instead of hanging.

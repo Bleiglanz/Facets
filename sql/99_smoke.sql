@@ -1,6 +1,6 @@
 -- 99_smoke.sql
 -- Checks the core invariants against the seeded data. Rolls everything back.
--- Run with psql as the schema owner after 01_core.sql, 02_seed.sql, 03_milestone1.sql and 04_app.sql.
+-- Run with psql as the schema owner after every migration (sql/0*.sql).
 -- The owner must be a member of app_user (grant app_user to <owner>), because the script switches role.
 -- Any failure aborts the script.
 
@@ -393,6 +393,814 @@ do $$ begin
   assert my_rights((select d from ctx6)) = 15, 'master lost access';
   assert exists (select 1 from node where id = (select d from ctx6)), 'master cannot see the page';
   assert not scope_incomplete((select home from ctx)), 'nothing is invisible to the master';
+end $$;
+
+
+-- ===========================================================================
+-- Part 2 (05_part2_model.sql, 06_part2_functions.sql)
+-- ===========================================================================
+
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+create temp table p2 (k text primary key, id uuid);
+grant all on p2 to app_user;
+create function pg_temp.g(p_k text) returns uuid language sql as
+  'select id from p2 where k = p_k';
+create function pg_temp.put(p_k text, p_id uuid) returns void language sql as
+  'insert into p2 values (p_k, p_id) on conflict (k) do update set id = excluded.id';
+
+-- A space "Team" with its own rights: alice administers, bob and carol may comment (3),
+-- dave has nothing. erin may write. Tickets are made in Home, where everyone may write.
+do $$
+declare
+  team uuid := space_create('Team', (select home from ctx));
+  g    uuid := principal_create('group', 'reviewers');
+begin
+  perform pg_temp.put('alice', (select admin from ctx));
+  perform pg_temp.put('bob',   (select bob from ctx2));
+  perform pg_temp.put('carol', (select carol from ctx4));
+  perform pg_temp.put('dave',  principal_create('user', 'dave'));
+  perform pg_temp.put('erin',  principal_create('user', 'erin'));
+  perform pg_temp.put('home',  (select home from ctx));
+  perform pg_temp.put('team',  team);
+  perform pg_temp.put('reviewers', g);
+  perform acl_override(team);
+  perform acl_set_inherits(team, false);
+  perform acl_grant(team, pg_temp.g('alice'), 15);
+  perform acl_grant(team, pg_temp.g('bob'),   3);
+  perform acl_grant(team, pg_temp.g('carol'), 3);
+  perform acl_grant(team, pg_temp.g('erin'),  7);
+  perform group_set_member(g, pg_temp.g('carol'), true);
+  perform group_set_member(g, pg_temp.g('dave'),  true);
+  -- A document only the master can read.
+  perform pg_temp.put('vault', space_create('Vault', (select home from ctx)));
+  perform acl_override(pg_temp.g('vault'));
+  perform acl_set_inherits(pg_temp.g('vault'), false);
+  perform pg_temp.put('secret', document_create(pg_temp.g('vault'), 'Top secret'));
+end $$;
+
+set local role app_user;
+
+-- 25. Catalog and navigation view.
+select set_config('app.principal', pg_temp.g('alice')::text, true);
+do $$ begin
+  assert (select count(*) from facet_def
+          where is_system and name in ('channel', 'message', 'ticket', 'file', 'view')) = 5,
+    'the five new facets must be registered';
+  assert (select pg_table from facet_def where name = 'view') = 'saved_view', 'view facet table';
+  assert (select count(*) from column_def where facet_id = facet('message')) = 0,
+    'messages have no logged columns';
+  assert (select string_agg(coalesce(role, '-'), ',' order by id) from column_def
+          where facet_id = facet('ticket')) = 'title,body,assignee,-,due', 'ticket column roles';
+  assert (select target_facet from column_def where facet_id = facet('ticket') and name = 'Assignee')
+       = facet('principal'), 'the assignee is a relation to principals';
+  assert (select string_agg(column_name, ',' order by ordinal_position)
+          from information_schema.columns where table_name = 'node')
+       = 'id,container_id,facet,title,workflow_id,state_id,created_by,created_at,deleted_at',
+    'the node view must keep its columns';
+  assert not exists (select 1 from node where title = 'Direct messages'),
+    'the space of direct channels is nobody''s';
+end $$;
+
+-- 26. Channels: creating one needs write.
+do $$ begin
+  perform pg_temp.put('chan', channel_create(pg_temp.g('team'), 'general'));
+  perform pg_temp.put('teamdoc', document_create(pg_temp.g('team'), 'Team notes'));
+  assert (select title from node where id = pg_temp.g('chan')) = 'general', 'channel missing in node';
+  begin
+    perform channel_create(pg_temp.g('chan'), 'nested');
+    assert false, 'a channel outside a space was accepted';
+  exception when raise_exception then null;
+  end;
+end $$;
+
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  n int;
+  m uuid;
+  r uuid;
+begin
+  assert my_rights(pg_temp.g('chan')) = 3, 'bob may comment in Team, no more';
+  begin
+    perform channel_create(pg_temp.g('team'), 'bobs');
+    assert false, 'channel_create without write was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  update channel set topic = 'x' where object_id = pg_temp.g('chan');
+  get diagnostics n = row_count;
+  assert n = 0, 'a commenter changed the channel';
+
+  -- 27. Posting needs comment, not write. The row is like one made by object_create.
+  m := message_post(pg_temp.g('chan'), '{"type":"doc"}', 'Hello team',
+         array[pg_temp.g('carol'), pg_temp.g('dave'), pg_temp.g('bob'), pg_temp.g('reviewers'),
+               pg_temp.g('secret'), pg_temp.g('teamdoc')]);
+  perform pg_temp.put('m1', m);
+  assert (select acl_id from object where id = m) = (select acl_id from object where id = pg_temp.g('chan')),
+    'a message has its container''s acl';
+  assert (select created_by from object where id = m) = pg_temp.g('bob'), 'creator from actor()';
+  assert (select workflow_id from object where id = m) is null, 'messages have no workflow';
+  assert (select count(*) from op where object_id = m and kind = 'create') = 1, 'one create entry';
+  assert (select count(*) from op where object_id = m) = 1, 'messages are not logged per field';
+  assert not exists (select 1 from node where id = m), 'messages stay out of the node view';
+
+  -- Mention edges: only to what the writer can read; no column.
+  assert (select count(*) from edge where src = m and kind = 'mention' and src_column is null) = 5,
+    'mention edges: carol, dave, bob, reviewers, team notes';
+  assert not exists (select 1 from edge where src = m and dst = pg_temp.g('secret')),
+    'an unreadable target must be skipped';
+
+  -- Threads are one level deep.
+  r := message_post(m, '{"type":"doc"}', 'A reply');
+  perform pg_temp.put('r1', r);
+  begin
+    perform message_post(r, '{"type":"doc"}', 'A reply to a reply');
+    assert false, 'a second thread level was accepted';
+  exception when raise_exception then null;
+  end;
+
+  -- The message table is written by the functions only.
+  begin
+    update message set body = 'changed' where object_id = m;
+    assert false, 'direct update of a message was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform message_post(pg_temp.g('team'), '{"type":"doc"}', 'Into a space');
+    assert false, 'a message in a space was accepted';
+  exception when raise_exception then null;
+  end;
+end $$;
+
+-- Without the comment right: refused, for a readable and an unreadable container alike.
+select set_config('app.principal', pg_temp.g('dave')::text, true);
+do $$ begin
+  begin
+    perform message_post(pg_temp.g('chan'), '{"type":"doc"}', 'Intruder');
+    assert false, 'post without rights was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform message_post((select rodoc from ctx3), '{"type":"doc"}', 'Read-only comment');
+    assert false, 'post with read but without comment was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  assert not exists (select 1 from message), 'dave must not see Team messages';
+end $$;
+
+-- 28. Notifications for mentions: carol (mentioned and member of the group) once; never the
+-- actor (bob), never someone who cannot read the message (dave). A top-level channel
+-- message notifies nobody else.
+select set_config('app.principal', pg_temp.g('carol')::text, true);
+do $$ begin
+  assert (select count(*) from notification) = 1, 'carol must have exactly one notification';
+  assert (select kind || ' ' || (actor = pg_temp.g('bob'))::text || ' ' || (object_id = pg_temp.g('m1'))::text
+          from notification) = 'mention true true', 'wrong notification';
+  -- Rows are private; only read_at can be changed.
+  update notification set read_at = now();
+  assert (select count(*) from notification where read_at is not null) = 1, 'mark read failed';
+  begin
+    update notification set kind = 'reply';
+    assert false, 'a notification was rewritten';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into notification (principal_id, object_id, kind, actor)
+      values (pg_temp.g('carol'), pg_temp.g('m1'), 'mention', pg_temp.g('carol'));
+    assert false, 'a notification was forged';
+  exception when insufficient_privilege then null;
+  end;
+
+  -- 29. Author-only edit.
+  begin
+    perform message_edit(pg_temp.g('m1'), '{"type":"doc"}', 'Hijacked');
+    assert false, 'edit by another user was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  -- A commenter who is neither author nor admin cannot delete.
+  begin
+    perform message_delete(pg_temp.g('m1'));
+    assert false, 'delete by another commenter was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  -- carol answers in the thread: bob (author of the parent and of the first reply) is told.
+  perform pg_temp.put('r2', message_post(pg_temp.g('m1'), '{"type":"doc"}', 'Second reply'));
+  -- A comment on a document: its creator (alice) is told.
+  perform pg_temp.put('c1', message_post(pg_temp.g('teamdoc'), '{"type":"doc"}', 'A comment'));
+end $$;
+
+select set_config('app.principal', pg_temp.g('dave')::text, true);
+do $$ begin
+  assert (select count(*) from notification) = 0, 'dave cannot read the message: no notification';
+end $$;
+
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$ begin
+  assert (select count(*) from notification) = 1, 'bob: one reply notification, none for his own posts';
+  assert (select kind from notification where object_id = pg_temp.g('r2')) = 'reply', 'bob must hear of the reply';
+  -- bob comments on the document too: alice (creator) and carol (earlier comment) are told.
+  perform pg_temp.put('c2', message_post(pg_temp.g('teamdoc'), '{"type":"doc"}', 'Another comment'));
+
+  perform message_edit(pg_temp.g('m1'), '{"type":"doc","v":2}', 'Hello team, edited', array[pg_temp.g('carol')]);
+  assert (select edited_at is not null and body = 'Hello team, edited' from message where object_id = pg_temp.g('m1')),
+    'edit not stored';
+  assert (select count(*) from op where object_id = pg_temp.g('m1') and kind = 'set'
+          and old is null and new is null) = 1, 'an edit writes one set entry without payload';
+  assert (select count(*) from edge where src = pg_temp.g('m1') and kind = 'mention') = 1,
+    'stale mention edges must go';
+
+  -- 30. A message cannot be moved, deleted or restored like other objects, even with rights.
+  begin
+    perform object_delete(pg_temp.g('m1'));
+    assert false, 'object_delete on a message was accepted';
+  exception when raise_exception then null;
+  end;
+end $$;
+
+select set_config('app.principal', pg_temp.g('carol')::text, true);
+do $$ begin
+  assert (select count(*) from notification) = 2,
+    'carol: the mention and bob''s comment after hers (not a second mention by the edit)';
+  assert exists (select 1 from notification where kind = 'reply' and object_id = pg_temp.g('c2')),
+    'carol must hear of the later comment';
+end $$;
+
+select set_config('app.principal', pg_temp.g('alice')::text, true);
+do $$ begin
+  assert (select count(*) from notification where kind = 'reply') = 2,
+    'alice created the document: told of both comments';
+  assert (select count(*) from notification) = 2, 'alice was not mentioned';
+  -- alice administers Team: she may delete bob's reply, and the message cannot get its own acl.
+  perform message_delete(pg_temp.g('r1'));
+  assert (select deleted_at is not null from object where id = pg_temp.g('r1')), 'admin delete failed';
+  begin
+    perform acl_override(pg_temp.g('m1'));
+    assert false, 'a message became an override point';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform object_move(pg_temp.g('m1'), pg_temp.g('teamdoc'));
+    assert false, 'a message was moved';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform object_restore(pg_temp.g('r1'));
+    assert false, 'a message was restored on its own';
+  exception when raise_exception then null;
+  end;
+end $$;
+
+-- The author deletes their own message; replies go with it, under one timestamp.
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$ begin
+  perform message_delete(pg_temp.g('m1'));
+  assert (select count(distinct deleted_at) from object where id in (pg_temp.g('m1'), pg_temp.g('r2'))) = 1,
+    'replies must be deleted with their message';
+end $$;
+
+-- 31. Deleting a channel takes its messages; restoring it brings back exactly those.
+select set_config('app.principal', pg_temp.g('alice')::text, true);
+do $$
+declare
+  ch uuid := channel_create(pg_temp.g('team'), 'short-lived');
+  a  uuid := message_post(ch, '{"type":"doc"}', 'stays');
+  b  uuid := message_post(ch, '{"type":"doc"}', 'deleted before');
+begin
+  perform message_delete(b);
+  perform object_delete(ch);
+  assert (select deleted_at is not null from object where id = a), 'channel delete must cascade';
+  perform object_restore(ch);
+  assert (select deleted_at is null from object where id = a), 'message not restored with its channel';
+  assert (select deleted_at is not null from object where id = b), 'an earlier deletion must stay';
+end $$;
+
+-- 32. Read markers are private.
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$ begin
+  insert into read_marker (principal_id, container_id, last_read_at)
+    values (pg_temp.g('bob'), pg_temp.g('chan'), now());
+  begin
+    insert into read_marker (principal_id, container_id, last_read_at)
+      values (pg_temp.g('carol'), pg_temp.g('chan'), now());
+    assert false, 'a read marker for someone else was accepted';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+select set_config('app.principal', pg_temp.g('carol')::text, true);
+do $$ begin
+  assert (select count(*) from read_marker) = 0, 'read markers of others are visible';
+end $$;
+
+-- 33. Direct messages: one channel per pair, rights 7 for exactly the two, owned by nobody.
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  d uuid := dm_open(pg_temp.g('carol'));
+begin
+  perform pg_temp.put('dm', d);
+  assert my_rights(d) = 7, 'a participant has read, comment and write, not admin';
+  assert (select count(*) from dm_list()) = 1
+     and (select other_name from dm_list()) = 'carol', 'dm_list must name the other side';
+  perform message_post(d, '{"type":"doc"}', 'psst');
+  begin
+    perform dm_open(pg_temp.g('bob'));
+    assert false, 'a direct conversation with oneself was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform dm_open(pg_temp.g('reviewers'));
+    assert false, 'a direct conversation with a group was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform acl_grant(d, pg_temp.g('dave'), 1);
+    assert false, 'a participant shared a direct conversation';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform object_delete(d);
+    assert false, 'a direct conversation was deleted';
+  exception when raise_exception then null;
+  end;
+  begin
+    update channel set name = 'renamed' where object_id = d;
+    assert false, 'a direct conversation was renamed';
+  exception when raise_exception then null;
+  end;
+  begin
+    update channel set is_direct = false where object_id = d;
+    assert false, 'a direct conversation was made public';
+  exception when raise_exception then null;
+  end;
+end $$;
+select set_config('app.principal', pg_temp.g('carol')::text, true);
+do $$ begin
+  assert dm_open(pg_temp.g('bob')) = pg_temp.g('dm'), 'both sides must get the same channel';
+  assert (select count(*) from message m join object o on o.id = m.object_id
+          where o.container_id = pg_temp.g('dm')) = 1, 'carol must read the direct message';
+end $$;
+select set_config('app.principal', pg_temp.g('erin')::text, true);
+do $$ begin
+  assert my_rights(pg_temp.g('dm')) = 0, 'a third user has no rights on the direct channel';
+  assert not exists (select 1 from object where id = pg_temp.g('dm')), 'a third user sees the channel';
+  assert not exists (select 1 from node where facet = 'channel' and id = pg_temp.g('dm')), 'leak in node';
+  assert (select count(*) from dm_list()) = 0, 'dm_list leaks';
+  assert not exists (select 1 from message where body = 'psst'), 'a third user reads the message';
+end $$;
+
+-- 34. Tickets: unique numbers, a fixed number, the workflow, the description, assignment.
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  t1 uuid := ticket_create(pg_temp.g('home'), 'First ticket');
+  t2 uuid := ticket_create(pg_temp.g('home'), 'Second ticket');
+  col int := (select id from column_def where facet_id = facet('ticket') and name = 'Description');
+begin
+  perform pg_temp.put('t1', t1);
+  perform pg_temp.put('t2', t2);
+  assert (select count(distinct number) from ticket where object_id in (t1, t2)) = 2, 'numbers must differ';
+  assert (select s.name from object o join workflow_state s
+            on s.workflow_id = o.workflow_id and s.id = o.state_id where o.id = t1) = 'open',
+    'a ticket starts in the initial state of the ticket workflow';
+  assert (select title from node where id = t1) = 'First ticket', 'ticket missing in node';
+  begin
+    update ticket set number = number + 100 where object_id = t1;
+    assert false, 'a ticket number was changed';
+  exception when raise_exception then null;
+  end;
+  begin
+    update ticket set description = 'typed directly' where object_id = t1;
+    assert false, 'a direct write to the description was accepted';
+  exception when raise_exception then null;
+  end;
+  perform richtext_save(t1, col, '\x0102'::bytea, 'Saved through the function');
+  assert (select description from ticket where object_id = t1) = 'Saved through the function',
+    'richtext_save must write the description';
+  update ticket set priority = 'high', due = date '2027-01-31' where object_id = t1;
+  begin
+    update ticket set priority = 'whenever' where object_id = t1;
+    assert false, 'an unknown priority was accepted';
+  exception when check_violation then null;
+  end;
+  begin
+    perform object_set_state(t1, 'on hold');
+    assert false, 'open -> on hold was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform ticket_create(pg_temp.g('teamdoc'), 'In a document');
+    assert false, 'a ticket outside a space was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform ticket_create(pg_temp.g('team'), 'Without write');
+    assert false, 'ticket_create without write was accepted';
+  exception when insufficient_privilege then null;
+  end;
+
+  -- Assignment: the relation edge exists and the assignee is told.
+  update ticket set assignee = pg_temp.g('carol') where object_id = t1;
+  assert exists (select 1 from edge where src = t1 and dst = pg_temp.g('carol') and kind = 'relation'),
+    'the assignee edge is missing';
+end $$;
+select set_config('app.principal', pg_temp.g('carol')::text, true);
+do $$ begin
+  assert exists (select 1 from notification where kind = 'assigned' and object_id = pg_temp.g('t1')
+                 and actor = pg_temp.g('bob')), 'the assignee was not notified';
+  -- A state change tells the creator (bob) and the assignee, but not the actor (carol).
+  perform object_set_state(pg_temp.g('t1'), 'in progress');
+  perform object_set_state(pg_temp.g('t1'), 'on hold');
+  assert not exists (select 1 from notification where kind = 'state'), 'the actor was notified';
+  update ticket set assignee = pg_temp.g('carol') where object_id = pg_temp.g('t2');
+  assert (select count(*) from notification where kind = 'assigned') = 1, 'assigning oneself notifies nobody';
+end $$;
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$ begin
+  assert (select count(*) from notification where kind = 'state' and object_id = pg_temp.g('t1')) = 2,
+    'the creator must hear of both state changes';
+end $$;
+
+-- The master adds a column to tickets; it is an ordinary, editable column.
+select set_config('app.principal', system_principal()::text, true);
+do $$ begin
+  perform facet_add_column(facet('ticket'), 'Estimate', 'integer');
+end $$;
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  pg text := (select pg_name from column_def where facet_id = facet('ticket') and name = 'Estimate');
+begin
+  execute format('update ticket set %I = 5 where object_id = $1', pg) using pg_temp.g('t1');
+  assert exists (select 1 from op o join column_def c on c.id = o.column_id
+                 where o.object_id = pg_temp.g('t1') and c.name = 'Estimate' and o.new = '5'),
+    'a master-added ticket column must be editable and logged';
+  begin
+    perform facet_add_column(facet('ticket'), 'Nope', 'text');
+    assert false, 'a user added a ticket column';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+-- 35. Files: write on the container, or comment on one's own message.
+do $$
+declare
+  own   uuid := message_post(pg_temp.g('chan'), '{"type":"doc"}', 'With attachment');
+  f     uuid;
+  h     bytea := sha256('content');
+begin
+  perform pg_temp.put('own', own);
+  f := file_create(own, 'notes.txt', 'text/plain', 7, h);
+  perform pg_temp.put('file', f);
+  assert (select title from node where id = f) = 'notes.txt', 'file missing in node';
+  assert (select acl_id from object where id = f) = (select acl_id from object where id = own), 'file acl';
+  begin
+    perform file_create(pg_temp.g('teamdoc'), 'x.txt', 'text/plain', 1, h);
+    assert false, 'a commenter attached a file to a document';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform file_create(pg_temp.g('c1'), 'x.txt', 'text/plain', 1, h);
+    assert false, 'a file was attached to someone else''s message';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform file_create(pg_temp.g('home'), 'x.txt', 'text/plain', 1, '\x00'::bytea);
+    assert false, 'a hash of the wrong length was accepted';
+  exception when check_violation then null;
+  end;
+  begin
+    update file set name = 'renamed' where object_id = f;
+    assert false, 'direct update of a file was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  perform pg_temp.put('homefile', file_create(pg_temp.g('home'), 'home.txt', 'text/plain', 7, h));
+end $$;
+select set_config('app.principal', pg_temp.g('dave')::text, true);
+do $$ begin
+  assert not exists (select 1 from file where object_id = pg_temp.g('file')), 'file rights must follow the container';
+  assert exists (select 1 from file where object_id = pg_temp.g('homefile')), 'dave reads Home';
+end $$;
+
+-- 36. Saved views: write on the container, read on the source, a matching source facet.
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  tb uuid := (select c.t from ctx5 c);
+  rf int  := (select row_facet from datatable where object_id = (select c.t from ctx5 c));
+  v  uuid;
+begin
+  v := view_create(tb, 'By title', tb, rf, 'grid', '{"sorts": []}');
+  perform pg_temp.put('view', v);
+  assert (select title from node where id = v) = 'By title', 'view missing in node';
+  perform view_create(pg_temp.g('home'), 'Board', pg_temp.g('home'), facet('ticket'), 'board', '{}');
+  begin
+    perform view_create(tb, 'Wrong facet', tb, facet('ticket'), 'grid', '{}');
+    assert false, 'a view with a foreign source facet was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform view_create(tb, 'Unreadable source', pg_temp.g('secret'), rf, 'grid', '{}');
+    assert false, 'a view on an unreadable source was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform view_create(pg_temp.g('team'), 'No write', tb, rf, 'grid', '{}');
+    assert false, 'view_create without write on the container was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform view_create(tb, 'Bad renderer', tb, rf, 'pivot', '{}');
+    assert false, 'an unknown renderer was accepted';
+  exception when check_violation then null;
+  end;
+  perform view_update(v, 'By title (chart)', 'chart', '{"chart": {"type": "bar"}}');
+  assert (select renderer from saved_view where object_id = v) = 'chart', 'view_update failed';
+  begin
+    update saved_view set name = 'direct' where object_id = v;
+    assert false, 'direct update of a view was accepted';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+select set_config('app.principal', pg_temp.g('dave')::text, true);
+do $$ begin
+  -- dave reads Home (and the view) but the read-only policy document is the model here:
+  begin
+    perform view_update((select v.object_id from saved_view v
+                         join object o on o.id = v.object_id limit 1), 'x', 'grid', '{}');
+  exception when insufficient_privilege then
+    assert false, 'dave writes in Home and may change the view';
+  end;
+  begin
+    perform view_update(pg_temp.g('teamdoc'), 'x', 'grid', '{}');
+    assert false, 'view_update on something else was accepted';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+-- 37. Rich text with references: exactly the given edges, stale ones removed, unreadable
+-- targets skipped, mentioned people notified once.
+select set_config('app.principal', pg_temp.g('erin')::text, true);
+do $$
+declare
+  d   uuid := document_create(pg_temp.g('team'), 'Minutes');
+  col int  := (select id from column_def where facet_id = facet('document') and name = 'Body');
+begin
+  perform pg_temp.put('minutes', d);
+  perform richtext_save_refs(d, col, '\x0102'::bytea, 'Minutes text',
+    array[pg_temp.g('bob'), pg_temp.g('teamdoc'), pg_temp.g('dm')], array[pg_temp.g('view'), pg_temp.g('secret')]);
+  assert (select body from document where object_id = d) = 'Minutes text', 'the text must be saved too';
+  assert (select count(*) from edge where src = d and kind = 'mention' and src_column = col) = 2,
+    'mention edges: bob and the team notes (not the unreadable direct channel)';
+  assert (select count(*) from edge where src = d and kind = 'embed' and src_column = col) = 1,
+    'embed edges: the view (not the unreadable document)';
+  perform richtext_save_refs(d, col, '\x0103'::bytea, 'Minutes text 2',
+    array[pg_temp.g('bob'), pg_temp.g('carol')], '{}');
+  assert (select string_agg(p.name, ',' order by p.name) from edge e join principal p on p.object_id = e.dst
+          where e.src = d and e.kind = 'mention') = 'bob,carol', 'edges must be replaced';
+  assert not exists (select 1 from edge where src = d and kind = 'embed'), 'stale embed edge';
+end $$;
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$ begin
+  assert (select count(*) from notification where kind = 'mention' and object_id = pg_temp.g('minutes')) = 1,
+    'a mention that stays is notified once';
+  begin
+    perform richtext_save_refs(pg_temp.g('minutes'),
+      (select id from column_def where facet_id = facet('document') and name = 'Body'),
+      ''::bytea, 'x', '{}', '{}');
+    assert false, 'save with references without write was accepted';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+-- 38. Make an X from this: every supported pair, a forked body, the edge, rights at both ends.
+select set_config('app.principal', pg_temp.g('erin')::text, true);
+do $$
+declare
+  col  int := (select id from column_def where facet_id = facet('document') and name = 'Body');
+  dcol int := (select id from column_def where facet_id = facet('ticket') and name = 'Description');
+  msg  uuid := message_post(pg_temp.g('chan'), '{"type":"doc"}', E'Printer is broken\nSecond floor, since Monday.');
+  k    uuid;
+  d    uuid;
+  k2   uuid;
+  d2   uuid;
+  k3   uuid;
+  r    uuid;
+begin
+  -- message -> ticket: the first line is the title, the text the description, no state.
+  k := object_derive(msg, facet('ticket'), pg_temp.g('home'));
+  assert (select title from ticket where object_id = k) = 'Printer is broken', 'title from the first line';
+  assert (select description from ticket where object_id = k) like '%Second floor%', 'projection copied';
+  assert not exists (select 1 from richtext_state where object_id = k), 'a message has no state to copy';
+  assert exists (select 1 from edge where src = k and dst = msg and kind = 'derived'), 'derived edge';
+  assert exists (select 1 from op where object_id = msg and kind = 'derive' and new = to_jsonb(k)),
+    'the source must log what was made from it';
+  -- message -> document
+  d := object_derive(msg, facet('document'), pg_temp.g('home'));
+  assert (select title from document where object_id = d) = 'Printer is broken', 'document title';
+  -- document -> ticket: state and projection are copied; the copy is independent.
+  k2 := object_derive(pg_temp.g('minutes'), facet('ticket'), pg_temp.g('home'));
+  assert (select title from ticket where object_id = k2) = 'Minutes', 'title from the document';
+  assert (select state from richtext_state where object_id = k2 and column_id = dcol) = '\x0103'::bytea,
+    'the stored state must be copied';
+  perform richtext_save(k2, dcol, '\x09'::bytea, 'Changed copy');
+  assert (select state from richtext_state where object_id = pg_temp.g('minutes') and column_id = col)
+       = '\x0103'::bytea
+     and (select body from document where object_id = pg_temp.g('minutes')) = 'Minutes text 2',
+    'the source must be untouched by changes to the copy';
+  -- ticket -> document
+  d2 := object_derive(k2, facet('document'), pg_temp.g('home'));
+  assert (select body from document where object_id = d2) = 'Changed copy', 'ticket to document';
+  assert (select state from richtext_state where object_id = d2 and column_id = col) = '\x09'::bytea,
+    'ticket to document: state';
+  -- table row -> ticket: the primary column is the title.
+  r := row_create((select t from ctx5), '{"Title": "Row to follow up"}');
+  k3 := object_derive(r, facet('ticket'), pg_temp.g('home'));
+  assert (select title from ticket where object_id = k3) = 'Row to follow up', 'title from the primary column';
+  assert (select count(*) from edge where kind = 'derived' and dst in (msg, pg_temp.g('minutes'), k2, r)) = 5,
+    'five derived edges';
+
+  -- Unsupported pair.
+  begin
+    perform object_derive(pg_temp.g('minutes'), facet('document'), pg_temp.g('home'));
+    assert false, 'document to document was accepted';
+  exception when raise_exception then null;
+  end;
+  -- Rights: read on the source, write on the container.
+  begin
+    perform object_derive(pg_temp.g('secret'), facet('ticket'), pg_temp.g('home'));
+    assert false, 'derive from an unreadable source was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform object_derive(msg, facet('ticket'), pg_temp.g('vault'));
+    assert false, 'derive into a container without write was accepted';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+-- 39. Workflows: only the master saves; states in use stay; changes are not retroactive.
+do $$ begin
+  begin
+    perform workflow_save('{"name": "mine", "states": [{"name": "a", "category": "open", "initial": true}]}');
+    assert false, 'a user saved a workflow';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform facet_set_workflow(facet('ticket'), null);
+    assert false, 'a user changed the default workflow of tickets';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform container_workflow_set(pg_temp.g('team'), facet('ticket'), null);
+    assert false, 'a writer overrode a workflow';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+reset role;   -- the owner: the direct write below must be stopped by the trigger, not by a grant
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  twf  int := (select workflow_id from facet_def where name = 'ticket');
+  wf   int;
+  old  uuid := pg_temp.g('t1');      -- in "on hold"
+  nt   uuid;
+  space uuid;
+begin
+  assert (select string_agg(name, ',' order by position) from workflow_state where workflow_id = twf)
+       = 'open,in progress,on hold,closed', 'the seeded ticket workflow';
+  assert (select count(*) from workflow_transition where workflow_id = twf) = 6, 'six seeded transitions';
+
+  -- A state in use cannot be removed.
+  begin
+    perform workflow_save(jsonb_build_object('id', twf, 'name', 'ticket', 'states', jsonb_build_array(
+      jsonb_build_object('id', 1, 'name', 'open', 'category', 'open', 'initial', true),
+      jsonb_build_object('id', 2, 'name', 'in progress', 'category', 'active'),
+      jsonb_build_object('id', 4, 'name', 'closed', 'category', 'done'))));
+    assert false, 'a state in use was removed';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform workflow_save(jsonb_build_object('id', twf, 'name', 'ticket', 'states', jsonb_build_array(
+      jsonb_build_object('id', 1, 'name', 'open', 'category', 'open'))));
+    assert false, 'a workflow without an initial state was accepted';
+  exception when raise_exception then null;
+  end;
+
+  -- Add a state, reorder, rename, replace the transitions.
+  perform workflow_save(jsonb_build_object('id', twf, 'name', 'ticket', 'states', jsonb_build_array(
+      jsonb_build_object('id', 1, 'name', 'new', 'category', 'open', 'initial', true),
+      jsonb_build_object('name', 'triage', 'category', 'open'),
+      jsonb_build_object('id', 2, 'name', 'in progress', 'category', 'active'),
+      jsonb_build_object('id', 3, 'name', 'on hold', 'category', 'active'),
+      jsonb_build_object('id', 4, 'name', 'closed', 'category', 'done')),
+    'transitions', jsonb_build_array(
+      jsonb_build_object('from', 'new', 'to', 'triage'),
+      jsonb_build_object('from', 'triage', 'to', 'in progress', 'right', 8),
+      jsonb_build_object('from', 'on hold', 'to', 'closed'))));
+  assert (select string_agg(name, ',' order by position) from workflow_state where workflow_id = twf)
+       = 'new,triage,in progress,on hold,closed', 'states must be saved in the given order';
+  assert (select id from workflow_state where workflow_id = twf and name = 'triage') = 5, 'a new state gets a new id';
+  assert (select count(*) from workflow_transition where workflow_id = twf) = 3, 'transitions are replaced';
+  assert (select required_right from workflow_transition t join workflow_state s
+            on s.workflow_id = t.workflow_id and s.id = t.from_state
+          where t.workflow_id = twf and s.name = 'triage') = 8, 'the required right is stored';
+  begin
+    perform workflow_save(jsonb_build_object('id', twf, 'name', 'ticket', 'states', jsonb_build_array(
+      jsonb_build_object('id', 1, 'name', 'new', 'category', 'open', 'initial', true)),
+      'transitions', jsonb_build_array(jsonb_build_object('from', 'new', 'to', 'nowhere'))));
+    assert false, 'a transition to an unknown state was accepted';
+  exception when raise_exception then null;
+  end;
+
+  -- A new workflow as the default for tickets: only tickets created from now on use it.
+  wf := workflow_save('{"name": "simple", "states": [
+          {"name": "todo", "category": "open", "initial": true},
+          {"name": "done", "category": "done"}],
+        "transitions": [{"from": "todo", "to": "done"}, {"from": "done", "to": "todo"}]}');
+  perform facet_set_workflow(facet('ticket'), wf);
+  nt := ticket_create(pg_temp.g('home'), 'After the change');
+  assert (select workflow_id from object where id = nt) = wf, 'the new default applies to new tickets';
+  assert (select workflow_id from object where id = old) = twf, 'existing tickets keep their workflow';
+  begin
+    update object set workflow_id = wf, state_id = 1 where id = old;
+    assert false, 'an object changed its workflow';
+  exception when raise_exception then null;
+  end;
+
+  -- An override in a space wins over the default, again for new objects only.
+  space := space_create('Support', pg_temp.g('home'));
+  perform container_workflow_set(space, facet('ticket'), twf);
+  nt := ticket_create(space, 'In Support');
+  assert (select workflow_id from object where id = nt) = twf, 'an override must win';
+  perform container_workflow_set(space, facet('ticket'), null);
+  nt := ticket_create(space, 'After removal');
+  assert (select workflow_id from object where id = nt) = wf,
+    'a removed override falls back to the default';
+  begin
+    perform facet_set_workflow(facet('channel'), wf);
+    assert false, 'a workflow for channels was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform container_workflow_set(pg_temp.g('teamdoc'), facet('ticket'), wf);
+    assert false, 'an override outside a space was accepted';
+  exception when raise_exception then null;
+  end;
+  perform facet_set_workflow(facet('ticket'), twf);
+end $$;
+
+-- The owner of a table sets its workflow; another writer does not.
+set local role app_user;
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  rf int := (select row_facet from datatable where object_id = (select t from ctx5));
+  wf int := (select id from workflow where name = 'simple');
+  r  uuid;
+begin
+  perform facet_set_workflow(rf, wf);
+  r := row_create((select t from ctx5), '{"Title": "With a state"}');
+  assert (select state_id from object where id = r) is not null, 'rows of a table with a workflow have a state';
+end $$;
+select set_config('app.principal', pg_temp.g('carol')::text, true);
+do $$ begin
+  begin
+    perform facet_set_workflow((select row_facet from datatable where object_id = (select t from ctx5)), null);
+    assert false, 'a writer who does not own the table changed its workflow';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+-- 40. The full-text index expressions are usable.
+select set_config('app.principal', pg_temp.g('erin')::text, true);
+do $$ begin
+  assert exists (select 1 from message
+                 where to_tsvector('simple', body) @@ websearch_to_tsquery('simple', 'printer')),
+    'message search found nothing';
+  assert exists (select 1 from ticket
+                 where to_tsvector('simple', title || ' ' || description)
+                       @@ websearch_to_tsquery('simple', 'printer floor')),
+    'ticket search found nothing';
+end $$;
+
+-- 41. The internal helpers are not callable by the application role.
+do $$ begin
+  begin
+    perform notification_add(array[pg_temp.g('bob')], pg_temp.g('t1'), 'mention');
+    assert false, 'notification_add is callable';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform object_insert_plain(facet('message'), pg_temp.g('chan'));
+    assert false, 'object_insert_plain is callable';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform refs_replace(pg_temp.g('minutes'), null, 'mention', array[pg_temp.g('bob')]);
+    assert false, 'refs_replace is callable';
+  exception when insufficient_privilege then null;
+  end;
 end $$;
 
 reset role;

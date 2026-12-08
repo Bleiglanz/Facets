@@ -26,7 +26,7 @@ pub async fn roots(conn: &mut PgConnection) -> AppResult<Vec<TreeNode>> {
     let sql = format!(
         "select {TREE_COLS} from node n
          where n.container_id is null and n.deleted_at is null and n.facet = 'space'
-           and n.id is distinct from (select object_id from core_ref where name = 'directory')
+           and n.id not in (select object_id from core_ref where name in ('directory', 'direct'))
          order by (n.id = (select object_id from core_ref where name = 'home')) desc, n.created_at, n.id"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -395,7 +395,7 @@ pub async fn transitions(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Tra
          join workflow_transition t on t.workflow_id = o.workflow_id and t.from_state = o.state_id
          join workflow_state ws on ws.workflow_id = t.workflow_id and ws.id = t.to_state
          where o.id = $1 and my_rights(o.id) & t.required_right <> 0
-         order by ws.id",
+         order by ws.position, ws.id",
     )
     .bind(id)
     .fetch_all(conn)
@@ -419,7 +419,7 @@ pub async fn places(conn: &mut PgConnection) -> AppResult<Vec<Place>> {
                 my_rights(n.id) & 4 <> 0 as writable
          from node n
          where n.deleted_at is null and n.facet in ('space', 'document')
-           and n.id is distinct from (select object_id from core_ref where name = 'directory')
+           and n.id not in (select object_id from core_ref where name in ('directory', 'direct'))
          order by n.created_at, n.id",
     )
     .fetch_all(conn)
@@ -453,7 +453,7 @@ pub async fn trash(conn: &mut PgConnection) -> AppResult<Vec<TrashItem>> {
          left join node n on n.id = o.id
          left join node cn on cn.id = o.container_id
          where o.deleted_at is not null
-           and f.name <> 'principal'
+           and f.name not in ('principal', 'message')
            and not exists (select 1 from object c
                            where c.id = o.container_id and c.deleted_at = o.deleted_at)
            and my_rights(o.id) & 4 <> 0

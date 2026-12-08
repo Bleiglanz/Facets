@@ -52,7 +52,7 @@ pub async fn search(conn: &mut PgConnection, q: &str, limit: i64) -> AppResult<V
            from node n
            where n.deleted_at is null and n.facet in ('space', 'document', 'datatable')
              and n.title ilike $2
-             and n.id is distinct from (select object_id from core_ref where name = 'directory')
+             and n.id not in (select object_id from core_ref where name in ('directory', 'direct'))
          ),
          hits as (
            select id, max(rank) as rank, max(snippet) as snippet
@@ -90,7 +90,7 @@ pub async fn recent(conn: &mut PgConnection, limit: i64) -> AppResult<Vec<Hit>> 
          join node n on n.id = r.object_id
          left join node c on c.id = n.container_id
          where n.deleted_at is null and n.facet in ('space', 'document', 'datatable')
-           and n.id is distinct from (select object_id from core_ref where name = 'directory')
+           and n.id not in (select object_id from core_ref where name in ('directory', 'direct'))
          order by r.changed_at desc
          limit $1",
     )
