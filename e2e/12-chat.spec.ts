@@ -41,7 +41,7 @@ test("chat: a message arrives live with an unread badge, and is answered in a th
   await b.page.goto("/");
   const bHome = b.page.locator(`.sidebar .tree-item[data-id="${home}"]`);
   await expect(bHome).toBeVisible();
-  await expect(b.page.locator(".sidebar .unread-badge")).toHaveCount(0);
+  await expect(b.page.locator("#sidebar-nav .unread-badge")).toHaveCount(0);
 
   // Ada posts. Bob's sidebar shows it without a reload: a dot on the collapsed space...
   const aEditor = a.page.locator("#page [data-composer] .ProseMirror");
@@ -49,7 +49,7 @@ test("chat: a message arrives live with an unread badge, and is answered in a th
   await a.page.keyboard.type("Hello team");
   await a.page.keyboard.press("Enter");
   await expect(a.page.locator("#page .msg")).toHaveCount(1);
-  await expect(a.page.locator(".sidebar .unread-badge")).toHaveCount(0);
+  await expect(a.page.locator("#sidebar-nav .unread-badge")).toHaveCount(0);
   await expect(bHome.locator(":scope > .tree-row .unread-dot")).toBeVisible();
 
   // ... and, once the channel is on screen, bold with a count.
@@ -65,7 +65,7 @@ test("chat: a message arrives live with an unread badge, and is answered in a th
   await bChannel.locator(".tree-link").click();
   await b.page.waitForURL(channelUrl);
   await expect(b.page.locator("#page .msg")).toContainText("Hello team");
-  await expect(b.page.locator(".sidebar .unread-badge")).toHaveCount(0);
+  await expect(b.page.locator("#sidebar-nav .unread-badge")).toHaveCount(0);
 
   // A message that arrives while Bob is reading shows at once and leaves no badge.
   await aEditor.click();
@@ -74,7 +74,7 @@ test("chat: a message arrives live with an unread badge, and is answered in a th
   await expect(b.page.locator("#page .msgs--channel .msg")).toHaveCount(2);
   await expect(b.page.locator("#page .msgs--channel .msg").nth(1)).toContainText("Standup at ten");
   await b.page.waitForTimeout(1_000);
-  await expect(b.page.locator(".sidebar .unread-badge")).toHaveCount(0);
+  await expect(b.page.locator("#sidebar-nav .unread-badge")).toHaveCount(0);
 
   // Bob answers in a thread.
   const bSecond = b.page.locator("#page .msgs--channel .msg").nth(1);
@@ -118,7 +118,7 @@ test("chat: a message arrives live with an unread badge, and is answered in a th
   const line = b.page.locator("#page .msg-new");
   await expect(line).toHaveCount(1);
   await expect(b.page.locator("#page .msg-new + .msg")).toContainText("Third message");
-  await expect(b.page.locator(".sidebar .unread-badge")).toHaveCount(0);
+  await expect(b.page.locator("#sidebar-nav .unread-badge")).toHaveCount(0);
 
   // The copied link of a message opens the channel at that message.
   const r = await b.page.request.get(`/m/${await bSecond.getAttribute("data-id")}`, { maxRedirects: 0 });

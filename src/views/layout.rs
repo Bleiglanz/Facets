@@ -181,6 +181,9 @@ fn sidebar(user: &CurrentUser, tree: Option<Markup>, current: Option<Uuid>) -> M
                 (icon("search")) span { "Search" } kbd data-mod-key { "Ctrl K" }
             }
             div class="sidebar__links" {
+                a class="sidebar-link" href="/inbox" data-nav="inbox" {
+                    (icon("bell")) span { "Inbox" }
+                }
                 a class="sidebar-link" href="/my/tickets" data-nav="my-tickets" {
                     (icon("ticket")) span { "My tickets" }
                 }

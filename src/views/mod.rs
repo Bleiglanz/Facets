@@ -3,7 +3,9 @@
 pub mod account;
 pub mod admin;
 pub mod channel;
+pub mod derive;
 pub mod files;
+pub mod inbox;
 pub mod layout;
 pub mod messages;
 pub mod node;

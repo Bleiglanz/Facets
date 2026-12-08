@@ -30,14 +30,37 @@ pub struct Message {
     /// Attached files, filled in by [`with_files`].
     #[sqlx(skip)]
     pub files: Vec<crate::model::files::FileRow>,
+    /// What was made from this message (tickets, documents), as far as the caller can
+    /// read it.
+    #[sqlx(skip)]
+    pub made: Vec<crate::model::refs::Ref>,
 }
 
 /// Loads the attachments of a page of messages in one query.
 async fn with_files(conn: &mut PgConnection, messages: &mut [Message]) -> AppResult<()> {
     let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
     let mut files = crate::model::files::attached_many(conn, &ids).await?;
+    let made: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "select e.dst, e.src from edge e join object o on o.id = e.src
+         where e.kind = 'derived' and e.dst = any($1) and o.deleted_at is null
+         order by o.created_at",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let found = if made.is_empty() {
+        Default::default()
+    } else {
+        let targets: Vec<Uuid> = made.iter().map(|m| m.1).collect();
+        crate::model::refs::resolve(conn, &targets).await?
+    };
     for m in messages {
         m.files = files.remove(&m.id).unwrap_or_default();
+        m.made = made
+            .iter()
+            .filter(|(src, _)| *src == m.id)
+            .filter_map(|(_, made)| found.get(made).cloned())
+            .collect();
     }
     Ok(())
 }

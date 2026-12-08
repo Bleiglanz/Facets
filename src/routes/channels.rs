@@ -131,8 +131,9 @@ pub async fn unread(db: Db) -> AppResult<Json<serde_json::Value>> {
         counts.insert(id.to_string(), n);
         parents.insert(id.to_string(), path);
     }
+    let inbox = crate::model::inbox::unread(&mut c).await?;
     Ok(Json(
-        json!({ "channels": counts, "watch": watch, "parents": parents }),
+        json!({ "channels": counts, "watch": watch, "parents": parents, "inbox": inbox }),
     ))
 }
 

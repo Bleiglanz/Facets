@@ -6,6 +6,7 @@ pub mod channels;
 pub mod content;
 pub mod documents;
 pub mod files;
+pub mod inbox;
 pub mod messages;
 pub mod nodes;
 pub mod refs;

@@ -561,6 +561,10 @@ export function mountMessages(root: HTMLElement): Island {
       case "thread":
         openThread(msg.dataset.id!);
         break;
+      case "ticket":
+      case "document":
+        void htmx.ajax("get", `/ui/derive/${msg.dataset.id}?to=${action.dataset.msgAction}`, { target: "#dialog-root", swap: "innerHTML" });
+        break;
     }
   };
   root.addEventListener("click", onClick);

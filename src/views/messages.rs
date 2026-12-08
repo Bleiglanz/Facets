@@ -133,6 +133,17 @@ pub fn message(m: &Message, refs: &Refs, viewer: Viewer) -> Markup {
                     }
                 }
                 (super::files::message_files(&m.files))
+                @if !m.made.is_empty() {
+                    div class="msg__made" data-made {
+                        span class="faint" { "Made from this:" }
+                        @for r in &m.made {
+                            a class="ref-chip" href=[r.url.as_deref()] {
+                                (icon_class(ref_icon(&r.facet), "icon icon--sm"))
+                                span class="truncate" { (super::layout::display_title(&r.title)) }
+                            }
+                        }
+                    }
+                }
                 @if viewer.threads && m.replies > 0 {
                     button type="button" class="msg__thread" data-msg-action="thread" {
                         (icon_class("message-square", "icon icon--sm"))
@@ -152,6 +163,10 @@ pub fn message(m: &Message, refs: &Refs, viewer: Viewer) -> Markup {
                     button type="button" class="icon-btn icon-btn--xs" data-msg-action="edit"
                         aria-label="Edit message" data-tooltip="Edit" { (icon("pencil")) }
                 }
+                button type="button" class="icon-btn icon-btn--xs" data-msg-action="ticket"
+                    aria-label="Make a ticket from this" data-tooltip="Make a ticket" { (icon("ticket")) }
+                button type="button" class="icon-btn icon-btn--xs" data-msg-action="document"
+                    aria-label="Make a document from this" data-tooltip="Make a document" { (icon("file-plus")) }
                 button type="button" class="icon-btn icon-btn--xs" data-msg-action="link"
                     aria-label="Copy link" data-tooltip="Copy link" { (icon("link")) }
                 @if own || viewer.rights.can_moderate() {

@@ -12,6 +12,8 @@ let watch: string[] = [];
 /** For each unread channel, the places it is inside, outermost first. */
 let parents: Record<string, string[]> = {};
 let timer: number | undefined;
+/** Unread notifications. */
+let inbox = 0;
 
 const me = () => document.body.dataset.user || "";
 
@@ -41,6 +43,7 @@ function setBadge(row: HTMLElement | null, n: number, before?: Element | null) {
 
 /** Shows the known counts on the channels of the sidebar, and marks the open conversation. */
 export function applyUnread() {
+  setBadge(document.querySelector<HTMLElement>('.sidebar-link[data-nav="inbox"]'), inbox);
   const page = document.getElementById("page");
   const open = page?.dataset.kind === "channel" ? page.dataset.node : undefined;
   // The channel being read does not flash a badge while its messages arrive.
@@ -92,6 +95,7 @@ async function refresh() {
       counts = r.channels ?? {};
       parents = r.parents ?? {};
       watch = r.watch ?? [];
+      inbox = r.inbox ?? 0;
       if (watch.join(",") !== before) resubscribe();
     }
     if (dms.ok) {
@@ -106,6 +110,19 @@ async function refresh() {
         old.replaceWith(fresh);
         htmx.process(fresh);
         resubscribe();
+      }
+    }
+    // The inbox page shows the same notifications as a list.
+    const list = document.getElementById("inbox-list");
+    if (list) {
+      const res = await fetch("/ui/inbox", { credentials: "same-origin" });
+      const t = document.createElement("template");
+      if (res.ok) t.innerHTML = await res.text();
+      const fresh = t.content.firstElementChild as HTMLElement | null;
+      const now = document.getElementById("inbox-list");
+      if (fresh && now && fresh.outerHTML !== now.outerHTML) {
+        now.replaceWith(fresh);
+        htmx.process(fresh);
       }
     }
   } catch {

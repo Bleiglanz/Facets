@@ -561,6 +561,12 @@
   border-top: var(--border-width) solid var(--border);
 }
 
+.linked .section__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .linked__group {
   display: flex;
   flex-wrap: wrap;

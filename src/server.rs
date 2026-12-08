@@ -118,6 +118,14 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/k/{id}", get(routes::tickets::page))
         .route("/my/tickets", get(routes::tickets::mine))
+        .route("/inbox", get(routes::inbox::page))
+        .route("/inbox/{id}", get(routes::inbox::open))
+        .route("/ui/inbox", get(routes::inbox::list))
+        .route("/ui/inbox/read-all", post(routes::inbox::read_all))
+        .route(
+            "/ui/derive/{id}",
+            get(routes::derive::dialog).post(routes::derive::make),
+        )
         .route("/ui/tickets", post(routes::tickets::create))
         .route("/api/views/query", post(routes::views::query))
         .route("/api/views/{id}/data", get(routes::views::saved))

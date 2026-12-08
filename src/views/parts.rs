@@ -169,7 +169,19 @@ pub fn node_menu(id: Uuid, facet: &str, rights: i32, is_root: bool, in_tree: boo
                     (icon("history")) "Activity"
                 }
             }
-            @if can_write && !is_root && facet != "row" {
+            @if !in_tree && matches!(facet, "document" | "row") {
+                button type="button" class="menu-item" role="menuitem" data-derive="ticket"
+                    hx-get={"/ui/derive/" (id) "?to=ticket"} hx-target="#dialog-root" hx-swap="innerHTML" {
+                    (icon("ticket")) "Make a ticket from this"
+                }
+            }
+            @if !in_tree && facet == "ticket" {
+                button type="button" class="menu-item" role="menuitem" data-derive="document"
+                    hx-get={"/ui/derive/" (id) "?to=document"} hx-target="#dialog-root" hx-swap="innerHTML" {
+                    (icon("file-plus")) "Make a document from this"
+                }
+            }
+            @if can_write && !is_root && !matches!(facet, "row" | "ticket") {
                 button type="button" class="menu-item" role="menuitem"
                     hx-get={"/ui/move/" (id)} hx-target="#dialog-root" hx-swap="innerHTML" {
                     (icon("folder-input")) "Move to…"

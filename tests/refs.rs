@@ -459,3 +459,361 @@ async fn an_embedded_view_is_described_only_to_those_who_can_read_its_source() {
     let _: Value = json!(null);
     app.stop().await;
 }
+
+fn text(s: &str) -> Value {
+    json!({"type": "doc", "content": s.split('\n').map(|l| json!({"type": "paragraph", "content": [{"type": "text", "text": l}]})).collect::<Vec<_>>()})
+}
+
+async fn say(app: &TestApp, c: &reqwest::Client, container: Uuid, s: &str) -> Uuid {
+    let r = c
+        .post(app.url(&format!("/ui/messages/{container}")))
+        .json(&json!({ "content": text(s) }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let html = r.text().await.unwrap();
+    let at = html.find("data-id=\"").unwrap() + 9;
+    html[at..at + 36].parse().unwrap()
+}
+
+/// Makes a ticket or a document from `src` in `container`: the status and the new id.
+async fn derive(
+    app: &TestApp,
+    c: &reqwest::Client,
+    src: Uuid,
+    to: &str,
+    container: Uuid,
+) -> (u16, Option<Uuid>) {
+    let r = c
+        .post(app.url(&format!("/ui/derive/{src}")))
+        .form(&[("to", to.to_string()), ("container", container.to_string())])
+        .send()
+        .await
+        .unwrap();
+    let s = r.status().as_u16();
+    let redirect = r
+        .headers()
+        .get("hx-redirect")
+        .map(|h| h.to_str().unwrap().to_string());
+    let v: Value = r.json().await.unwrap_or(Value::Null);
+    let id: Option<Uuid> = v["id"].as_str().and_then(|i| i.parse().ok());
+    if let Some(id) = id {
+        let prefix = if to == "ticket" { "/k/" } else { "/d/" };
+        assert_eq!(
+            redirect,
+            Some(format!("{prefix}{id}")),
+            "the browser is sent to the new object"
+        );
+    }
+    (s, id)
+}
+
+async fn column(app: &TestApp, facet: &str, pg_name: &str) -> i32 {
+    app.as_master::<i32>(
+        "select c.id from column_def c join facet_def f on f.id = c.facet_id
+         where f.name = $1 and c.pg_name = $2",
+        &[facet, pg_name],
+    )
+    .await
+}
+
+async fn one<T>(app: &TestApp, sql: &'static str, id: Uuid) -> T
+where
+    T: Send + Unpin + for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    let mut owner = app.owner().await;
+    sqlx::query_scalar(sql)
+        .bind(id)
+        .fetch_one(&mut owner)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_object_is_made_from_another_for_each_supported_pair() {
+    let app = TestApp::start().await;
+    let ada_id = app.create_user("ada", "ada-password-1").await;
+    app.create_user("bob", "bob-password-1").await;
+    let ada = app.login("ada", "ada-password-1").await;
+    let bob = app.login("bob", "bob-password-1").await;
+    let ada_c = cookie(&app, "ada", "ada-password-1").await;
+    let home = home(&app).await;
+    let body = column(&app, "document", "body").await;
+    let description = column(&app, "ticket", "description").await;
+
+    // Document to ticket: title, text and the collaborative state are copied.
+    let spec = create_node(&app, &ada, home, "document").await;
+    rename(&app, &ada, spec, "Printer spec").await;
+    let mut e = Editor::open(&app, &ada_c, spec, body).await;
+    e.write("It must print.", &[], &[]).await;
+    e.close().await;
+    let (s, ticket) = derive(&app, &ada, spec, "ticket", home).await;
+    assert_eq!(s, 201);
+    let ticket = ticket.unwrap();
+    assert_eq!(
+        one::<String>(
+            &app,
+            "select title from ticket where object_id = $1",
+            ticket
+        )
+        .await,
+        "Printer spec"
+    );
+    assert_eq!(
+        one::<String>(
+            &app,
+            "select description from ticket where object_id = $1",
+            ticket
+        )
+        .await,
+        "It must print."
+    );
+    assert_eq!(
+        edges(&app, ticket).await,
+        vec![("derived".to_string(), spec)]
+    );
+    assert!(
+        one::<bool>(&app, "select (select state from richtext_state where object_id = $1) = (select state from richtext_state s join document d on d.object_id = s.object_id where d.title = 'Printer spec')", ticket).await,
+        "the state is a copy"
+    );
+    // The copy is independent: each side is edited without touching the other.
+    let mut e = Editor::open(&app, &ada_c, spec, body).await;
+    e.write("It must print in colour.", &[], &[]).await;
+    e.close().await;
+    assert_eq!(
+        one::<String>(
+            &app,
+            "select description from ticket where object_id = $1",
+            ticket
+        )
+        .await,
+        "It must print."
+    );
+    let mut e = Editor::open(&app, &ada_c, ticket, description).await;
+    assert_eq!(
+        facets::collab::doc::projection(&e.doc),
+        "It must print.",
+        "the ticket opens with the copied text"
+    );
+    e.write("Buy a printer.", &[], &[]).await;
+    e.close().await;
+    assert_eq!(
+        one::<String>(
+            &app,
+            "select description from ticket where object_id = $1",
+            ticket
+        )
+        .await,
+        "Buy a printer."
+    );
+    assert_eq!(
+        one::<String>(&app, "select body from document where object_id = $1", spec).await,
+        "It must print in colour."
+    );
+    assert_eq!(
+        edges(&app, ticket).await,
+        vec![("derived".to_string(), spec)],
+        "saving keeps the link"
+    );
+
+    // Both sides show the link.
+    let (_, page) = get_text(&app, &ada, &format!("/d/{spec}")).await;
+    assert!(
+        page.contains("Made from this")
+            && page.contains("Printer spec")
+            && page.contains(&format!("/k/{ticket}")),
+        "{page}"
+    );
+    let (_, page) = get_text(&app, &ada, &format!("/k/{ticket}")).await;
+    assert!(page.contains("Made from") && page.contains(&format!("/d/{spec}")));
+    assert!(page.contains("Make a document from this"));
+
+    // Ticket to document.
+    let (s, doc) = derive(&app, &ada, ticket, "document", home).await;
+    assert_eq!(s, 201);
+    let doc = doc.unwrap();
+    assert_eq!(
+        one::<String>(&app, "select title from document where object_id = $1", doc).await,
+        "Printer spec"
+    );
+    assert_eq!(
+        one::<String>(&app, "select body from document where object_id = $1", doc).await,
+        "Buy a printer."
+    );
+    assert_eq!(
+        edges(&app, doc).await,
+        vec![("derived".to_string(), ticket)]
+    );
+
+    // Message to ticket and to document: the first line is the title, the text is copied.
+    let channel = create_node(&app, &ada, home, "channel").await;
+    let msg = say(
+        &app,
+        &ada,
+        channel,
+        "The printer is on fire\nSecond floor, next to the kitchen.",
+    )
+    .await;
+    let (s, from_msg) = derive(&app, &bob, msg, "ticket", home).await;
+    assert_eq!(s, 201);
+    let from_msg = from_msg.unwrap();
+    assert_eq!(
+        one::<String>(
+            &app,
+            "select title from ticket where object_id = $1",
+            from_msg
+        )
+        .await,
+        "The printer is on fire"
+    );
+    assert!(
+        one::<String>(
+            &app,
+            "select description from ticket where object_id = $1",
+            from_msg
+        )
+        .await
+        .contains("next to the kitchen")
+    );
+    assert!(
+        !one::<bool>(
+            &app,
+            "select exists (select 1 from richtext_state where object_id = $1)",
+            from_msg
+        )
+        .await,
+        "from a message, the text alone"
+    );
+    assert_eq!(
+        one::<Uuid>(
+            &app,
+            "select created_by from object where id = $1",
+            from_msg
+        )
+        .await,
+        one::<Uuid>(
+            &app,
+            "select object_id from principal where name = 'bob' and $1 is not null",
+            from_msg
+        )
+        .await
+    );
+    let (s, note) = derive(&app, &ada, msg, "document", spec).await;
+    assert_eq!(s, 201, "a document may go into a document");
+    assert_eq!(
+        edges(&app, note.unwrap()).await,
+        vec![("derived".to_string(), msg)]
+    );
+    // The message says what was made from it.
+    let (_, list) = get_text(&app, &ada, &format!("/ui/messages/{channel}")).await;
+    assert!(
+        list.contains("data-made") && list.contains(&format!("/k/{from_msg}")),
+        "{list}"
+    );
+    assert!(list.contains("Make a ticket from this") && list.contains("Make a document from this"));
+    assert_eq!(
+        one::<String>(&app, "select body from message where object_id = $1", msg).await,
+        "The printer is on fire\nSecond floor, next to the kitchen.",
+        "the source is untouched"
+    );
+
+    // Table row to ticket: the primary column is the title.
+    let table = create_node(&app, &ada, home, "datatable").await;
+    let (_, schema) = api_get(&app, &ada, &format!("/api/tables/{table}/schema")).await;
+    let name = schema["columns"][0]["id"].as_i64().unwrap();
+    let (s, row) = api_send(
+        &app,
+        &ada,
+        Method::POST,
+        &format!("/api/tables/{table}/rows"),
+        json!({name.to_string(): "Acme order"}),
+    )
+    .await;
+    assert_eq!(s, 201, "{row}");
+    let row: Uuid = row["id"].as_str().unwrap().parse().unwrap();
+    let (s, from_row) = derive(&app, &ada, row, "ticket", home).await;
+    assert_eq!(s, 201);
+    assert_eq!(
+        one::<String>(
+            &app,
+            "select title from ticket where object_id = $1",
+            from_row.unwrap()
+        )
+        .await,
+        "Acme order"
+    );
+    let (_, page) = get_text(&app, &ada, &format!("/t/{table}/r/{row}")).await;
+    assert!(page.contains("Make a ticket from this") && page.contains("Made from this"));
+
+    // The dialog offers the places: spaces for a ticket, documents too for a document.
+    let (s, dialog) = get_text(&app, &ada, &format!("/ui/derive/{spec}?to=ticket")).await;
+    assert_eq!(s, 200);
+    assert!(
+        dialog.contains("Make a ticket from “Printer spec”")
+            && dialog.contains(&format!("value=\"{home}\""))
+    );
+    assert!(
+        !dialog.contains(&format!("value=\"{doc}\"")),
+        "a ticket cannot live in a document"
+    );
+    let (_, dialog) = get_text(&app, &ada, &format!("/ui/derive/{msg}?to=document")).await;
+    assert!(dialog.contains(&format!("value=\"{doc}\"")));
+
+    // What is not supported is refused, and nothing is made.
+    let tickets = app
+        .as_master::<i64>("select count(*) from ticket", &[])
+        .await;
+    assert_eq!(derive(&app, &ada, spec, "document", home).await.0, 422);
+    assert_eq!(derive(&app, &ada, table, "ticket", home).await.0, 422);
+    assert_eq!(derive(&app, &ada, ticket, "ticket", home).await.0, 422);
+    assert_eq!(derive(&app, &ada, spec, "channel", home).await.0, 400);
+    assert_eq!(
+        derive(&app, &ada, spec, "ticket", spec).await.0,
+        422,
+        "tickets live in spaces"
+    );
+    assert_eq!(
+        get_text(&app, &ada, &format!("/ui/derive/{spec}?to=document"))
+            .await
+            .0,
+        422
+    );
+    assert_eq!(
+        get_text(&app, &ada, &format!("/ui/derive/{table}?to=ticket"))
+            .await
+            .0,
+        422
+    );
+
+    // Rights on both ends: read on the source, write on the place.
+    let private = create_node(&app, &ada, home, "space").await;
+    app.restrict(ada_id, private).await;
+    assert_eq!(
+        derive(&app, &bob, spec, "ticket", private).await.0,
+        403,
+        "no write on the place"
+    );
+    app.restrict(ada_id, spec).await;
+    assert_eq!(
+        derive(&app, &bob, spec, "ticket", home).await.0,
+        403,
+        "no read on the source"
+    );
+    assert_eq!(
+        get_text(&app, &bob, &format!("/ui/derive/{spec}?to=ticket"))
+            .await
+            .0,
+        404
+    );
+    assert_eq!(
+        app.as_master::<i64>("select count(*) from ticket", &[])
+            .await,
+        tickets
+    );
+    // Bob does not learn what his ticket's neighbour was made from.
+    let (_, page) = get_text(&app, &bob, &format!("/k/{ticket}")).await;
+    assert!(!page.contains("Printer spec\u{201d}") && !page.contains(&format!("/d/{spec}")));
+    assert_eq!(derive(&app, &ada, spec, "ticket", private).await.0, 201);
+    app.stop().await;
+}

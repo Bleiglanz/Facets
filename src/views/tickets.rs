@@ -154,7 +154,7 @@ pub fn ticket_page(
         div class="menu-anchor" {
             button type="button" class="icon-btn" data-menu-trigger aria-haspopup="menu"
                 aria-expanded="false" aria-label="More actions" { (icon("ellipsis")) }
-            (node_menu(head.id, "row", head.rights, false, false))
+            (node_menu(head.id, "ticket", head.rights, false, false))
         }
     };
     let page = layout::page(
@@ -198,7 +198,7 @@ pub fn ticket_panel(
                 div class="menu-anchor" {
                     button type="button" class="icon-btn" data-menu-trigger aria-haspopup="menu"
                         aria-expanded="false" aria-label="More actions" { (icon("ellipsis")) }
-                    (node_menu(head.id, "row", head.rights, false, false))
+                    (node_menu(head.id, "ticket", head.rights, false, false))
                 }
             }
             div class="panel__body" { (ticket_body(table, row, head, transitions)) (below) }
