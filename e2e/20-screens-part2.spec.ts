@@ -225,7 +225,8 @@ for (const v of VARIANTS) {
 
       // Direct message.
       await a.page.goto(at.dm);
-      await expect(a.page.locator("#page .msg")).toHaveCount(3);
+      // The two may have talked before, in another test: the conversation ends with ours.
+      await expect(a.page.locator("#page .msg").last()).toContainText("I will send an invitation.");
       await shot(a.page, `22-direct-message-${suffix}`);
 
       // Document with an embedded chart and comments.
