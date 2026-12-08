@@ -52,6 +52,7 @@ export function errorMessage(status: number, body: string): string {
     case 429:
       return "Too many requests. Wait a moment and try again.";
     default:
+      if (status === 503) return "The server is busy. Try again in a moment.";
       if (status >= 500) return "Something went wrong. Please try again.";
       return body.trim().slice(0, 300) || "That did not work.";
   }

@@ -38,28 +38,34 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
 #[derive(Clone, Debug)]
 pub struct RequestId(pub String);
 
-pub async fn request_id(mut req: Request, next: Next) -> Response {
+pub async fn request_id(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
     let id = Uuid::new_v4().simple().to_string()[..12].to_string();
     req.extensions_mut().insert(RequestId(id.clone()));
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let span = tracing::info_span!("request", id = %id, %method, %path);
     let start = std::time::Instant::now();
-    let mut res = tracing::Instrument::instrument(next.run(req), span.clone()).await;
+    let run =
+        crate::diag::with_request(tracing::Instrument::instrument(next.run(req), span.clone()));
+    tokio::pin!(run);
+    // A request that is still running after a second gets a database activity snapshot.
+    let (mut res, pool_wait) = tokio::select! {
+        out = &mut run => out,
+        _ = tokio::time::sleep(crate::diag::SLOW_REQUEST) => {
+            st.snapshots.take(&st.pool, &format!("{id} {method} {path}"));
+            run.await
+        }
+    };
     let status = res.status();
+    let ms = start.elapsed().as_millis() as u64;
+    let pool_wait_ms = pool_wait.as_millis() as u64;
     span.in_scope(|| {
         if status.is_server_error() {
-            tracing::error!(
-                status = status.as_u16(),
-                ms = start.elapsed().as_millis() as u64,
-                "request failed"
-            );
+            tracing::error!(status = status.as_u16(), ms, pool_wait_ms, "request failed");
+        } else if start.elapsed() >= crate::diag::SLOW_REQUEST {
+            tracing::warn!(status = status.as_u16(), ms, pool_wait_ms, "slow request");
         } else {
-            tracing::info!(
-                status = status.as_u16(),
-                ms = start.elapsed().as_millis() as u64,
-                "request"
-            );
+            tracing::info!(status = status.as_u16(), ms, pool_wait_ms, "request");
         }
     });
     if let Ok(v) = HeaderValue::from_str(&id) {
@@ -187,20 +193,24 @@ pub async fn require_session(
     let Some(token) = jar.get(session::COOKIE).map(|c| c.value().to_string()) else {
         return unauthenticated(&req);
     };
-    let mut tx = match st.pool.begin().await {
+    let mut tx = match crate::diag::begin(&st.pool).await {
         Ok(tx) => tx,
         Err(e) => return AppError::from(e).into_response(),
     };
     let principal = match session::lookup(&mut tx, &token).await {
         Ok(Some(p)) => p,
         Ok(None) => {
+            let _ = tx.rollback().await;
             let mut res = unauthenticated(&req);
             if let Ok(v) = HeaderValue::from_str(&removal_cookie(&st).to_string()) {
                 res.headers_mut().append(header::SET_COOKIE, v);
             }
             return res;
         }
-        Err(e) => return AppError::from(e).into_response(),
+        Err(e) => {
+            let _ = tx.rollback().await;
+            return AppError::from(e).into_response();
+        }
     };
     let setup = async {
         db::set_principal(&mut tx, principal).await?;
@@ -211,15 +221,18 @@ pub async fn require_session(
         .bind(principal)
         .fetch_optional(&mut *tx)
         .await?;
-        let touched = session::touch(&mut tx, &token, st.cfg.session_ttl_days).await?;
-        Ok::<_, sqlx::Error>((name, touched))
+        Ok::<_, sqlx::Error>(name)
     };
-    let (name, touched) = match setup.await {
+    let name = match setup.await {
         Ok(v) => v,
-        Err(e) => return AppError::from(e).into_response(),
+        Err(e) => {
+            let _ = tx.rollback().await;
+            return AppError::from(e).into_response();
+        }
     };
     let Some(name) = name else {
         // The principal was deactivated.
+        let _ = tx.rollback().await;
         return unauthenticated(&req);
     };
     let user = CurrentUser {
@@ -234,11 +247,20 @@ pub async fn require_session(
 
     let mut res = next.run(req).await;
 
-    if let Some(tx) = slot.take().await {
+    let mut touched = false;
+    if let Some(mut tx) = slot.take().await {
         let ok = res.status().is_success() || res.status().is_redirection();
         let ok = ok && res.extensions().get::<ErrorMarker>().is_none();
         if ok {
-            if let Err(e) = tx.commit().await {
+            // The sliding expiry is refreshed last, right before the commit: the update
+            // locks the session row, and the session's other requests must not wait for
+            // this one's handler behind that lock.
+            let end = async {
+                touched = session::touch(&mut tx, &token, st.cfg.session_ttl_days).await?;
+                Ok::<_, sqlx::Error>(())
+            }
+            .await;
+            if let Err(e) = db::finish(tx, end).await {
                 return AppError::from(e).into_response();
             }
         } else {

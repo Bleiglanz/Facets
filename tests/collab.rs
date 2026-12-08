@@ -462,3 +462,45 @@ async fn rows_have_collaborative_fields_and_shutdown_saves() {
     assert_eq!(text, "Met at the trade fair.\nFollow up in May");
     app.stop().await;
 }
+
+/// The y-websocket client drops a connection on which nothing arrived for 30 s. Its own
+/// presence heartbeat must therefore come back, or a quiet document reconnects forever.
+#[tokio::test]
+async fn a_lone_editor_gets_its_presence_update_back() {
+    let app = TestApp::start().await;
+    app.create_user("ada", "ada-password-1").await;
+    let origin = app.url("");
+    let ada_c = cookie(&app, "ada", "ada-password-1").await;
+    let (doc, col) = welcome(&app).await;
+    let mut ada = connect(&app, Some(&ada_c), Some(&origin), doc, col)
+        .await
+        .unwrap();
+    ada.sync().await;
+
+    let mut presence = yrs::sync::Awareness::new(Doc::new());
+    presence
+        .set_local_state(serde_json::json!({ "person": { "name": "ada" } }))
+        .unwrap();
+    let me = presence.client_id();
+    ada.send(Message::Awareness(presence.update().unwrap()))
+        .await;
+
+    let mut echoed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while !echoed {
+        let Ok(Some(Ok(WsMessage::Binary(data)))) =
+            tokio::time::timeout_at(deadline, ada.ws.next()).await
+        else {
+            break;
+        };
+        let mut dec = DecoderV1::from(data.as_ref());
+        for msg in MessageReader::new(&mut dec) {
+            if let Ok(Message::Awareness(update)) = msg {
+                echoed |= update.clients.contains_key(&me);
+            }
+        }
+    }
+    assert!(echoed, "the presence update did not come back");
+    ada.close().await;
+    app.stop().await;
+}

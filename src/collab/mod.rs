@@ -7,7 +7,7 @@
 
 pub mod doc;
 
-use crate::db::{AppError, AppResult, begin_as};
+use crate::db::{AppError, AppResult, begin_as, finish};
 use crate::shutdown::Shutdown;
 use axum::extract::ws::{CloseFrame, Message as WsMessage, Utf8Bytes, WebSocket};
 use futures::{SinkExt, StreamExt};
@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::sync::{Notify, OnceCell, broadcast, mpsc, oneshot};
 use uuid::Uuid;
 use yrs::sync::{Awareness, AwarenessUpdate, Message, MessageReader, SyncMessage};
 use yrs::updates::decoder::{Decode, DecoderV1};
@@ -49,14 +49,24 @@ struct RoomState {
     last_writer: Option<Uuid>,
 }
 
+/// What a room's saver task is asked to do.
+enum Cmd {
+    /// Save now if anything changed; answers false when the database refused.
+    Save(oneshot::Sender<bool>),
+    /// The room is closed: stop.
+    Close,
+}
+
+/// One open rich-text value. None of its locks is ever held across an `.await`: they are
+/// plain mutexes around in-memory state, and all saving goes through the room's saver task.
 pub struct Room {
     pub key: Key,
-    awareness: Mutex<Awareness>,
+    awareness: StdMutex<Awareness>,
     tx: broadcast::Sender<Out>,
     state: StdMutex<RoomState>,
     changed: Notify,
     closed: AtomicBool,
-    saving: Mutex<()>,
+    saver: mpsc::UnboundedSender<Cmd>,
 }
 
 impl Room {
@@ -67,13 +77,23 @@ impl Room {
 
     /// The current plain-text projection.
     pub async fn projection(&self) -> String {
-        doc::projection(self.awareness.lock().await.doc())
+        doc::projection(self.awareness.lock().unwrap().doc())
+    }
+
+    /// Asks the saver task to save now and waits for the outcome. False when the database
+    /// refused the save.
+    async fn save_now(&self) -> bool {
+        let (reply, outcome) = oneshot::channel();
+        if self.saver.send(Cmd::Save(reply)).is_err() {
+            // The saver has stopped: the room is closed and has nothing left to save.
+            return true;
+        }
+        outcome.await.unwrap_or(true)
     }
 
     /// Saves the document if it changed since the last save. Returns false when the
-    /// database refused the save.
+    /// database refused the save. Called by the saver task only, so saves never overlap.
     async fn save(&self, pool: &PgPool) -> bool {
-        let _guard = self.saving.lock().await;
         let (version, writer) = {
             let s = self.state.lock().unwrap();
             if s.version == s.saved {
@@ -83,19 +103,20 @@ impl Room {
         };
         let Some(writer) = writer else { return true };
         let (state, text) = {
-            let aw = self.awareness.lock().await;
+            let aw = self.awareness.lock().unwrap();
             (doc::encode(aw.doc()), doc::projection(aw.doc()))
         };
         let result: Result<(), sqlx::Error> = async {
             let mut tx = begin_as(pool, writer).await?;
-            sqlx::query("select richtext_save($1, $2, $3, $4)")
+            let saved = sqlx::query("select richtext_save($1, $2, $3, $4)")
                 .bind(self.key.0)
                 .bind(self.key.1)
                 .bind(&state)
                 .bind(&text)
                 .execute(&mut *tx)
-                .await?;
-            tx.commit().await
+                .await
+                .map(|_| ());
+            finish(tx, saved).await
         }
         .await;
         match result {
@@ -114,9 +135,12 @@ impl Room {
     }
 }
 
+/// A place in the registry: empty while the first connection loads the value.
+type Entry = Arc<OnceCell<Arc<Room>>>;
+
 /// All open rooms.
 pub struct Rooms {
-    map: Mutex<HashMap<Key, Arc<Room>>>,
+    map: StdMutex<HashMap<Key, Entry>>,
     pool: PgPool,
     next_conn: AtomicU64,
 }
@@ -124,7 +148,7 @@ pub struct Rooms {
 impl Rooms {
     pub fn new(pool: PgPool) -> Self {
         Rooms {
-            map: Mutex::new(HashMap::new()),
+            map: StdMutex::new(HashMap::new()),
             pool,
             next_conn: AtomicU64::new(1),
         }
@@ -132,84 +156,139 @@ impl Rooms {
 
     /// Joins the room, opening it (as `principal`, who may read it) when needed.
     async fn join(self: &Arc<Self>, key: Key, principal: Uuid) -> AppResult<Arc<Room>> {
-        let mut map = self.map.lock().await;
-        if let Some(room) = map.get(&key)
-            && !room.closed.load(Ordering::SeqCst)
-        {
-            room.state.lock().unwrap().conns += 1;
-            return Ok(room.clone());
-        }
-        // Load inside the map lock, so two first connections cannot both build the content.
-        let ydoc = {
-            let mut tx = begin_as(&self.pool, principal).await?;
-            let (state, text) = load_value(&mut tx, key).await?;
-            tx.commit().await?;
-            match state {
-                Some(bytes) => doc::load(&bytes)
-                    .map_err(|e| AppError::internal(&format!("stored rich text: {e}")))?,
-                None => {
-                    let d = yrs::Doc::new();
-                    doc::fragment(&d);
-                    if !text.trim().is_empty() {
-                        doc::fill_from_text(&d, &text);
+        loop {
+            let entry: Entry = {
+                let mut map = self.map.lock().unwrap();
+                let entry = map.entry(key).or_default().clone();
+                match entry.get() {
+                    Some(room) if !room.closed.load(Ordering::SeqCst) => {
+                        room.state.lock().unwrap().conns += 1;
+                        return Ok(room.clone());
                     }
-                    d
+                    Some(_) => {
+                        // Closed and about to be removed: start over with a new entry.
+                        map.remove(&key);
+                        continue;
+                    }
+                    None => entry,
                 }
+            };
+            // The value is loaded outside the registry lock. The entry lets exactly one
+            // connection load it, so two first connections cannot both build the content.
+            let opened = entry
+                .get_or_try_init(|| self.open(key, principal))
+                .await
+                .cloned();
+            let mut map = self.map.lock().unwrap();
+            let current = map.get(&key).is_some_and(|e| Arc::ptr_eq(e, &entry));
+            match opened {
+                Ok(room) if current && !room.closed.load(Ordering::SeqCst) => {
+                    room.state.lock().unwrap().conns += 1;
+                    return Ok(room);
+                }
+                // Closed while we were joining: open it again.
+                Ok(_) => continue,
+                Err(e) => {
+                    if current {
+                        map.remove(&key);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    /// Loads the value and starts the room with its saver task.
+    async fn open(self: &Arc<Self>, key: Key, principal: Uuid) -> AppResult<Arc<Room>> {
+        let mut tx = begin_as(&self.pool, principal).await?;
+        let loaded = load_value(&mut tx, key).await;
+        let (state, text) = finish(tx, loaded).await?;
+        let ydoc = match state {
+            Some(bytes) => doc::load(&bytes)
+                .map_err(|e| AppError::internal(&format!("stored rich text: {e}")))?,
+            None => {
+                let d = yrs::Doc::new();
+                doc::fragment(&d);
+                if !text.trim().is_empty() {
+                    doc::fill_from_text(&d, &text);
+                }
+                d
             }
         };
         let (tx, _) = broadcast::channel(1024);
+        let (saver, commands) = mpsc::unbounded_channel();
         let room = Arc::new(Room {
             key,
-            awareness: Mutex::new(Awareness::new(ydoc)),
+            awareness: StdMutex::new(Awareness::new(ydoc)),
             tx,
-            state: StdMutex::new(RoomState {
-                conns: 1,
-                ..Default::default()
-            }),
+            state: StdMutex::new(RoomState::default()),
             changed: Notify::new(),
             closed: AtomicBool::new(false),
-            saving: Mutex::new(()),
+            saver,
         });
-        map.insert(key, room.clone());
-        self.spawn_saver(room.clone());
+        self.spawn_saver(room.clone(), commands);
         Ok(room)
     }
 
-    /// Saves 2 s after the last change.
-    fn spawn_saver(self: &Arc<Self>, room: Arc<Room>) {
+    /// The room's saver task: saves 2 s after the last change, and at once when asked.
+    fn spawn_saver(self: &Arc<Self>, room: Arc<Room>, mut commands: mpsc::UnboundedReceiver<Cmd>) {
         let rooms = self.clone();
         tokio::spawn(async move {
             loop {
-                room.changed.notified().await;
-                if room.closed.load(Ordering::SeqCst) {
-                    return;
-                }
-                loop {
-                    tokio::select! {
-                        _ = tokio::time::sleep(SAVE_DELAY) => break,
-                        _ = room.changed.notified() => {
-                            if room.closed.load(Ordering::SeqCst) { return; }
+                let mut asked = None;
+                tokio::select! {
+                    _ = room.changed.notified() => {
+                        // Wait until the changes pause, unless a save is asked for.
+                        loop {
+                            tokio::select! {
+                                _ = tokio::time::sleep(SAVE_DELAY) => break,
+                                _ = room.changed.notified() => {}
+                                cmd = commands.recv() => match cmd {
+                                    Some(Cmd::Save(reply)) => {
+                                        asked = Some(reply);
+                                        break;
+                                    }
+                                    Some(Cmd::Close) | None => return,
+                                },
+                            }
                         }
                     }
+                    cmd = commands.recv() => match cmd {
+                        Some(Cmd::Save(reply)) => asked = Some(reply),
+                        Some(Cmd::Close) | None => return,
+                    },
                 }
-                if !room.save(&rooms.pool).await {
-                    rooms.reload(&room).await;
-                    return;
+                let ok = room.save(&rooms.pool).await;
+                match asked {
+                    // Whoever asked deals with a refusal.
+                    Some(reply) => {
+                        let _ = reply.send(ok);
+                    }
+                    None if !ok => {
+                        rooms.reload(&room);
+                        return;
+                    }
+                    None => {}
                 }
             }
         });
+    }
+
+    fn remove(map: &mut HashMap<Key, Entry>, room: &Arc<Room>) {
+        let same = map
+            .get(&room.key)
+            .is_some_and(|e| e.get().is_some_and(|r| Arc::ptr_eq(r, room)));
+        if same {
+            map.remove(&room.key);
+        }
     }
 
     /// Drops the room's pending changes: clients are told to reload, and the next
     /// connection opens the room again from the database.
-    async fn reload(&self, room: &Arc<Room>) {
+    fn reload(&self, room: &Arc<Room>) {
         room.closed.store(true, Ordering::SeqCst);
-        room.changed.notify_waiters();
-        let mut map = self.map.lock().await;
-        if map.get(&room.key).is_some_and(|r| Arc::ptr_eq(r, room)) {
-            map.remove(&room.key);
-        }
-        drop(map);
+        let _ = room.saver.send(Cmd::Close);
+        Self::remove(&mut self.map.lock().unwrap(), room);
         let _ = room.tx.send(Out::Reload);
     }
 
@@ -223,26 +302,28 @@ impl Rooms {
         if !last || room.closed.load(Ordering::SeqCst) {
             return;
         }
-        if !room.save(&self.pool).await {
-            self.reload(room).await;
+        if !room.save_now().await {
+            self.reload(room);
             return;
         }
-        let mut map = self.map.lock().await;
+        let mut map = self.map.lock().unwrap();
         // Someone may have joined while we were saving.
         if room.state.lock().unwrap().conns == 0 {
             room.closed.store(true, Ordering::SeqCst);
-            room.changed.notify_waiters();
-            if map.get(&room.key).is_some_and(|r| Arc::ptr_eq(r, room)) {
-                map.remove(&room.key);
-            }
+            let _ = room.saver.send(Cmd::Close);
+            Self::remove(&mut map, room);
         }
+    }
+
+    fn rooms(&self) -> Vec<Arc<Room>> {
+        let map = self.map.lock().unwrap();
+        map.values().filter_map(|e| e.get().cloned()).collect()
     }
 
     /// Saves every room with unsaved changes (on shutdown).
     pub async fn save_all(&self) {
-        let rooms: Vec<Arc<Room>> = self.map.lock().await.values().cloned().collect();
-        for room in rooms {
-            if room.is_dirty() && !room.save(&self.pool).await {
+        for room in self.rooms() {
+            if room.is_dirty() && !room.save_now().await {
                 tracing::warn!(object = %room.key.0, "unsaved rich text dropped at shutdown");
             }
         }
@@ -250,12 +331,13 @@ impl Rooms {
 
     /// The number of open rooms (for tests).
     pub async fn open_rooms(&self) -> usize {
-        self.map.lock().await.len()
+        self.rooms().len()
     }
 
     /// The room for `key` if it is open (for tests).
     pub async fn get(&self, key: Key) -> Option<Arc<Room>> {
-        self.map.lock().await.get(&key).cloned()
+        let map = self.map.lock().unwrap();
+        map.get(&key).and_then(|e| e.get().cloned())
     }
 }
 
@@ -335,7 +417,7 @@ pub async fn serve(
 
     // Greeting: our state vector (sync step 1) and the current presence.
     let greeting = {
-        let aw = room.awareness.lock().await;
+        let aw = room.awareness.lock().unwrap();
         let sv = aw.doc().transact().state_vector();
         let mut out = vec![Message::Sync(SyncMessage::SyncStep1(sv)).encode_v1()];
         if let Ok(update) = aw.update()
@@ -402,7 +484,7 @@ pub async fn serve(
 
     // Remove this connection's presence and tell the others.
     if !clients.is_empty() {
-        let mut aw = room.awareness.lock().await;
+        let mut aw = room.awareness.lock().unwrap();
         for c in &clients {
             aw.remove_state(*c);
         }
@@ -428,7 +510,7 @@ async fn handle(
 ) -> Result<Vec<Vec<u8>>, String> {
     let mut decoder = DecoderV1::from(data);
     let mut replies = Vec::new();
-    let mut aw = room.awareness.lock().await;
+    let mut aw = room.awareness.lock().unwrap();
     for msg in MessageReader::new(&mut decoder) {
         match msg.map_err(|e| e.to_string())? {
             Message::Sync(SyncMessage::SyncStep1(sv)) => {
@@ -465,6 +547,10 @@ async fn handle(
                 remember_clients(&update, clients);
                 aw.apply_update(update.clone()).map_err(|e| e.to_string())?;
                 let data = Message::Awareness(update).encode_v1();
+                // The sender gets its update back, as from the reference server. The
+                // y-websocket client closes a connection on which nothing arrived for 30 s;
+                // its own presence heartbeat (every 15 s) keeps a quiet document connected.
+                replies.push(data.clone());
                 let _ = room.tx.send(Out::Msg {
                     from: id,
                     data: Arc::new(data),

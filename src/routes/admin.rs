@@ -5,8 +5,10 @@ use super::{Hx, frame};
 use crate::auth::{CurrentUser, password};
 use crate::db::{AppError, AppResult, Db};
 use crate::model::admin;
+use crate::server::AppState;
 use crate::views::admin as v;
 use axum::Form;
+use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use uuid::Uuid;
@@ -61,6 +63,20 @@ pub async fn groups(db: Db, user: CurrentUser, hx: Hx) -> AppResult<Response> {
     groups_view(&db, &user, hx, None).await
 }
 
+/// Hashes a password while the request holds no transaction and no connection: hashing is
+/// slow and is not database work.
+async fn hash_outside_transaction(
+    st: &AppState,
+    db: &Db,
+    user: &CurrentUser,
+    password: String,
+) -> AppResult<String> {
+    db.pause().await?;
+    let hash = password::hash_async(password).await;
+    db.resume(&st.pool, user.id).await?;
+    hash.map_err(AppError::Internal)
+}
+
 #[derive(Deserialize)]
 pub struct NewUser {
     #[serde(default)]
@@ -70,6 +86,7 @@ pub struct NewUser {
 }
 
 pub async fn create_user(
+    State(st): State<AppState>,
     db: Db,
     user: CurrentUser,
     hx: Hx,
@@ -85,15 +102,15 @@ pub async fn create_user(
         )
         .await;
     }
+    // Hash first, with no transaction open; then create the user and set the password
+    // together.
+    let hash = hash_outside_transaction(&st, &db, &user, f.password).await?;
     let created = admin::create_principal(&mut *db.conn().await?, "user", &f.name).await;
     let id = match created {
         Ok(id) => id,
         Err(AppError::Rule(m)) => return users_view(&db, &user, hx, Some((&m, true))).await,
         Err(e) => return Err(e),
     };
-    let hash = password::hash_async(f.password)
-        .await
-        .map_err(AppError::Internal)?;
     admin::set_password(&mut *db.conn().await?, id, &hash).await?;
     let msg = format!("Created user “{}”.", f.name.trim());
     users_view(&db, &user, hx, Some((&msg, false))).await
@@ -107,6 +124,7 @@ pub struct ResetForm {
 }
 
 pub async fn reset_password(
+    State(st): State<AppState>,
     db: Db,
     user: CurrentUser,
     hx: Hx,
@@ -122,9 +140,7 @@ pub async fn reset_password(
         )
         .await;
     }
-    let hash = password::hash_async(f.password)
-        .await
-        .map_err(AppError::Internal)?;
+    let hash = hash_outside_transaction(&st, &db, &user, f.password).await?;
     admin::set_password(&mut *db.conn().await?, f.user, &hash).await?;
     users_view(&db, &user, hx, Some(("Password changed.", false))).await
 }

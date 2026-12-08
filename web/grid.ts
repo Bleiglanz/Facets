@@ -7,7 +7,7 @@ import { TabulatorFull as Tabulator } from "tabulator-tables";
 import type { CellComponent, ColumnComponent, ColumnDefinition, RowComponent } from "tabulator-tables";
 import htmx from "htmx.org";
 import type { Island } from "./app";
-import { onLive, type LiveEvent } from "./live";
+import { onLive, onResync, type LiveEvent } from "./live";
 import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
 import { HttpError, escapeHtml, iconMarkup, openDialogs, popupMenu, positionPopover, request, toast, toastError } from "./ui";
 
@@ -968,6 +968,11 @@ export function mountGrid(host: HTMLElement): Island {
     }
   });
 
+  // After a gap in the event stream: schema and rows again, unless a cell is being edited.
+  const offResync = onResync(() => {
+    if (!destroyed && !host.querySelector(".tabulator-editing")) void rebuild();
+  });
+
   // --- Events --------------------------------------------------------------------------
   let searchTimer: number | undefined;
   const onInput = (ev: Event) => {
@@ -1084,6 +1089,7 @@ export function mountGrid(host: HTMLElement): Island {
     destroy() {
       destroyed = true;
       offLive();
+      offResync();
       closeRelationPicker();
       document.querySelector(".filter-popover")?.remove();
       host.removeEventListener("input", onInput);

@@ -1,5 +1,6 @@
 //! `GET /events?scope=…`: Server-Sent Events with ids only.
 
+use crate::auth::CurrentUser;
 use crate::db::{AppResult, Db};
 use crate::server::AppState;
 use axum::extract::{RawQuery, State};
@@ -33,6 +34,7 @@ fn parse_scopes(raw: Option<&str>) -> Vec<Uuid> {
 pub async fn events(
     State(st): State<AppState>,
     db: Db,
+    user: CurrentUser,
     RawQuery(raw): RawQuery,
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     // Rights are checked once, at subscribe time; the stream ends after ten minutes so the
@@ -51,6 +53,10 @@ pub async fn events(
         }
     }
     let mut rx = st.live.subscribe();
+    // A session holds a few streams at most; a newer one ends the oldest (see `live`).
+    let mut slot = st
+        .live
+        .register_stream(crate::auth::session::token_hash(&user.token));
     let shutdown = st.shutdown.clone();
     let stream = async_stream(move |yield_| async move {
         let deadline = tokio::time::sleep(STREAM_LIFETIME);
@@ -59,6 +65,13 @@ pub async fn events(
             tokio::select! {
                 _ = &mut deadline => break,
                 _ = shutdown.wait() => break,
+                // The client is gone: the response body was dropped.
+                _ = yield_.closed() => break,
+                _ = &mut slot.displaced => {
+                    // Tell the page, so it does not reconnect at once and displace another.
+                    let _ = yield_.try_send(Event::default().event("replaced").data("newer"));
+                    break;
+                }
                 msg = rx.recv() => match msg {
                     Ok(c) => {
                         let hit = scopes.contains(&c.object)
@@ -68,7 +81,9 @@ pub async fn events(
                                 "object": c.object,
                                 "container": c.container,
                             });
-                            if yield_.send(Event::default().data(data.to_string())).await.is_err() {
+                            // Never wait for a slow subscriber: one whose queue is full
+                            // is dropped; its page reconnects and refetches.
+                            if yield_.try_send(Event::default().data(data.to_string())).is_err() {
                                 break;
                             }
                         }

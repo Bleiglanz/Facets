@@ -3,7 +3,7 @@
 
 import { $$, HttpError, iconMarkup, request, toastError } from "./ui";
 import iOpenLink from "./icons/arrow-up-right.svg";
-import { onLive } from "./live";
+import { onLive, onResync } from "./live";
 import { applyTitle } from "./tree";
 import { openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
 
@@ -222,5 +222,8 @@ export function initRowFormEvents() {
     for (const form of $$<HTMLElement>("[data-rowform]")) {
       if (form.dataset.row === e.object) void refresh(form);
     }
+  });
+  onResync(() => {
+    for (const form of $$<HTMLElement>("[data-rowform]")) void refresh(form);
   });
 }

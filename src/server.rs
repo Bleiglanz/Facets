@@ -12,7 +12,7 @@ use anyhow::Result;
 use axum::Router;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::Method;
-use axum::middleware::{Next, from_fn, from_fn_with_state};
+use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use sqlx::PgPool;
@@ -28,6 +28,7 @@ pub struct AppState {
     pub limiter: Arc<LoginLimiter>,
     pub live: crate::live::Hub,
     pub rooms: Arc<crate::collab::Rooms>,
+    pub snapshots: Arc<crate::diag::Snapshots>,
 }
 
 impl AppState {
@@ -39,12 +40,16 @@ impl AppState {
             limiter: Arc::new(LoginLimiter::default()),
             live: crate::live::Hub::default(),
             rooms: Arc::new(crate::collab::Rooms::new(pool.clone())),
+            snapshots: Arc::new(crate::diag::Snapshots::new(
+                (*pool.connect_options()).clone(),
+            )),
         }
     }
 
     /// Starts background work: hourly session purge and rate-limit sweep.
     pub async fn start_background(&self) -> Result<()> {
         self.live.start(self.pool.clone(), self.shutdown.clone());
+        crate::diag::start_watchdog(self.shutdown.clone());
         let st = self.clone();
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(3600));
@@ -140,12 +145,13 @@ pub fn router(state: AppState) -> Router {
         .merge(protected)
         .layer(from_fn_with_state(state.clone(), csrf))
         .layer(from_fn_with_state(state.clone(), security_headers))
-        .layer(from_fn(request_id))
+        .layer(from_fn_with_state(state.clone(), request_id))
         .with_state(state)
 }
 
 async fn healthz(State(st): State<AppState>) -> Result<&'static str, AppError> {
-    sqlx::query("select 1").execute(&st.pool).await?;
+    let mut conn = crate::diag::acquire(&st.pool).await?;
+    sqlx::query("select 1").execute(&mut *conn).await?;
     Ok("ok")
 }
 

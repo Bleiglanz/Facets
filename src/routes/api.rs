@@ -1,9 +1,11 @@
 //! The JSON API for the grid: `/api/tables/…` and `/api/columns/…`.
 
+use crate::auth::CurrentUser;
 use crate::db::{AppError, AppResult, Db};
 use crate::model::{nodes, tables};
+use crate::server::AppState;
 use axum::Json;
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
@@ -134,10 +136,14 @@ pub struct NewColumn {
 }
 
 pub async fn add_column(
+    State(st): State<AppState>,
     db: Db,
+    user: CurrentUser,
     Path(id): Path<Uuid>,
     Json(c): Json<NewColumn>,
 ) -> AppResult<Response> {
+    // A schema change: its own short transaction (see `Db::fresh`).
+    db.fresh(&st.pool, user.id).await?;
     let t = table(&db, id).await?;
     let col = tables::add_column(&mut *db.conn().await?, &t, &c.name, &c.kind, c.target).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": col }))).into_response())
@@ -149,15 +155,24 @@ pub struct RenameColumn {
 }
 
 pub async fn rename_column(
+    State(st): State<AppState>,
     db: Db,
+    user: CurrentUser,
     Path(col): Path<i32>,
     Json(c): Json<RenameColumn>,
 ) -> AppResult<StatusCode> {
+    db.fresh(&st.pool, user.id).await?;
     tables::rename_column(&mut *db.conn().await?, col, &c.name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn drop_column(db: Db, Path(col): Path<i32>) -> AppResult<StatusCode> {
+pub async fn drop_column(
+    State(st): State<AppState>,
+    db: Db,
+    user: CurrentUser,
+    Path(col): Path<i32>,
+) -> AppResult<StatusCode> {
+    db.fresh(&st.pool, user.id).await?;
     tables::drop_column(&mut *db.conn().await?, col).await?;
     Ok(StatusCode::NO_CONTENT)
 }

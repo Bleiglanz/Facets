@@ -64,6 +64,10 @@ if ! psql "$ADMIN_URL" -tAc "select 1 from pg_database where datname = 'facets'"
     FACETS_OWNER_PASSWORD="$OWNER_PW" FACETS_APP_PASSWORD="$APP_PW" deploy/init-db.sh >/dev/null
 fi
 
+# The safety nets of deploy/init-db.sh, also for a cluster created before they existed.
+psql "$ADMIN_URL" -X -q -c "alter role facets_app set idle_in_transaction_session_timeout = '15s'" \
+  -c "alter role facets_app set lock_timeout = '5s'" >/dev/null
+
 cat <<ENV
 # PostgreSQL $(psql "$ADMIN_URL" -tAc 'show server_version') is running on 127.0.0.1:$PORT
 export DATABASE_URL=postgres://facets_app:$APP_PW@127.0.0.1:$PORT/facets

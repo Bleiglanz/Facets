@@ -58,6 +58,13 @@ pub async fn fresh_db() -> TestDb {
             sqlx::raw_sql(sqlx::AssertSqlSafe(stmt)).execute(&mut admin).await.unwrap();
         }
     }
+    // The safety nets of deploy/init-db.sh.
+    for stmt in [
+        "alter role facets_app set idle_in_transaction_session_timeout = '15s'",
+        "alter role facets_app set lock_timeout = '5s'",
+    ] {
+        sqlx::raw_sql(stmt).execute(&mut admin).await.unwrap();
+    }
     drop_stale(&mut admin).await;
     sqlx::query("select pg_advisory_unlock(424242)")
         .execute(&mut admin)

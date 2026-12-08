@@ -6,7 +6,7 @@ import { $, $$, closeDialogs, closeMenu, initDialogs, initMenus, openDialogs, re
 import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
 import { initShare } from "./share";
 import { initRowFormEvents, initRowForms } from "./rowform";
-import { onLive, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
+import { onLive, onResync, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
 
 htmx.config.allowEval = false;
 htmx.config.allowScriptTags = false;
@@ -387,6 +387,13 @@ function init() {
   onTreeChanged(() => resubscribe());
   onLive(onPageEvent);
   onLive(onTreeEvent);
+  // After a gap in the event stream: refetch the page and the open tree containers.
+  onResync(() => {
+    refreshPage();
+    void (async () => {
+      for (const id of treeScopes()) await refreshContainer(id);
+    })();
+  });
   initRowFormEvents();
   initShare();
 
@@ -489,7 +496,7 @@ function init() {
     }
     const boosted = ev.detail.boosted || ev.detail.requestConfig?.boosted;
     if (boosted && [403, 404, 500].includes(xhr.status)) return;
-    const msg = xhr.status === 403 ? "You don't have permission to do that" : xhr.status >= 500 ? "Something went wrong. Please try again." : (xhr.responseText || "That did not work.").slice(0, 300);
+    const msg = xhr.status === 403 ? "You don't have permission to do that" : xhr.status === 503 ? "The server is busy. Try again in a moment." : xhr.status >= 500 ? "Something went wrong. Please try again." : (xhr.responseText || "That did not work.").slice(0, 300);
     toast(msg, { kind: "error" });
   });
   document.body.addEventListener("htmx:sendError", () => {

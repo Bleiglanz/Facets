@@ -16,11 +16,15 @@ use uuid::Uuid;
 
 pub type Tx = Transaction<'static, Postgres>;
 
+/// How long a request waits for a pooled connection before it is answered 503.
+pub const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub async fn connect(url: &str, max_connections: u32) -> Result<PgPool> {
     let opts = PgConnectOptions::from_str(url).context("invalid database URL")?;
     let pool = PgPoolOptions::new()
         .max_connections(max_connections)
-        .acquire_timeout(Duration::from_secs(10))
+        // A full pool answers 503 ("busy, retry") after this, instead of hanging.
+        .acquire_timeout(ACQUIRE_TIMEOUT)
         .connect_with(opts)
         .await
         .context("cannot connect to the database")?;
@@ -46,9 +50,30 @@ pub async fn check_version(pool: &PgPool) -> Result<()> {
 /// Begins a transaction acting as `principal`. Used by long-lived handlers (SSE, WebSocket,
 /// collaboration persistence) that open one short transaction per database action.
 pub async fn begin_as(pool: &PgPool, principal: Uuid) -> Result<Tx, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    set_principal(&mut tx, principal).await?;
+    let mut tx = crate::diag::begin(pool).await?;
+    if let Err(e) = set_principal(&mut tx, principal).await {
+        let _ = tx.rollback().await;
+        return Err(e);
+    }
     Ok(tx)
+}
+
+/// Ends a transaction explicitly: commit when `result` is `Ok`, roll back otherwise. Every
+/// transaction ends through here or through an explicit `commit`/`rollback`, so that no
+/// connection goes back to the pool with a transaction still open.
+pub async fn finish<T, E: From<sqlx::Error>>(tx: Tx, result: Result<T, E>) -> Result<T, E> {
+    match result {
+        Ok(v) => {
+            tx.commit().await?;
+            Ok(v)
+        }
+        Err(e) => {
+            if let Err(rb) = tx.rollback().await {
+                tracing::warn!(error = %rb, "rollback failed");
+            }
+            Err(e)
+        }
+    }
 }
 
 pub async fn set_principal(conn: &mut PgConnection, principal: Uuid) -> Result<(), sqlx::Error> {
@@ -90,6 +115,34 @@ impl Db {
             return Err(AppError::internal("request transaction already finished"));
         }
         Ok(DbGuard(guard))
+    }
+
+    /// Commits the request transaction now and gives its connection back, before work that
+    /// is not database work (password hashing). Continue with [`Db::resume`].
+    pub async fn pause(&self) -> Result<(), AppError> {
+        let tx = self.0.0.lock().await.take();
+        match tx {
+            Some(tx) => Ok(tx.commit().await?),
+            None => Err(AppError::internal("request transaction already finished")),
+        }
+    }
+
+    /// Begins a new request transaction as `principal` after [`Db::pause`].
+    pub async fn resume(&self, pool: &PgPool, principal: Uuid) -> Result<(), AppError> {
+        let tx = begin_as(pool, principal).await?;
+        let stale = self.0.0.lock().await.replace(tx);
+        if let Some(stale) = stale {
+            stale.rollback().await?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the request transaction by a fresh one. Schema changes (`ALTER TABLE` on a
+    /// user table, recreating its view) take an exclusive lock: they run in a short
+    /// transaction of their own, on a connection that has read nothing else in it.
+    pub async fn fresh(&self, pool: &PgPool, principal: Uuid) -> Result<(), AppError> {
+        self.pause().await?;
+        self.resume(pool, principal).await
     }
 }
 
@@ -148,6 +201,9 @@ pub enum AppError {
     BadRequest(String),
     #[error("too many attempts, try again later")]
     TooManyRequests,
+    /// The pool is exhausted or a lock was not available in time; trying again helps.
+    #[error("the server is busy, try again in a moment")]
+    Busy,
     #[error("internal error")]
     Internal(#[source] anyhow::Error),
 }
@@ -166,6 +222,7 @@ impl AppError {
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
+            AppError::Busy => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -175,11 +232,20 @@ impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
         match &e {
             sqlx::Error::RowNotFound => AppError::NotFound,
+            sqlx::Error::PoolTimedOut => {
+                tracing::warn!("no database connection within the acquire timeout");
+                AppError::Busy
+            }
             sqlx::Error::Database(db) => match db.code().as_deref() {
                 Some("42501") => AppError::Forbidden,
                 Some("P0001") => AppError::Rule(presentable(db.message())),
                 Some("P0002") => AppError::NotFound,
                 Some("23505") => AppError::Conflict(conflict_message(db.constraint())),
+                // lock_not_available: `lock_timeout` ran out.
+                Some("55P03") => {
+                    tracing::warn!(message = db.message(), "lock not available");
+                    AppError::Busy
+                }
                 // Invalid input (bad uuid, number out of range, bad date) is the caller's fault.
                 Some(c) if c.starts_with("22") => AppError::BadRequest(db.message().to_string()),
                 _ => AppError::Internal(e.into()),

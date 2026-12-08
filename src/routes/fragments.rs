@@ -3,10 +3,11 @@
 use crate::auth::CurrentUser;
 use crate::db::{AppError, AppResult, Db};
 use crate::model::nodes;
+use crate::server::AppState;
 use crate::views::{layout::display_title, node as v, node_url, parts};
 use axum::Form;
 use axum::Json;
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use maud::Markup;
@@ -65,7 +66,17 @@ pub struct CreateForm {
 }
 
 /// Creates an "Untitled" object and sends the browser to it.
-pub async fn create_node(db: Db, Form(f): Form<CreateForm>) -> AppResult<Response> {
+pub async fn create_node(
+    State(st): State<AppState>,
+    db: Db,
+    user: CurrentUser,
+    Form(f): Form<CreateForm>,
+) -> AppResult<Response> {
+    if f.facet == "datatable" {
+        // Creating a table creates its row table and view: a schema change, in its own
+        // short transaction (see `Db::fresh`).
+        db.fresh(&st.pool, user.id).await?;
+    }
     let id = if f.container == "root" && f.facet == "space" {
         nodes::create_root_space(&mut *db.conn().await?).await?
     } else {

@@ -149,12 +149,35 @@ The script runs these steps and stops at the first failure:
 
 1. Formatting, clippy, and the front-end type-check and bundle.
 2. A fresh database with the migrations and `sql/99_smoke.sql`.
-3. All Rust tests.
-4. The Playwright tests against a freshly started server.
+3. All Rust tests, including the quiet-period regression test `tests/quiet_stall.rs`.
+4. The Playwright tests against a freshly started server, including the browser twin of
+   that test, `e2e/08-quiet-stall.spec.ts`.
 5. A container build: Docker, or Podman when Docker is missing. It prints `DOCKER SKIPPED`
    when neither is available.
 
-It prints `VERIFY OK` as its last line only when every step passed.
+It prints `VERIFY OK` as its last line only when every step passed. A run takes about 25
+minutes: the two quiet-period tests replay a browser session with real idle gaps (five
+rounds of about 100 seconds each).
+
+## Diagnostics
+
+Every request is logged with its duration (`ms`) and the time it waited for a database
+connection (`pool_wait_ms`). The server also logs:
+
+- the pool gauges (size, idle, waiting) when a wait for a connection exceeds 200 ms;
+- a snapshot of `pg_stat_activity` when a request runs longer than a second;
+- a watchdog warning when the runtime was blocked for more than 250 ms.
+
+Two limits keep one stuck request from holding up others. The database ends a transaction
+of the application role that sits idle for 15 seconds, and a lock wait gives up after 5
+seconds (both are set by `deploy/init-db.sh`). A request that gets no database connection
+within 5 seconds, or no lock, is answered with 503 and the browser shows "The server is
+busy. Try again in a moment."
+
+A browser opens at most six HTTP/1.1 connections to one host, and every open page holds
+one for live updates. The server therefore keeps at most three live-update streams per
+session; an older page is told to give its stream up and takes it back when it is used
+again.
 
 ## Licences
 

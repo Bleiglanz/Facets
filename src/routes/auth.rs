@@ -52,7 +52,7 @@ pub async fn login_page(
 ) -> AppResult<Response> {
     // Already signed in: go on.
     if let Some(token) = jar.get(session::COOKIE).map(|c| c.value().to_string()) {
-        let mut conn = st.pool.acquire().await?;
+        let mut conn = crate::diag::acquire(&st.pool).await?;
         if session::lookup(&mut conn, &token).await?.is_some() {
             return Ok(Redirect::to(safe_next(&q.next)).into_response());
         }
@@ -94,12 +94,14 @@ pub async fn login(
             .into_response());
     }
 
-    let mut tx = st.pool.begin().await?;
-    let found: Option<(Uuid, String)> =
-        sqlx::query_as("select principal_id, password_hash from auth_lookup($1)")
-            .bind(&username)
-            .fetch_optional(&mut *tx)
-            .await?;
+    // Look up, verify and create the session in three steps: no connection is held while
+    // the password is hashed.
+    let mut tx = crate::diag::begin(&st.pool).await?;
+    let found = sqlx::query_as("select principal_id, password_hash from auth_lookup($1)")
+        .bind(&username)
+        .fetch_optional(&mut *tx)
+        .await;
+    let found: Option<(Uuid, String)> = crate::db::finish(tx, found).await?;
     let (principal, hash) = match &found {
         Some((p, h)) => (Some(*p), h.clone()),
         None => (None, password::DUMMY_HASH.clone()),
@@ -114,8 +116,9 @@ pub async fn login(
             .into_response());
     };
     st.limiter.clear(&username, ip);
-    let token = session::create(&mut tx, principal, st.cfg.session_ttl_days).await?;
-    tx.commit().await?;
+    let mut tx = crate::diag::begin(&st.pool).await?;
+    let token = session::create(&mut tx, principal, st.cfg.session_ttl_days).await;
+    let token = crate::db::finish(tx, token).await?;
     tracing::info!(principal = %principal, "signed in");
     let jar = jar.add(session_cookie(token, &st));
     Ok((jar, Redirect::to(safe_next(&f.next))).into_response())
@@ -148,6 +151,7 @@ pub struct PasswordForm {
 }
 
 pub async fn change_password(
+    State(st): State<AppState>,
     db: Db,
     user: CurrentUser,
     hx: Hx,
@@ -165,10 +169,18 @@ pub async fn change_password(
             .bind(&user.name)
             .fetch_optional(&mut *db.conn().await?)
             .await?;
+    // Hashing is slow and is not database work: the transaction ends before it and a new
+    // one begins after it.
+    db.pause().await?;
     let current_ok = match current_hash {
         Some(h) => password::verify_async(f.current.clone(), h).await,
         None => false,
     };
+    let hash = match (current_ok, problem) {
+        (true, None) => Some(password::hash_async(f.new).await?),
+        _ => None,
+    };
+    db.resume(&st.pool, user.id).await?;
     let problem = if !current_ok {
         Some("The current password is not correct.")
     } else {
@@ -179,7 +191,7 @@ pub async fn change_password(
         // 200 so htmx swaps the page with the message; nothing was written.
         return Ok(account::account(fr, Notice::Error(p)).into_response());
     }
-    let hash = password::hash_async(f.new).await?;
+    let hash = hash.ok_or_else(|| AppError::internal("password was not hashed"))?;
     {
         let mut conn = db.conn().await?;
         sqlx::query("select auth_set_password($1, $2)")

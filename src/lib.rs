@@ -5,6 +5,7 @@ pub mod auth;
 pub mod collab;
 pub mod config;
 pub mod db;
+pub mod diag;
 pub mod live;
 pub mod migrate;
 pub mod model;
