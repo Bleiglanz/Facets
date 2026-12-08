@@ -44,6 +44,17 @@ export function onResync(f: () => void): () => void {
   return () => resyncListeners.delete(f);
 }
 
+const openListeners = new Set<() => void>();
+/**
+ * Registers `f` to run whenever a stream has opened. Between the moment a page was
+ * rendered and the moment its stream listens, events are lost: what must not miss one
+ * (a list of messages) fetches its newest state again here.
+ */
+export function onStreamOpen(f: () => void): () => void {
+  openListeners.add(f);
+  return () => openListeners.delete(f);
+}
+
 function resync() {
   for (const f of resyncListeners) {
     try {
@@ -125,6 +136,15 @@ function connect() {
   source = es;
   es.onopen = () => {
     reportConnectionOk();
+    if (es === source) {
+      for (const f of openListeners) {
+        try {
+          f();
+        } catch (err) {
+          console.error(err);
+        }
+      }
+    }
     if (es === source && missed) {
       missed = false;
       resync();

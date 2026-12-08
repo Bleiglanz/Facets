@@ -11,6 +11,8 @@ use uuid::Uuid;
 
 /// Messages per page: the newest first, then older ones on scroll.
 pub const PAGE: i64 = 50;
+/// The most messages a page that reaches back to one message loads at once.
+pub const AT_MOST: i64 = 500;
 
 #[derive(sqlx::FromRow, Debug, Clone)]
 pub struct Message {
@@ -60,6 +62,43 @@ pub async fn page(
         .await?;
     let more = rows.len() as i64 > PAGE;
     rows.truncate(PAGE as usize);
+    rows.reverse();
+    Ok((rows, more))
+}
+
+/// The newest page, extended back to the message `at` when that one is older (at most
+/// [`AT_MOST`] messages; beyond that the newest page is all there is).
+pub async fn page_at(
+    conn: &mut PgConnection,
+    container: Uuid,
+    at: Uuid,
+) -> AppResult<(Vec<Message>, bool)> {
+    let newer: i64 = sqlx::query_scalar(
+        "select count(*) from object o
+         where o.container_id = $1 and o.deleted_at is null and o.id >= $2
+           and o.facet_id = facet('message')",
+    )
+    .bind(container)
+    .bind(at)
+    .fetch_one(&mut *conn)
+    .await?;
+    let want = (newer + PAGE / 2).clamp(PAGE, AT_MOST);
+    let sql = format!(
+        "select {COLS}
+         from object o
+         join message m on m.object_id = o.id
+         left join principal p on p.object_id = o.created_by
+         where o.container_id = $1 and o.deleted_at is null
+         order by o.id desc
+         limit $2"
+    );
+    let mut rows: Vec<Message> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(container)
+        .bind(want + 1)
+        .fetch_all(conn)
+        .await?;
+    let more = rows.len() as i64 > want;
+    rows.truncate(want as usize);
     rows.reverse();
     Ok((rows, more))
 }

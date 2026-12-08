@@ -3,8 +3,9 @@
 // live changes in place, and runs the composer and the message actions.
 
 import type { JSONContent } from "@tiptap/core";
+import htmx from "htmx.org";
 import type { Island } from "./app";
-import { addScopeSource, onLive, onResync, type LiveEvent } from "./live";
+import { addScopeSource, onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
 import { $, $$, confirmDialog, HttpError, errorMessage, toast, toastError, withBusy } from "./ui";
 import type { Composer } from "./composer";
 
@@ -24,14 +25,15 @@ function dayLabel(d: Date): string {
   return d.getFullYear() === today.getFullYear() ? dayFmt.format(d) : dayFmtYear.format(d);
 }
 
-/** Day dividers, author groups and local clock times for a list of messages. */
-export function regroup(list: HTMLElement) {
-  for (const d of $$(".msg-day", list)) d.remove();
+/** Day dividers, author groups, local clock times, and the "New" line above `firstNew`. */
+export function regroup(list: HTMLElement, firstNew?: string | null) {
+  for (const d of $$(".msg-day, .msg-new", list)) d.remove();
   let prev = null as { author: string; ts: number; day: string } | null;
   for (const m of $$<HTMLElement>(":scope > .msg", list)) {
     const ts = Date.parse(m.dataset.ts || "");
     const date = new Date(ts);
     const day = isNaN(ts) ? "" : `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    const isNew = !!firstNew && m.dataset.id === firstNew;
     if (day && day !== prev?.day) {
       const div = document.createElement("div");
       div.className = "msg-day";
@@ -40,7 +42,15 @@ export function regroup(list: HTMLElement) {
       div.firstElementChild!.textContent = dayLabel(date);
       m.before(div);
     }
-    const cont = !!prev && prev.day === day && prev.author === m.dataset.author && ts - prev.ts < GROUP_MS && !m.classList.contains("is-editing");
+    if (isNew) {
+      const div = document.createElement("div");
+      div.className = "msg-new";
+      div.setAttribute("role", "separator");
+      div.innerHTML = "<span>New</span>";
+      m.before(div);
+    }
+    const cont =
+      !!prev && !isNew && prev.day === day && prev.author === m.dataset.author && ts - prev.ts < GROUP_MS && !m.classList.contains("is-editing");
     m.classList.toggle("msg--cont", cont);
     for (const t of $$<HTMLTimeElement>("time[data-clock]", m)) {
       if (!isNaN(ts)) {
@@ -50,6 +60,12 @@ export function regroup(list: HTMLElement) {
     }
     prev = { author: m.dataset.author || "", ts, day };
   }
+}
+
+/** Opens the thread of a channel message in the side panel. */
+export function openThread(id: string) {
+  if (document.querySelector(`#panel-root [data-thread="${CSS.escape(id)}"]`)) return;
+  void htmx.ajax("get", `/ui/thread/${id}`, { target: "#panel-root", swap: "innerHTML" });
 }
 
 async function fetchHtml(url: string, init?: RequestInit): Promise<{ status: number; html: string }> {
@@ -76,19 +92,6 @@ function postJson(url: string, body: unknown): Promise<{ status: number; html: s
   return fetchHtml(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
-export interface MessagesHooks {
-  /** A message was added below the others (by anyone). */
-  added?: (el: HTMLElement, own: boolean) => void;
-  /** The user asked to open the thread of a message. */
-  thread?: (id: string) => void;
-}
-
-const hooks = new WeakMap<HTMLElement, MessagesHooks>();
-/** Lets the page around a list (the channel page) react to what happens in it. */
-export function setHooks(root: HTMLElement, h: MessagesHooks) {
-  hooks.set(root, h);
-}
-
 export function mountMessages(root: HTMLElement): Island {
   const container = root.dataset.messages!;
   const viewer = root.dataset.viewer || "";
@@ -98,11 +101,57 @@ export function mountMessages(root: HTMLElement): Island {
   let editing: { el: HTMLElement; composer: Composer; body: HTMLElement } | null = null;
   let destroyed = false;
 
+  const kind = root.dataset.kind || "comments";
+  // Channels and threads scroll on their own and stay pinned to the newest message.
+  const scroller = kind === "comments" ? null : $<HTMLElement>("[data-msg-scroll]", root);
+  const pill = $<HTMLElement>("[data-msg-pill]", root);
+  const channel = kind === "channel" ? root.closest<HTMLElement>("[data-channel]") : null;
+  /** The first message the reader has not seen: the "New" line stands above it. */
+  let firstNew: string | null = null;
+  if (channel?.dataset.lastRead) {
+    const read = Date.parse(channel.dataset.lastRead);
+    const first = $$<HTMLElement>(":scope > .msg", list).find((m) => m.dataset.author !== viewer && Date.parse(m.dataset.ts || "") > read);
+    firstNew = first?.dataset.id ?? null;
+  }
+  /** Whether the list follows new messages (the reader is at the bottom). */
+  let stick = true;
+  /** Whether something may be unread on the server. */
+  let dirty = kind === "channel";
+  let loadingOlder = false;
+
+  const atBottom = () => !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 48;
+  const toBottom = (smooth = false) => {
+    if (!scroller) return;
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    stick = true;
+    if (pill) pill.hidden = true;
+  };
+
+  let readTimer: number | undefined;
+  /** The channel counts as read when its newest message is on screen in a visible tab. */
+  const canRead = () => !!channel && dirty && !destroyed && document.visibilityState === "visible" && atBottom();
+  const sendRead = () => {
+    if (!canRead()) return;
+    dirty = false;
+    // keepalive: the marker is still set when the reader leaves the page right away.
+    fetch(`/ui/read/${container}`, { method: "POST", credentials: "same-origin", keepalive: true }).catch(() => {
+      dirty = true;
+    });
+  };
+  const markRead = (now = false) => {
+    if (!canRead()) return;
+    clearTimeout(readTimer);
+    if (now) sendRead();
+    else readTimer = window.setTimeout(sendRead, 400);
+  };
+
   const sync = () => {
-    regroup(list);
+    regroup(list, firstNew);
     if (empty) empty.hidden = !!list.querySelector(".msg");
   };
   sync();
+  const threadRoot = kind === "thread" ? root.parentElement?.querySelector<HTMLElement>("[data-thread-root]") : null;
+  if (threadRoot) regroup(threadRoot);
 
   /** Puts a rendered message where it belongs: in place of its old self, or by its id. */
   const place = (el: HTMLElement): boolean => {
@@ -132,8 +181,11 @@ export function mountMessages(root: HTMLElement): Island {
       const old = list.querySelector<HTMLElement>(`.msg[data-id="${CSS.escape(id)}"]`);
       if (old) {
         if (editing?.el === old) stopEditing();
+        if (old.dataset.id === firstNew) firstNew = (old.nextElementSibling as HTMLElement | null)?.dataset.id ?? null;
         old.remove();
         sync();
+        // Its thread, if open, is gone with it.
+        document.querySelector<HTMLElement>(`#panel-root [data-thread="${CSS.escape(id)}"] [data-close-panel]`)?.click();
       }
       return;
     }
@@ -141,52 +193,145 @@ export function mountMessages(root: HTMLElement): Island {
     const el = parse(r.html)[0];
     // Only messages of this list (a reply to one of them belongs to its thread).
     if (!el || el.dataset.container !== container) return;
+    const wasAtBottom = atBottom();
     const appended = place(el);
+    if (appended) added(el, el.dataset.author === viewer, wasAtBottom);
+    else sync();
+  };
+
+  /** A message arrived below the others. */
+  function added(el: HTMLElement, own: boolean, wasAtBottom: boolean) {
+    const seen = own || (wasAtBottom && document.visibilityState === "visible");
+    if (!seen && !firstNew && kind === "channel") firstNew = el.dataset.id ?? null;
     sync();
-    if (appended) hooks.get(root)?.added?.(el, el.dataset.author === viewer);
+    if (!scroller) return;
+    if (own || wasAtBottom) {
+      toBottom();
+      if (!own) {
+        dirty = true;
+        markRead();
+      }
+    } else {
+      dirty = true;
+      if (pill) pill.hidden = false;
+    }
+  }
+
+  /** The message a thread hangs on, shown above its replies: kept current, closed when gone. */
+  const refreshThreadRoot = async () => {
+    if (!threadRoot) return;
+    try {
+      const r = await fetchHtml(`/ui/message/${container}`);
+      if (destroyed) return;
+      if (r.status === 404) root.closest(".panel")?.querySelector<HTMLElement>("[data-close-panel]")?.click();
+      if (r.status !== 200) return;
+      const el = parse(r.html)[0];
+      if (el) threadRoot.replaceChildren(el);
+      regroup(threadRoot);
+    } catch {
+      /* the next event brings it */
+    }
   };
 
   const offLive = onLive((e: LiveEvent) => {
     if (e.container === container) void refresh(e.object);
+    else if (threadRoot && e.object === container) void refreshThreadRoot();
   });
   const offScopes = addScopeSource(() => [container]);
   /** After a gap in the event stream: fetch the newest page again and merge it. */
-  const offResync = onResync(async () => {
+  const merge = async () => {
     try {
       const r = await fetchHtml(`/ui/messages/${container}`);
       if (r.status !== 200 || destroyed) return;
       const fresh = parse(r.html).filter((el) => el.classList.contains("msg"));
       const ids = new Set(fresh.map((el) => el.dataset.id));
       const oldest = fresh[0]?.dataset.id || "";
+      const wasAtBottom = atBottom();
       // Messages of the refetched range that are gone were deleted meanwhile.
       for (const m of $$<HTMLElement>(":scope > .msg", list)) {
         if ((m.dataset.id || "") >= oldest && !ids.has(m.dataset.id) && !m.classList.contains("is-editing")) m.remove();
       }
-      for (const el of fresh) place(el);
-      sync();
+      // Only what differs is touched: the text, the "edited" mark, the reply count.
+      const shown = (el: HTMLElement) => (el.querySelector(".msg__body")?.innerHTML ?? "") + "|" + (el.querySelector("[data-reply-count]")?.getAttribute("data-reply-count") ?? "");
+      let arrived: HTMLElement | null = null;
+      for (const el of fresh) {
+        const old = list.querySelector<HTMLElement>(`.msg[data-id="${CSS.escape(el.dataset.id || "")}"]`);
+        if (old && shown(old) === shown(el)) continue;
+        if (place(el)) arrived = el;
+      }
+      if (arrived) added(arrived, arrived.dataset.author === viewer, wasAtBottom);
+      else sync();
     } catch {
       /* the next event or reload brings it */
     }
-  });
+  };
+  const offResync = onResync(() => void merge());
+  // The stream that covers this list opens a moment after the list was rendered (and again
+  // whenever the page's scopes change): what was posted in between is fetched here.
+  const offOpen = onStreamOpen(() => void merge());
 
   // --- Older pages -------------------------------------------------------------------
   const loadOlder = async (btn: HTMLElement) => {
+    if (loadingOlder) return;
+    loadingOlder = true;
     await withBusy(btn, async () => {
       try {
         const r = await fetchHtml(`/ui/messages/${container}?before=${btn.dataset.before}`);
         if (r.status !== 200) throw new HttpError(r.status, errorMessage(r.status, r.html));
-        const scroller = list.closest<HTMLElement>(".scroll, .panel__body, .msgs__scroll");
-        const before = scroller ? scroller.scrollHeight - scroller.scrollTop : 0;
+        const box = scroller ?? list.closest<HTMLElement>(".panel__body, .scroll");
+        const before = box ? box.scrollHeight - box.scrollTop : 0;
         const nodes = parse(r.html);
         btn.replaceWith(...nodes);
         sync();
         // Keep what the reader was looking at in place.
-        if (scroller) scroller.scrollTop = scroller.scrollHeight - before;
+        if (box) box.scrollTop = box.scrollHeight - before;
       } catch (e) {
         toastError(e);
       }
     });
+    loadingOlder = false;
   };
+
+  // --- Scrolling: pinned to the newest message unless the reader scrolled up ------------
+  const onScroll = () => {
+    if (!scroller) return;
+    stick = atBottom();
+    if (stick) {
+      if (pill) pill.hidden = true;
+      markRead();
+    }
+    const more = scroller.scrollTop < 160 ? $<HTMLElement>(":scope > [data-msg-more]", list) : null;
+    if (more) void loadOlder(more);
+  };
+  const onVisible = () => markRead();
+  let resizes: ResizeObserver | null = null;
+  if (scroller) {
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    pill?.addEventListener("click", () => toBottom(true));
+    // Start at the message the address names, else at the first unread one, else at the end.
+    const target = location.hash.startsWith("#m-") ? list.querySelector<HTMLElement>(`.msg[data-id="${CSS.escape(location.hash.slice(3))}"]`) : null;
+    const line = list.querySelector<HTMLElement>(".msg-new");
+    if (target) {
+      target.classList.add("is-target");
+      target.scrollIntoView({ block: "center" });
+      stick = atBottom();
+    } else if (line) {
+      scroller.scrollTop = Math.max(0, line.offsetTop - scroller.offsetTop - 16);
+      stick = atBottom();
+    } else {
+      toBottom();
+    }
+    // Content that changes height later (the composer growing, images) keeps the pin.
+    resizes = new ResizeObserver(() => {
+      if (stick) toBottom();
+    });
+    resizes.observe(list);
+    resizes.observe(scroller);
+    markRead(true);
+    if (channel?.dataset.openThread) openThread(channel.dataset.openThread);
+  }
 
   // --- Composer ----------------------------------------------------------------------
   const host = $<HTMLElement>("[data-composer]", root);
@@ -199,8 +344,8 @@ export function mountMessages(root: HTMLElement): Island {
       const el = parse(r.html)[0];
       if (el) {
         const appended = place(el);
-        sync();
-        if (appended) hooks.get(root)?.added?.(el, true);
+        if (appended) added(el, true, true);
+        else sync();
       }
       return true;
     } catch (e) {
@@ -355,7 +500,7 @@ export function mountMessages(root: HTMLElement): Island {
         void copyLink(msg);
         break;
       case "thread":
-        hooks.get(root)?.thread?.(msg.dataset.id!);
+        openThread(msg.dataset.id!);
         break;
     }
   };
@@ -368,7 +513,13 @@ export function mountMessages(root: HTMLElement): Island {
       offLive();
       offScopes();
       offResync();
+      offOpen();
       root.removeEventListener("click", onClick);
+      scroller?.removeEventListener("scroll", onScroll);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+      resizes?.disconnect();
+      clearTimeout(readTimer);
       stopEditing();
       composer?.destroy();
       composer = null;

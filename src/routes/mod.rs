@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod api;
 pub mod auth;
+pub mod channels;
 pub mod collab;
 pub mod events;
 pub mod fragments;

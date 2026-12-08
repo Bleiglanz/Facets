@@ -5,6 +5,7 @@ import htmx from "htmx.org";
 import { $, $$, closeDialogs, closeMenu, conflictField, fieldError, initDialogs, initMenus, openDialogs, request, setBusy, submitControls, toast, toastError, withBusy } from "./ui";
 import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
 import { initShare } from "./share";
+import { applyUnread, initUnread } from "./unread";
 import { initRowFormEvents, initRowForms } from "./rowform";
 import { onLive, onResync, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
 
@@ -144,6 +145,34 @@ function initTitles(root: ParentNode) {
   }
 }
 
+/** The topic of a channel: saved when the field is left or Enter is pressed. */
+function initTopics(root: ParentNode) {
+  for (const el of $$<HTMLInputElement>("input[data-topic-input]", root)) {
+    let saved = el.value;
+    const save = async () => {
+      const value = el.value.trim();
+      if (value === saved) return;
+      try {
+        await request("POST", `/ui/channels/${el.dataset.id}/topic`, { topic: value });
+        saved = value;
+      } catch (e) {
+        el.value = saved;
+        toastError(e);
+      }
+    };
+    el.addEventListener("blur", () => void save());
+    el.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        el.blur();
+      } else if (ev.key === "Escape") {
+        el.value = saved;
+        el.blur();
+      }
+    });
+  }
+}
+
 /** After creating an object (?new=1): focus the title, select "Untitled". */
 function focusNewTitle() {
   const url = new URL(location.href);
@@ -232,7 +261,14 @@ export function refreshPage() {
       return;
     }
     if (fresh.dataset.node !== page.dataset.node) return;
-    for (const sel of ["#children", "#state-widget", ".page-meta", "#trash-list"]) {
+    // The topic of a channel, unless it is being edited here.
+    const topic = page.querySelector<HTMLInputElement>("input[data-topic-input]");
+    const freshTopic = fresh.querySelector<HTMLInputElement>("input[data-topic-input]");
+    if (topic && freshTopic && document.activeElement !== topic && topic.value !== freshTopic.value) {
+      topic.replaceWith(freshTopic);
+      initTopics(page);
+    }
+    for (const sel of ["#children", "#state-widget", ".page-meta", "#trash-list", ".channel__members", ".channel__topic--static"]) {
       const a = page.querySelector(sel);
       const b = fresh.querySelector(sel);
       if (a && b && a.outerHTML !== b.outerHTML) {
@@ -257,7 +293,7 @@ function onPageEvent(e: LiveEvent) {
   // Also when something listed here changed elsewhere: moved out of this space.
   const listed = kind === "space" && !!page.querySelector(`#children [data-id="${CSS.escape(e.object)}"]`);
   if (kind === "space" && (e.container === node || e.object === node || listed)) refreshPage();
-  if ((kind === "document" || kind === "row" || kind === "table") && e.object === node) refreshPage();
+  if ((kind === "document" || kind === "row" || kind === "table" || kind === "channel") && e.object === node) refreshPage();
 }
 
 const pendingTree = new Set<string>();
@@ -265,6 +301,9 @@ let treeTimer: number | undefined;
 function onTreeEvent(e: LiveEvent) {
   const nav = document.getElementById("sidebar-nav");
   if (!nav) return;
+  // A message in a channel changes nothing in the tree (its unread count is kept elsewhere).
+  const inside = e.container ? itemsFor(e.container)[0] : undefined;
+  if (inside?.dataset.facet === "channel" && !itemsFor(e.object).length) return;
   if (nav.querySelector(`.tree-item[data-id="${e.object}"]`) || nav.querySelector(`.tree-item[data-id="${e.container}"]`)) {
     // Title changes, new children, moves and deletions: refresh the affected containers.
     const inTree = itemsFor(e.object)[0];
@@ -292,6 +331,11 @@ function onTreeEvent(e: LiveEvent) {
 
 function initPage(page: HTMLElement) {
   initTitles(page);
+  initTopics(page);
+  applyUnread();
+  // A thread belongs to its channel: it closes when another page is opened.
+  const thread = document.querySelector<HTMLElement>("#panel-root [data-thread]");
+  if (thread && thread.dataset.threadChannel !== page.dataset.node) closePanel();
   initRowForms(page);
   focusNewTitle();
   void mountIslands(page);
@@ -373,7 +417,8 @@ export function closePanel() {
   panel.classList.remove("is-open");
   destroyIslands(root);
   setTimeout(() => {
-    if (!panel.classList.contains("is-open")) root.innerHTML = "";
+    // Only this panel: another one may have been opened meanwhile.
+    if (!panel.classList.contains("is-open")) panel.remove();
   }, 220);
 }
 
@@ -392,6 +437,8 @@ function init() {
   initTree();
   setTreeScopes(treeScopes);
   onTreeChanged(() => resubscribe());
+  initUnread();
+  onTreeChanged(() => applyUnread());
   onLive(onPageEvent);
   onLive(onTreeEvent);
   // After a gap in the event stream: refetch the page and the open tree containers.
@@ -469,7 +516,10 @@ function init() {
     const rows = $$<HTMLButtonElement>(".picker-row:not([disabled])", input.closest("dialog")!).filter(
       (b) => !b.closest(".picker-item[hidden]") && (b.closest<HTMLElement>(".picker-item")!.dataset.title || "").includes((input as HTMLInputElement).value.trim().toLowerCase()),
     );
-    if (rows.length === 1) rows[0].click();
+    if (rows.length !== 1) return;
+    // The dialog may have been swapped in a moment ago: make sure its controls are wired.
+    htmx.process(input.closest("dialog")!);
+    rows[0].click();
   });
 
   // Move dialog: filter the picker.

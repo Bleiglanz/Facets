@@ -18,7 +18,7 @@ pub struct TreeNode {
 const TREE_COLS: &str = "n.id, n.container_id, n.facet, coalesce(n.title, '') as title,
     (n.facet <> 'datatable' and exists (
         select 1 from node c where c.container_id = n.id and c.deleted_at is null
-          and c.facet in ('space', 'document', 'datatable'))) as has_children,
+          and c.facet in ('space', 'document', 'datatable', 'channel'))) as has_children,
     my_rights(n.id) as rights";
 
 /// Root spaces except the Directory.
@@ -40,8 +40,9 @@ pub async fn orphans(conn: &mut PgConnection) -> AppResult<Vec<TreeNode>> {
     let sql = format!(
         "select {TREE_COLS} from node n
          where n.container_id is not null and n.deleted_at is null
-           and n.facet in ('space', 'document', 'datatable')
+           and n.facet in ('space', 'document', 'datatable', 'channel')
            and not exists (select 1 from object o where o.id = n.container_id)
+           and not exists (select 1 from channel d where d.object_id = n.id and d.is_direct)
          order by n.title, n.id"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -53,7 +54,7 @@ pub async fn children(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<TreeNo
     let sql = format!(
         "select {TREE_COLS} from node n
          where n.container_id = $1 and n.deleted_at is null
-           and n.facet in ('space', 'document', 'datatable')
+           and n.facet in ('space', 'document', 'datatable', 'channel')
          order by n.created_at, n.id"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -162,7 +163,7 @@ pub async fn space_children(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<
              where op.object_id = n.id
              order by op.ts desc, op.seq desc limit 1) last on true
          where n.container_id = $1 and n.deleted_at is null
-           and n.facet in ('space', 'document', 'datatable')
+           and n.facet in ('space', 'document', 'datatable', 'channel')
          order by n.created_at, n.id",
     )
     .bind(id)
@@ -237,7 +238,18 @@ pub async fn create(conn: &mut PgConnection, container: Uuid, facet: &str) -> Ap
             "Pages can only be created inside spaces and documents".into(),
         ));
     }
+    if facet == "channel" && cf != "space" {
+        return Err(AppError::Rule(
+            "Channels can only be created inside spaces".into(),
+        ));
+    }
     let id: Uuid = match facet {
+        "channel" => {
+            sqlx::query_scalar("select channel_create($1, 'new-channel')")
+                .bind(container)
+                .fetch_one(&mut *conn)
+                .await?
+        }
         "document" => {
             sqlx::query_scalar("select document_create($1, 'Untitled')")
                 .bind(container)
@@ -277,6 +289,7 @@ pub async fn rename(conn: &mut PgConnection, id: Uuid, title: &str) -> AppResult
     let sql = match facet.as_str() {
         "space" => "update space set name = $2 where object_id = $1",
         "document" => "update document set title = $2 where object_id = $1",
+        "channel" => "update channel set name = $2 where object_id = $1 and not is_direct",
         "datatable" => {
             sqlx::query("select datatable_rename($1, $2)")
                 .bind(id)

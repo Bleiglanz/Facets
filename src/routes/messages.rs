@@ -164,8 +164,10 @@ pub async fn permalink(db: Db, Path(id): Path<Uuid>) -> AppResult<Response> {
         .get(&place)
         .and_then(|r| r.url.clone())
         .ok_or(AppError::NotFound)?;
+    let in_channel = url.starts_with("/c/");
     let url = match thread {
-        Some(t) => format!("{url}?thread={t}#m-{id}"),
+        Some(t) => format!("{url}?at={t}&thread={t}#m-{id}"),
+        None if in_channel => format!("{url}?at={id}#m-{id}"),
         None => format!("{url}#m-{id}"),
     };
     Ok(axum::response::Redirect::to(&url).into_response())

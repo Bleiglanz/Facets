@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod admin;
+pub mod channels;
 pub mod content;
 pub mod documents;
 pub mod messages;

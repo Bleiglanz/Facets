@@ -74,13 +74,13 @@ pub fn tree_item(
                     span class="tree-title" data-title-of=(n.id) { (title) }
                 }
                 div class="tree-actions" {
-                    @if can_write && n.facet != "datatable" {
+                    @if can_write && n.facet != "datatable" && n.facet != "channel" {
                         div class="menu-anchor" {
                             button type="button" class="icon-btn icon-btn--xs" data-menu-trigger
                                 aria-haspopup="menu" aria-expanded="false" aria-label={"Add inside " (title)} {
                                 (icon("plus"))
                             }
-                            (create_menu(n.id))
+                            (create_menu(n.id, &n.facet))
                         }
                     }
                     div class="menu-anchor" {
@@ -119,11 +119,25 @@ pub fn tree_loading(depth: usize) -> Markup {
     html! { li class="tree-skeleton" style={"--depth:" (depth)} { (skeleton_rows(2)) } }
 }
 
-/// "New document / table / space" inside a container.
-pub fn create_menu(container: Uuid) -> Markup {
+/// What can be created inside a container of the given facet: (facet, label, icon).
+/// Channels live in spaces only.
+pub fn creatable(container_facet: &str) -> Vec<(&'static str, &'static str, &'static str)> {
+    let mut kinds = vec![
+        ("document", "New document", "file-text"),
+        ("datatable", "New table", "table-2"),
+    ];
+    if container_facet == "space" {
+        kinds.push(("channel", "New channel", "hash"));
+    }
+    kinds.push(("space", "New space", "folder"));
+    kinds
+}
+
+/// "New document / table / channel / space" inside a container.
+pub fn create_menu(container: Uuid, container_facet: &str) -> Markup {
     html! {
         div class="menu" role="menu" hidden {
-            @for (facet, label, ic) in [("document", "New document", "file-text"), ("datatable", "New table", "table-2"), ("space", "New space", "folder")] {
+            @for (facet, label, ic) in creatable(container_facet) {
                 button type="button" class="menu-item" role="menuitem"
                     hx-post="/ui/nodes" hx-target="this" hx-swap="none"
                     hx-vals={"{\"container\":\"" (container) "\",\"facet\":\"" (facet) "\"}"} {

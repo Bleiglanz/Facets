@@ -188,6 +188,7 @@ fn sidebar(user: &CurrentUser, tree: Option<Markup>, current: Option<Uuid>) -> M
                         (skeleton_rows(5))
                     },
                 }
+                (super::channel::directs_placeholder(current))
             }
             div class="sidebar__footer" {
                 a class="sidebar-link" href="/trash" data-nav="trash" {

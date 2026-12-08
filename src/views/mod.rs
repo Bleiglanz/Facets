@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod admin;
+pub mod channel;
 pub mod layout;
 pub mod messages;
 pub mod node;

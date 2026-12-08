@@ -1203,6 +1203,21 @@ do $$ begin
   end;
 end $$;
 
+-- 42. The member count of a channel: for its readers only, and without the master.
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$ begin
+  assert reader_count(pg_temp.g('chan')) = 4,
+    format('Team has four people, counted %s', reader_count(pg_temp.g('chan')));
+end $$;
+select set_config('app.principal', pg_temp.g('dave')::text, true);
+do $$ begin
+  begin
+    perform reader_count(pg_temp.g('chan'));
+    assert false, 'someone outside the channel learned its member count';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
 reset role;
 select 'all checks passed' as result;
 rollback;

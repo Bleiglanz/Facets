@@ -217,17 +217,24 @@ pub fn list_and_composer(
     html! {
         div class={"msgs msgs--" (kind.name())} data-messages=(container) data-kind=(kind.name())
             data-viewer=(viewer.id) {
-            div class="msg-list" data-msg-list role="log" aria-label=(match kind {
-                Kind::Comments => "Comments", Kind::Channel => "Messages", Kind::Thread => "Replies" }) {
-                (items(container, messages, more, refs, viewer))
-            }
-            @if messages.is_empty() {
-                p class="msgs__empty" data-msg-empty {
-                    @match kind {
-                        Kind::Comments => "No comments yet.",
-                        Kind::Channel => "No messages yet. Say hello.",
-                        Kind::Thread => "No replies yet.",
+            div class="msgs__scroll" data-msg-scroll {
+                div class="msg-list" data-msg-list role="log" aria-label=(match kind {
+                    Kind::Comments => "Comments", Kind::Channel => "Messages", Kind::Thread => "Replies" }) {
+                    (items(container, messages, more, refs, viewer))
+                }
+                @if messages.is_empty() {
+                    p class="msgs__empty" data-msg-empty {
+                        @match kind {
+                            Kind::Comments => "No comments yet.",
+                            Kind::Channel => "No messages yet. Say hello.",
+                            Kind::Thread => "No replies yet.",
+                        }
                     }
+                }
+            }
+            @if kind != Kind::Comments {
+                button type="button" class="msgs__pill" data-msg-pill hidden {
+                    (icon_class("arrow-down", "icon icon--sm")) "New messages"
                 }
             }
             @if viewer.rights.can_post() {

@@ -104,7 +104,7 @@ pub fn space_page(
                 }
                 @if node.can_write() {
                     div class="page-actions" {
-                        @for (facet, label, ic) in [("document", "New document", "file-text"), ("datatable", "New table", "table-2"), ("space", "New space", "folder")] {
+                        @for (facet, label, ic) in super::parts::creatable("space") {
                             button type="button" class="btn btn--secondary btn--sm" hx-post="/ui/nodes"
                                 hx-vals={"{\"container\":\"" (node.id) "\",\"facet\":\"" (facet) "\"}"}
                                 hx-swap="none" {

@@ -97,6 +97,9 @@
   --topbar-height: 48px;
   --content-width: 760px;
   --panel-width: 560px;
+  --channel-width: 920px;
+  --thread-width: 440px;
+  --badge-size: 18px;
   --control-height: 32px;
   --control-height-sm: 28px;
   --control-height-lg: 36px;
