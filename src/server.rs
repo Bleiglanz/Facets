@@ -119,6 +119,16 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/share/{id}/inherit", post(routes::sharing::inherit))
         .route("/ui/share/{id}/grant", post(routes::sharing::grant))
         .route("/ui/activity/{id}", get(routes::sharing::activity))
+        .route(
+            "/ui/messages/{id}",
+            get(routes::messages::list).post(routes::messages::post),
+        )
+        .route("/ui/messages/{id}/edit", post(routes::messages::edit))
+        .route("/ui/messages/{id}/delete", post(routes::messages::delete))
+        .route("/m/{id}", get(routes::messages::permalink))
+        .route("/ui/mention", get(routes::messages::mention))
+        .route("/ui/message/{id}", get(routes::messages::one))
+        .route("/ui/message/{id}/source", get(routes::messages::source))
         .route("/ui/palette", get(routes::search::palette))
         .route("/search", get(routes::search::page))
         .route("/admin/users", get(routes::admin::users))

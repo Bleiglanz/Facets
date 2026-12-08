@@ -4,5 +4,6 @@
 @import "./layout.css";
 @import "./pages.css";
 @import "./editor.css";
+@import "./messages.css";
 @import "tabulator-tables/dist/css/tabulator.min.css";
 @import "./grid.css";

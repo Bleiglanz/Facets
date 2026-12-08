@@ -6,6 +6,7 @@ pub mod auth;
 pub mod collab;
 pub mod events;
 pub mod fragments;
+pub mod messages;
 pub mod pages;
 pub mod search;
 pub mod sharing;

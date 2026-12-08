@@ -32,7 +32,8 @@ const islands: Island[] = [];
 async function mountIslands(root: ParentNode) {
   const editors = $$<HTMLElement>("[data-editor]:not([data-mounted])", root);
   const grids = $$<HTMLElement>("[data-grid]:not([data-mounted])", root);
-  for (const el of [...editors, ...grids]) el.dataset.mounted = "1";
+  const lists = $$<HTMLElement>("[data-messages]:not([data-mounted])", root);
+  for (const el of [...editors, ...grids, ...lists]) el.dataset.mounted = "1";
   if (editors.length) {
     const { mountEditor } = await import("./editor");
     for (const el of editors) islands.push(mountEditor(el));
@@ -40,6 +41,10 @@ async function mountIslands(root: ParentNode) {
   if (grids.length) {
     const { mountGrid } = await import("./grid");
     for (const el of grids) islands.push(mountGrid(el));
+  }
+  if (lists.length) {
+    const { mountMessages } = await import("./messages");
+    for (const el of lists) islands.push(mountMessages(el));
   }
 }
 

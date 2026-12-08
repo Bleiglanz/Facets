@@ -1,0 +1,452 @@
+/* Messages: comments below an object, channels and threads share one list and composer. */
+
+.comments {
+  margin-top: var(--space-12);
+  padding-top: var(--space-6);
+  border-top: var(--border-width) solid var(--border);
+}
+
+.comments .section__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.msgs {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.msg-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.msgs__empty,
+.msgs__note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2) 0 var(--space-3);
+  color: var(--text-muted);
+  font-size: var(--text-ui);
+}
+
+.msgs__note {
+  padding: var(--space-3) 0 0;
+  font-size: var(--text-sm);
+}
+
+/* ---------- One message ---------- */
+
+.msg {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--control-height-lg) minmax(0, 1fr);
+  column-gap: var(--space-3);
+  margin: 0 calc(var(--space-2) * -1);
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  border-radius: var(--radius);
+}
+
+.msg:hover,
+.msg:focus-within,
+.msg.is-editing {
+  background: var(--bg-hover);
+}
+
+.msg:target,
+.msg.is-target {
+  background: var(--accent-soft);
+}
+
+.msg__gutter {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.msg__time-short {
+  display: none;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  line-height: calc(var(--text-md) * var(--leading-ui));
+  white-space: nowrap;
+}
+
+.msg__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.msg__author {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-ui);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg__time {
+  flex: none;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+}
+
+/* A message that continues the one above: no avatar, no name; the time shows on hover. */
+.msg--cont {
+  padding-top: var(--space-1);
+}
+
+.msg--cont .avatar,
+.msg--cont .msg__head {
+  display: none;
+}
+
+.msg--cont:hover .msg__time-short,
+.msg--cont:focus-within .msg__time-short {
+  display: block;
+}
+
+.msg__edited {
+  margin-left: var(--space-1);
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+}
+
+.msg__tools {
+  position: absolute;
+  top: calc(var(--space-3) * -1);
+  right: var(--space-2);
+  display: none;
+  gap: 2px;
+  padding: 2px;
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-sm);
+}
+
+.msg:hover > .msg__tools,
+.msg:focus-within > .msg__tools {
+  display: flex;
+}
+
+.msg.is-editing > .msg__tools {
+  display: none;
+}
+
+@media (hover: none) {
+  .msg > .msg__tools {
+    position: static;
+    grid-column: 2;
+    display: flex;
+    justify-self: start;
+    margin-top: var(--space-1);
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+.msg__thread {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-height-sm);
+  margin: var(--space-1) 0 0 calc(var(--space-2) * -1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.msg__thread:hover {
+  background: var(--bg-active);
+}
+
+.msg__thread:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.msg__thread-last {
+  color: var(--text-faint);
+  font-weight: var(--weight-normal);
+}
+
+/* ---------- Rendered message content ---------- */
+
+.rich {
+  color: var(--text);
+  font-size: var(--text-md);
+  line-height: var(--leading-ui);
+  overflow-wrap: anywhere;
+}
+
+.rich > * + * {
+  margin-top: var(--space-1);
+}
+
+.rich p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.rich p:last-of-type {
+  display: inline;
+}
+
+.rich a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rich strong {
+  font-weight: var(--weight-semibold);
+}
+
+.rich code {
+  padding: 1px var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.rich pre {
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--bg-code);
+  font-size: var(--text-sm);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.rich pre code {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+
+.rich blockquote {
+  margin: var(--space-1) 0;
+  padding-left: var(--space-3);
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-muted);
+}
+
+.rich ul,
+.rich ol {
+  margin: var(--space-1) 0;
+  padding-left: var(--space-6);
+}
+
+.rich li p:last-of-type {
+  display: block;
+}
+
+/* ---------- Mentions and reference chips (messages and documents) ---------- */
+
+.mention {
+  padding: 1px var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+
+.ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--neutral-soft);
+  color: var(--text);
+  font-size: 0.94em;
+  line-height: 1.5;
+  text-decoration: none;
+  vertical-align: baseline;
+  white-space: nowrap;
+}
+
+.ref-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ref-chip .icon {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.rich a.ref-chip,
+.prose a.ref-chip {
+  color: var(--text);
+  text-decoration: none;
+}
+
+a.ref-chip:hover {
+  background: var(--bg-active);
+}
+
+a.ref-chip:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.ref-chip--none {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+/* ---------- Day divider and paging ---------- */
+
+.msg-day {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 var(--space-1);
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+}
+
+.msg-day::before,
+.msg-day::after {
+  flex: 1;
+  height: var(--border-width);
+  background: var(--border);
+  content: "";
+}
+
+.msg-more {
+  align-self: center;
+  height: var(--control-height-sm);
+  margin: var(--space-1) 0 var(--space-2);
+  padding: 0 var(--space-3);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.msg-more:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.msg-more:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.msg-more.is-busy {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* ---------- Composer ---------- */
+
+.composer {
+  margin-top: var(--space-3);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-input);
+  transition: border-color var(--duration) var(--ease), box-shadow var(--duration) var(--ease);
+}
+
+.composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: var(--focus-ring);
+}
+
+.composer__editor {
+  /* Loading state: the height of one line until the editor has mounted. */
+  min-height: calc(var(--text-md) * var(--leading-ui) + var(--space-2) * 2 + var(--space-1));
+  max-height: 40vh;
+  padding: var(--space-2) var(--space-3) var(--space-1);
+  overflow-y: auto;
+}
+
+.composer:not(.is-ready) .composer__editor {
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: var(--skeleton);
+}
+
+.prose--message {
+  min-height: 0;
+  font-size: var(--text-md);
+  line-height: var(--leading-ui);
+}
+
+.prose--message > * + * {
+  margin-top: var(--space-1);
+}
+
+.prose--message pre,
+.prose--message blockquote {
+  margin: var(--space-1) 0;
+}
+
+.composer__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-2) var(--space-2) var(--space-3);
+}
+
+.composer__hint {
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer__actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.composer.is-sending,
+.composer__editor.is-sending {
+  opacity: 0.7;
+}
+
+.msg__edit {
+  margin-top: var(--space-1);
+}
+
+.mention-menu .avatar {
+  flex: none;
+  margin: 0 var(--space-1);
+}
+
+@media (max-width: 640px) {
+  .composer__hint {
+    display: none;
+  }
+
+  .composer__bar {
+    justify-content: flex-end;
+  }
+}

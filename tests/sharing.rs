@@ -141,7 +141,7 @@ async fn restrict_inherit_grant_and_remove() {
             &ada,
             doc,
             "grant",
-            &[("principal", bob_id.to_string()), ("rights", "3".into())]
+            &[("principal", bob_id.to_string()), ("rights", "5".into())]
         )
         .await
         .0,

@@ -6,6 +6,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 pub const VIEW: i32 = 1;
+pub const COMMENT: i32 = 3;
 pub const EDIT: i32 = 7;
 pub const FULL: i32 = 15;
 
@@ -15,6 +16,8 @@ pub fn level_of(rights: i32) -> i32 {
         FULL
     } else if rights & 4 != 0 {
         EDIT
+    } else if rights & 2 != 0 {
+        COMMENT
     } else {
         VIEW
     }
@@ -24,6 +27,7 @@ pub fn level_label(rights: i32) -> &'static str {
     match level_of(rights) {
         FULL => "Full access",
         EDIT => "Can edit",
+        COMMENT => "Can comment",
         _ => "Can view",
     }
 }
@@ -165,7 +169,7 @@ pub async fn grant(
     principal: Uuid,
     rights: i32,
 ) -> AppResult<()> {
-    if ![0, VIEW, EDIT, FULL].contains(&rights) {
+    if ![0, VIEW, COMMENT, EDIT, FULL].contains(&rights) {
         return Err(AppError::BadRequest("unknown access level".into()));
     }
     let exists: bool = sqlx::query_scalar(

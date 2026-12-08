@@ -2,8 +2,11 @@
 
 pub mod activity;
 pub mod admin;
+pub mod content;
 pub mod documents;
+pub mod messages;
 pub mod nodes;
+pub mod refs;
 pub mod search;
 pub mod sharing;
 pub mod tables;

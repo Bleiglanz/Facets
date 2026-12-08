@@ -188,6 +188,7 @@ pub fn row_page(
     row: &RowData,
     rights: i32,
     table_crumbs: &[Crumb],
+    below: Markup,
 ) -> Markup {
     let title = table
         .primary()
@@ -196,7 +197,8 @@ pub fn row_page(
     let crumbs = row_crumbs(table_crumbs, row.id, &title);
     let mut path = path_ids(table_crumbs);
     path.push(row.id);
-    let body = html! { div class="content content--doc" { (row_body(table, row, rights)) } };
+    let body =
+        html! { div class="content content--doc" { (row_body(table, row, rights)) (below) } };
     let right = html! {
         div class="avatar-stack" id="presence" aria-label="People here" {}
         button type="button" class="btn btn--subtle btn--sm" hx-get={"/ui/share/" (row.id)}
@@ -224,7 +226,7 @@ pub fn row_page(
 }
 
 /// The row in the side panel (560 px from the right).
-pub fn row_panel(table: &Table, row: &RowData, rights: i32) -> Markup {
+pub fn row_panel(table: &Table, row: &RowData, rights: i32, below: Markup) -> Markup {
     html! {
         aside class="panel" role="dialog" aria-label="Row" data-panel-row=(row.id) data-panel-table=(table.id) {
             div class="panel__header" {
@@ -243,7 +245,7 @@ pub fn row_panel(table: &Table, row: &RowData, rights: i32) -> Markup {
                     (node_menu(row.id, "row", rights, false, false))
                 }
             }
-            div class="panel__body" { (row_body(table, row, rights)) }
+            div class="panel__body" { (row_body(table, row, rights)) (below) }
         }
     }
 }

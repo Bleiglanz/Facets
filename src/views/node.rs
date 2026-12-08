@@ -176,6 +176,7 @@ pub fn document_page(
     transitions: &[Transition],
     body_column: i32,
     body_text: &str,
+    below: Markup,
 ) -> Markup {
     let body = html! {
         div class="content content--doc document" {
@@ -184,6 +185,7 @@ pub fn document_page(
                 (meta_line(node))
             }
             (editor_host(node.id, body_column, node.can_write(), body_text, "Type \"/\" for commands"))
+            (below)
         }
     };
     let page = layout::page(

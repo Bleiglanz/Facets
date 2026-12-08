@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use uuid::Uuid;
 
-pub const MAX_SCOPES: usize = 50;
+pub const MAX_SCOPES: usize = 100;
 pub const STREAM_LIFETIME: Duration = Duration::from_secs(600);
 
 fn parse_scopes(raw: Option<&str>) -> Vec<Uuid> {
@@ -43,11 +43,20 @@ pub async fn events(
     {
         let mut conn = db.conn().await?;
         for id in parse_scopes(raw.as_deref()) {
-            let rights: i32 = sqlx::query_scalar("select my_rights($1)")
-                .bind(id)
-                .fetch_one(&mut *conn)
-                .await?;
-            if rights & 1 != 0 {
+            // The caller's own principal id is the scope of their inbox. Any other
+            // principal id is dropped, although principals are readable: its events would
+            // reveal when that person is notified.
+            if id == user.id {
+                scopes.insert(id);
+                continue;
+            }
+            let (rights, is_principal): (i32, bool) = sqlx::query_as(
+                "select my_rights($1), exists (select 1 from principal where object_id = $1)",
+            )
+            .bind(id)
+            .fetch_one(&mut *conn)
+            .await?;
+            if rights & 1 != 0 && !is_principal {
                 scopes.insert(id);
             }
         }
@@ -124,7 +133,7 @@ mod tests {
         let a = Uuid::new_v4();
         let q = format!("scope={a}&scope=bad&scope={a}&x=1");
         assert_eq!(parse_scopes(Some(&q)), vec![a]);
-        let many: Vec<String> = (0..60)
+        let many: Vec<String> = (0..120)
             .map(|_| format!("scope={}", Uuid::new_v4()))
             .collect();
         assert_eq!(parse_scopes(Some(&many.join("&"))).len(), MAX_SCOPES);

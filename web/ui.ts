@@ -424,6 +424,33 @@ export function openDialogs(root: ParentNode) {
   }
 }
 
+/** Asks before something that cannot be undone. Resolves true when confirmed. */
+export function confirmDialog(title: string, text: string, action: string): Promise<boolean> {
+  const root = document.getElementById("dialog-root");
+  if (!root) return Promise.resolve(false);
+  const d = document.createElement("dialog");
+  d.className = "dialog";
+  d.dataset.dialog = "";
+  d.setAttribute("aria-labelledby", "confirm-title");
+  d.innerHTML = `
+    <form method="dialog" class="dialog__form">
+      <div class="dialog__header"><h2 class="dialog__title" id="confirm-title"></h2></div>
+      <div class="dialog__body"><p class="dialog__text"></p></div>
+      <div class="dialog__footer">
+        <button type="button" class="btn btn--secondary" data-close>Cancel</button>
+        <button type="submit" class="btn btn--danger" value="ok" autofocus></button>
+      </div>
+    </form>`;
+  d.querySelector(".dialog__title")!.textContent = title;
+  d.querySelector(".dialog__text")!.textContent = text;
+  d.querySelector("button[type=submit]")!.textContent = action;
+  root.replaceChildren(d);
+  return new Promise((resolve) => {
+    d.addEventListener("close", () => resolve(d.returnValue === "ok"));
+    openDialogs(root);
+  });
+}
+
 export function closeDialogs() {
   for (const d of $$<HTMLDialogElement>("dialog[open]")) d.close();
 }

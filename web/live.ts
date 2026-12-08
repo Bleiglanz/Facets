@@ -13,11 +13,13 @@ export interface LiveEvent {
 
 type Listener = (e: LiveEvent) => void;
 
-const MAX_SCOPES = 50;
+const MAX_SCOPES = 100;
 let source: EventSource | null = null;
 let currentKey = "";
 let pageScopes: string[] = [];
 let treeScopesFn: () => string[] = () => [];
+/** Further scopes: lists of messages, the open thread, the caller's own principal id. */
+const scopeSources = new Set<() => string[]>();
 const listeners = new Set<Listener>();
 const resyncListeners = new Set<() => void>();
 let offlineTimer: number | undefined;
@@ -61,8 +63,19 @@ export function setPageScopes(scopes: string[]) {
   resubscribe();
 }
 
+/** Adds scopes that are computed whenever the stream is (re)opened. Returns the remover. */
+export function addScopeSource(f: () => string[]): () => void {
+  scopeSources.add(f);
+  resubscribe();
+  return () => {
+    scopeSources.delete(f);
+    resubscribe();
+  };
+}
+
 function scopes(): string[] {
-  const all = [...pageScopes, ...treeScopesFn()];
+  // The page and the dynamic sources first: the cap cuts the sidebar's containers last.
+  const all = [...pageScopes, ...[...scopeSources].flatMap((f) => f()), ...treeScopesFn()];
   return [...new Set(all.filter((s) => /^[0-9a-f-]{36}$/.test(s)))].slice(0, MAX_SCOPES);
 }
 

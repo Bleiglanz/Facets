@@ -40,7 +40,7 @@ pub async fn document(
     hx: Hx,
     Path(id): Path<Uuid>,
 ) -> AppResult<Response> {
-    let (node, crumbs, transitions, column, text) = {
+    let (node, crumbs, transitions, column, text, below) = {
         let mut c = db.conn().await?;
         let node = nodes::get_live(&mut c, id, "document")
             .await?
@@ -49,10 +49,11 @@ pub async fn document(
         let transitions = nodes::transitions(&mut c, id).await?;
         let column = documents::body_column(&mut c).await?;
         let text = documents::body_text(&mut c, id).await?;
-        (node, crumbs, transitions, column, text)
+        let below = super::messages::comments_section(&mut c, &user, id).await?;
+        (node, crumbs, transitions, column, text, below)
     };
     let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
-    Ok(v::document_page(f, &node, &crumbs, &transitions, column, &text).into_response())
+    Ok(v::document_page(f, &node, &crumbs, &transitions, column, &text, below).into_response())
 }
 
 pub async fn trash(db: Db, user: CurrentUser, hx: Hx) -> AppResult<Response> {
@@ -100,7 +101,7 @@ pub async fn row(
     Path((id, row)): Path<(Uuid, Uuid)>,
     Query(q): Query<RowQuery>,
 ) -> AppResult<Response> {
-    let (table, data, rights, crumbs) = {
+    let (table, data, rights, crumbs, below) = {
         let mut c = db.conn().await?;
         let table = tables::load(&mut c, id).await?.ok_or(AppError::NotFound)?;
         let data = tables::row(&mut c, &table, row)
@@ -109,11 +110,12 @@ pub async fn row(
         let rights = nodes::my_rights(&mut c, row).await?;
         // The table's path is shown only when the table itself is readable, which it is here.
         let crumbs = nodes::path(&mut c, id).await?;
-        (table, data, rights, crumbs)
+        let below = super::messages::comments_section(&mut c, &user, row).await?;
+        (table, data, rights, crumbs, below)
     };
     if q.panel.is_some() {
-        return Ok(tv::row_panel(&table, &data, rights).into_response());
+        return Ok(tv::row_panel(&table, &data, rights, below).into_response());
     }
     let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
-    Ok(tv::row_page(f, &table, &data, rights, &crumbs).into_response())
+    Ok(tv::row_page(f, &table, &data, rights, &crumbs, below).into_response())
 }

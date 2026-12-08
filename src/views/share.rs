@@ -3,7 +3,7 @@
 use super::layout::display_title;
 use super::{avatar, facet_icon_name, group_avatar, icon, node_url, time_ago};
 use crate::model::activity;
-use crate::model::sharing::{self, EDIT, Entry, FULL, Info, VIEW};
+use crate::model::sharing::{self, COMMENT, EDIT, Entry, FULL, Info, VIEW};
 use maud::{Markup, html};
 use uuid::Uuid;
 
@@ -13,7 +13,7 @@ fn level_select(id: Uuid, principal: Uuid, rights: i32, name: &str) -> Markup {
         select class="select select--sm" name="rights" aria-label={"Access for " (name)}
             hx-post={"/ui/share/" (id) "/grant"} hx-trigger="change" hx-target="#share-body" hx-swap="outerHTML"
             hx-vals={"{\"principal\":\"" (principal) "\"}"} {
-            @for (v, l) in [(VIEW, "Can view"), (EDIT, "Can edit"), (FULL, "Full access")] {
+            @for (v, l) in [(VIEW, "Can view"), (COMMENT, "Can comment"), (EDIT, "Can edit"), (FULL, "Full access")] {
                 option value=(v) selected[v == level] { (l) }
             }
             option value="0" { "Remove access" }
@@ -126,6 +126,7 @@ pub fn share_body(
                         autocomplete="off" data-share-search aria-controls="share-suggest" aria-expanded="false";
                     select class="select" name="rights" aria-label="Access level" style="width:auto" {
                         option value=(VIEW) { "Can view" }
+                        option value=(COMMENT) { "Can comment" }
                         option value=(EDIT) selected { "Can edit" }
                         option value=(FULL) { "Full access" }
                     }

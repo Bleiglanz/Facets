@@ -3,6 +3,7 @@
 pub mod account;
 pub mod admin;
 pub mod layout;
+pub mod messages;
 pub mod node;
 pub mod pages;
 pub mod parts;
@@ -39,6 +40,11 @@ pub fn facet_icon_name(facet: &str) -> &'static str {
         "document" => "file-text",
         "datatable" => "table-2",
         "principal" => "user",
+        "channel" => "hash",
+        "ticket" => "ticket",
+        "file" => "file",
+        "view" => "layout-grid",
+        "message" => "message-square",
         _ => "list",
     }
 }
@@ -49,6 +55,11 @@ pub fn facet_label(facet: &str) -> &'static str {
         "document" => "Document",
         "datatable" => "Table",
         "principal" => "Person",
+        "channel" => "Channel",
+        "ticket" => "Ticket",
+        "file" => "File",
+        "view" => "View",
+        "message" => "Message",
         _ => "Row",
     }
 }
@@ -59,7 +70,7 @@ pub fn node_url(facet: &str, id: Uuid) -> String {
         "space" => format!("/s/{id}"),
         "document" => format!("/d/{id}"),
         "datatable" => format!("/t/{id}"),
-        _ => "/".into(),
+        other => crate::model::refs::url_of(other, id).unwrap_or_else(|| "/".into()),
     }
 }
 
