@@ -182,6 +182,9 @@ pub struct LookupQuery {
     column: i32,
     #[serde(default)]
     q: String,
+    /// For a file column: the row whose attached files are offered.
+    #[serde(default)]
+    row: Option<Uuid>,
 }
 
 pub async fn lookup(
@@ -191,7 +194,7 @@ pub async fn lookup(
 ) -> AppResult<Json<Value>> {
     let t = table(&db, id).await?;
     Ok(Json(
-        tables::lookup(&mut *db.conn().await?, &t, q.column, &q.q).await?,
+        tables::lookup(&mut *db.conn().await?, &t, q.column, &q.q, q.row).await?,
     ))
 }
 

@@ -6,6 +6,7 @@ import { $, $$, closeDialogs, closeMenu, conflictField, fieldError, initDialogs,
 import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
 import { initShare } from "./share";
 import { applyUnread, initUnread } from "./unread";
+import { initFiles } from "./files";
 import { initRowFormEvents, initRowForms } from "./rowform";
 import { onLive, onResync, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
 
@@ -438,6 +439,7 @@ function init() {
   setTreeScopes(treeScopes);
   onTreeChanged(() => resubscribe());
   initUnread();
+  initFiles();
   onTreeChanged(() => applyUnread());
   onLive(onPageEvent);
   onLive(onTreeEvent);

@@ -47,6 +47,8 @@ pub struct Column {
     pub target_name: Option<String>,
     #[serde(skip)]
     pub target_facet: Option<i32>,
+    /// A "File" column: a relation to the `file` facet, holding a file attached to the row.
+    pub file: bool,
     pub primary: bool,
 }
 
@@ -118,11 +120,13 @@ type ColumnRow = (
     Option<i32>,
     Option<Uuid>,
     Option<String>,
+    bool,
 );
 
 pub async fn columns(conn: &mut PgConnection, facet_id: i32) -> AppResult<Vec<Column>> {
     let rows: Vec<ColumnRow> = sqlx::query_as(
-        "select c.id, c.name, c.pg_name, c.kind, c.target_facet, tf.owner_object, td.name
+        "select c.id, c.name, c.pg_name, c.kind, c.target_facet, tf.owner_object, td.name,
+                    coalesce(c.target_facet = facet('file'), false)
              from column_def c
              left join facet_def tf on tf.id = c.target_facet
              left join datatable td on td.object_id = tf.owner_object
@@ -136,7 +140,8 @@ pub async fn columns(conn: &mut PgConnection, facet_id: i32) -> AppResult<Vec<Co
     Ok(rows
         .into_iter()
         .map(
-            |(id, name, pg_name, kind, target_facet, target, target_name)| Column {
+            |(id, name, pg_name, kind, target_facet, target, target_name, file)| Column {
+                file,
                 primary: Some(id) == primary,
                 id,
                 name,
@@ -310,9 +315,17 @@ async fn relation_exprs(conn: &mut PgConnection, table: &Table, alias: &str) -> 
                 'id', {col},
                 'title', (select {title} from {tt} t join object ot on ot.id = t.object_id
                           where t.object_id = {col} and ot.deleted_at is null),
-                'access', exists (select 1 from object ot where ot.id = {col} and ot.deleted_at is null)) end",
+                'access', exists (select 1 from object ot where ot.id = {col} and ot.deleted_at is null){image}) end",
             id = c.id,
             tt = ident(&target.0)?,
+            image = if c.file {
+                format!(
+                    ", 'image', coalesce((select fi.media_type in ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
+                        from file fi where fi.object_id = {col}), false)"
+                )
+            } else {
+                String::new()
+            },
         ));
     }
     if args.is_empty() {
@@ -571,21 +584,30 @@ pub async fn title_of_row(conn: &mut PgConnection, row: Uuid) -> AppResult<Optio
 // ---------------------------------------------------------------------------
 
 /// Checks a relation value: the target row must be a live, readable row of the target table.
+/// A file column takes only a file that is attached to the row itself.
 async fn check_relation(
     conn: &mut PgConnection,
     c: &Column,
     value: &Option<String>,
+    row: Option<Uuid>,
 ) -> AppResult<()> {
     let Some(v) = value else { return Ok(()) };
     let ok: bool = sqlx::query_scalar(
-        "select exists (select 1 from object where id = $1::uuid and facet_id = $2 and deleted_at is null)",
+        "select exists (select 1 from object where id = $1::uuid and facet_id = $2 and deleted_at is null
+                        and (not $3 or container_id = $4))",
     )
     .bind(v)
     .bind(c.target_facet)
+    .bind(c.file)
+    .bind(row)
     .fetch_one(conn)
     .await?;
     if !ok {
-        return Err(AppError::Rule("The linked row does not exist".into()));
+        return Err(AppError::Rule(if c.file {
+            "The file is not attached to this row".into()
+        } else {
+            "The linked row does not exist".into()
+        }));
     }
     Ok(())
 }
@@ -628,7 +650,7 @@ pub async fn update_cells(
         }
         let text = value_text(&c.kind, v)?;
         if c.kind == "relation" {
-            check_relation(conn, c, &text).await?;
+            check_relation(conn, c, &text, Some(row)).await?;
         }
         let p = sql.bind(text);
         sets.push(format!("{} = {p}::{}", ident(&c.pg_name)?, cast(&c.kind)));
@@ -665,7 +687,7 @@ pub async fn create_row(
         let c = table.column(id)?;
         let text = value_text(&c.kind, v)?;
         if c.kind == "relation" {
-            check_relation(conn, c, &text).await?;
+            check_relation(conn, c, &text, None).await?;
         }
         if !v.is_null() {
             by_name.insert(c.name.clone(), v.clone());
@@ -691,6 +713,19 @@ pub async fn add_column(
     }
     if name.chars().count() > 100 {
         return Err(AppError::Rule("The column name is too long".into()));
+    }
+    if !table.can_admin() {
+        return Err(AppError::Forbidden);
+    }
+    if kind == "file" {
+        // A relation to the file facet; `facet_add_column` checks the admin right again.
+        return Ok(sqlx::query_scalar(
+            "select facet_add_column($1, $2, 'relation', facet('file'))",
+        )
+        .bind(table.facet_id)
+        .bind(name)
+        .fetch_one(conn)
+        .await?);
     }
     if !KINDS.contains(&kind) {
         return Err(AppError::BadRequest("unknown column kind".into()));
@@ -767,6 +802,7 @@ pub async fn lookup(
     table: &Table,
     column: i32,
     q: &str,
+    row: Option<Uuid>,
 ) -> AppResult<Value> {
     let c = table.column(column)?;
     if c.kind != "relation" {
@@ -783,6 +819,7 @@ pub async fn lookup(
     let sql = format!(
         "select t.object_id, {title} as title from {} t join object o on o.id = t.object_id
          where o.deleted_at is null and ($1 = '' or {title} ilike $2)
+           and (not $3 or o.container_id = $4)
          order by lower({title}), o.created_at limit 25",
         ident(&tt)?
     );
@@ -791,6 +828,8 @@ pub async fn lookup(
         .persistent(false)
         .bind(q)
         .bind(format!("%{}%", like_escape(q)))
+        .bind(c.file)
+        .bind(row)
         .fetch_all(conn)
         .await?;
     Ok(Value::Array(

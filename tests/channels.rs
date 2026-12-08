@@ -243,6 +243,7 @@ async fn a_channel_lives_in_a_space_and_shows_its_messages_and_threads() {
         status(app, &w.bob, &format!("/ui/message/{reply}")).await,
         404
     );
+    w.app.stop().await;
 }
 
 #[tokio::test]
@@ -389,6 +390,7 @@ async fn a_direct_conversation_is_one_channel_for_exactly_two_people() {
     assert!(r.status().is_client_error(), "{}", r.status());
     assert_eq!(status(app, &w.cy, &format!("/c/{dm}")).await, 404);
     assert_eq!(status(app, &w.bob, &format!("/c/{dm}")).await, 200);
+    w.app.stop().await;
 }
 
 #[tokio::test]
@@ -484,4 +486,5 @@ async fn unread_counts_rise_for_others_and_reading_clears_them() {
     assert!(own.contains(&format!("\"container\":\"{ch}\"")), "{own}");
     let foreign = foreign.await.unwrap();
     assert!(!foreign.contains(&w.bob_id.to_string()), "{foreign}");
+    w.app.stop().await;
 }

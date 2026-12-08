@@ -125,6 +125,15 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/ui/messages/{id}/edit", post(routes::messages::edit))
         .route("/ui/messages/{id}/delete", post(routes::messages::delete))
+        .route("/f/{id}", get(routes::files::download))
+        .route("/f/{id}/page", get(routes::files::page))
+        .route(
+            "/ui/files/{id}",
+            get(routes::files::list)
+                // The handler enforces MAX_UPLOAD_BYTES itself, while the body streams in.
+                .post(routes::files::upload)
+                .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
         .route("/c/{id}", get(routes::channels::page))
         .route("/ui/thread/{id}", get(routes::channels::thread))
         .route("/ui/read/{id}", post(routes::channels::read))

@@ -150,6 +150,7 @@ async fn commenting_needs_the_comment_right_and_not_write() {
     let r = w.bob.get(app.url(&format!("/m/{m}"))).send().await.unwrap();
     assert_eq!(r.status().as_u16(), 303);
     assert_eq!(location(&r), format!("/d/{}#m-{m}", w.doc));
+    w.app.stop().await;
 }
 
 #[tokio::test]
@@ -260,6 +261,7 @@ async fn content_is_validated_and_text_and_mentions_are_derived_by_the_server() 
     let (_, list) = get_text(app, &w.bob, &format!("/ui/messages/{}", w.doc)).await;
     assert!(!list.contains("Secret merger"), "{list}");
     assert!(list.contains("No access"));
+    w.app.stop().await;
 }
 
 #[tokio::test]
@@ -318,6 +320,7 @@ async fn edit_is_for_the_author_and_delete_for_author_and_admin() {
     let m3 = post_ok(app, &w.bob, w.doc, "before the demotion").await;
     grant(app, &w.ada, w.doc, w.bob_id, 1).await;
     assert_eq!(edit(&w.bob, m3, "after").await.0, 403);
+    w.app.stop().await;
 }
 
 #[tokio::test]
@@ -373,6 +376,7 @@ async fn comments_have_no_threads_and_messages_no_permissions_of_their_own() {
     let (s, panel) = get_text(app, &w.ada, &format!("/t/{table}/r/{row_id}?panel=1")).await;
     assert_eq!(s, 200);
     assert!(panel.contains("about this row") && panel.contains("data-composer"));
+    w.app.stop().await;
 }
 
 #[tokio::test]
@@ -424,4 +428,5 @@ async fn paging_by_keyset_is_stable_while_messages_arrive() {
     // The document page itself carries only the newest page.
     let (_, page) = get_text(app, &w.cy, &format!("/d/{}", w.doc)).await;
     assert_eq!(page.matches("<article class=\"msg\"").count(), 50);
+    w.app.stop().await;
 }

@@ -15,7 +15,14 @@ pub struct Config {
     pub session_ttl_days: i64,
     pub log_json: bool,
     pub db_max_connections: u32,
+    /// Where uploaded files are stored, content-addressed.
+    pub files_dir: std::path::PathBuf,
+    /// The largest upload accepted, in bytes.
+    pub max_upload_bytes: u64,
 }
+
+/// The default upload limit: 25 MB.
+pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 25 * 1024 * 1024;
 
 impl Config {
     pub fn from_env() -> Result<Self> {
@@ -46,6 +53,14 @@ impl Config {
                 .transpose()
                 .context("DB_MAX_CONNECTIONS is not a number")?
                 .unwrap_or(20),
+            files_dir: var("FILES_DIR")
+                .unwrap_or_else(|| "data/files".into())
+                .into(),
+            max_upload_bytes: var("MAX_UPLOAD_BYTES")
+                .map(|v| v.parse())
+                .transpose()
+                .context("MAX_UPLOAD_BYTES is not a number")?
+                .unwrap_or(DEFAULT_MAX_UPLOAD_BYTES),
         })
     }
 

@@ -27,6 +27,19 @@ pub struct Message {
     /// Thread replies (zero for replies and comments without replies).
     pub replies: i64,
     pub last_reply: Option<OffsetDateTime>,
+    /// Attached files, filled in by [`with_files`].
+    #[sqlx(skip)]
+    pub files: Vec<crate::model::files::FileRow>,
+}
+
+/// Loads the attachments of a page of messages in one query.
+async fn with_files(conn: &mut PgConnection, messages: &mut [Message]) -> AppResult<()> {
+    let ids: Vec<Uuid> = messages.iter().map(|m| m.id).collect();
+    let mut files = crate::model::files::attached_many(conn, &ids).await?;
+    for m in messages {
+        m.files = files.remove(&m.id).unwrap_or_default();
+    }
+    Ok(())
 }
 
 const COLS: &str = "o.id, o.container_id, o.created_by as author, p.name as author_name,
@@ -58,11 +71,12 @@ pub async fn page(
         .bind(container)
         .bind(before)
         .bind(PAGE + 1)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
     let more = rows.len() as i64 > PAGE;
     rows.truncate(PAGE as usize);
     rows.reverse();
+    with_files(conn, &mut rows).await?;
     Ok((rows, more))
 }
 
@@ -95,11 +109,12 @@ pub async fn page_at(
     let mut rows: Vec<Message> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(container)
         .bind(want + 1)
-        .fetch_all(conn)
+        .fetch_all(&mut *conn)
         .await?;
     let more = rows.len() as i64 > want;
     rows.truncate(want as usize);
     rows.reverse();
+    with_files(conn, &mut rows).await?;
     Ok((rows, more))
 }
 
@@ -112,10 +127,12 @@ pub async fn one(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Message>
          left join principal p on p.object_id = o.created_by
          where o.id = $1 and o.deleted_at is null"
     );
-    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+    let mut found: Vec<Message> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(id)
-        .fetch_optional(conn)
-        .await?)
+        .fetch_all(&mut *conn)
+        .await?;
+    with_files(conn, &mut found).await?;
+    Ok(found.pop())
 }
 
 /// The ids mentioned in a page of messages, for one lookup of their names.

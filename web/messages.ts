@@ -8,6 +8,7 @@ import type { Island } from "./app";
 import { addScopeSource, onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
 import { $, $$, confirmDialog, HttpError, errorMessage, toast, toastError, withBusy } from "./ui";
 import type { Composer } from "./composer";
+import { pickFiles, uploadFile } from "./files";
 
 /** Consecutive messages of one author within this time share one avatar and name. */
 const GROUP_MS = 5 * 60 * 1000;
@@ -252,7 +253,7 @@ export function mountMessages(root: HTMLElement): Island {
         if ((m.dataset.id || "") >= oldest && !ids.has(m.dataset.id) && !m.classList.contains("is-editing")) m.remove();
       }
       // Only what differs is touched: the text, the "edited" mark, the reply count.
-      const shown = (el: HTMLElement) => (el.querySelector(".msg__body")?.innerHTML ?? "") + "|" + (el.querySelector("[data-reply-count]")?.getAttribute("data-reply-count") ?? "");
+      const shown = (el: HTMLElement) => (el.querySelector(".msg__body")?.innerHTML ?? "") + "|" + (el.querySelector("[data-reply-count]")?.getAttribute("data-reply-count") ?? "") + "|" + $$(".msg__files [data-file]", el).map((f) => f.dataset.file).join(",");
       let arrived: HTMLElement | null = null;
       for (const el of fresh) {
         const old = list.querySelector<HTMLElement>(`.msg[data-id="${CSS.escape(el.dataset.id || "")}"]`);
@@ -337,15 +338,69 @@ export function mountMessages(root: HTMLElement): Island {
   const host = $<HTMLElement>("[data-composer]", root);
   const sendBtn = host ? $<HTMLButtonElement>("[data-composer-send]", host) : null;
 
+  // Files waiting to go out with the next message.
+  let pending: File[] = [];
+  const fileBox = host ? $<HTMLElement>("[data-composer-files]", host) : null;
+  const sendable = () => {
+    if (sendBtn) sendBtn.disabled = (composer?.isEmpty() ?? true) && !pending.length;
+  };
+  const renderPending = () => {
+    if (!fileBox) return;
+    fileBox.hidden = !pending.length;
+    fileBox.replaceChildren(
+      ...pending.map((f, i) => {
+        const chip = document.createElement("span");
+        chip.className = "attach attach--pending";
+        chip.dataset.attachment = String(i);
+        const name = document.createElement("span");
+        name.className = "attach__name";
+        name.textContent = f.name || "file";
+        const take = document.createElement("button");
+        take.type = "button";
+        take.className = "attach__remove";
+        take.setAttribute("aria-label", `Remove ${f.name || "file"}`);
+        take.textContent = "×";
+        take.addEventListener("click", () => {
+          pending = pending.filter((x) => x !== f);
+          renderPending();
+        });
+        chip.append(name, take);
+        return chip;
+      }),
+    );
+    sendable();
+    if (stick) toBottom();
+  };
+  const addFiles = (files: File[]) => {
+    pending = [...pending, ...files].slice(0, 10);
+    renderPending();
+    composer?.focus();
+  };
+
   const post = async (doc: JSONContent): Promise<boolean> => {
     try {
-      const r = await postJson(`/ui/messages/${container}`, { content: doc });
+      const files = pending;
+      const r = await postJson(`/ui/messages/${container}`, { content: doc, attachments: files.length > 0 });
       if (r.status !== 201) throw new HttpError(r.status, errorMessage(r.status, r.html));
+      pending = [];
+      renderPending();
       const el = parse(r.html)[0];
       if (el) {
         const appended = place(el);
         if (appended) added(el, true, true);
         else sync();
+      }
+      const id = el?.dataset.id;
+      if (id && files.length) {
+        // The message exists; its files follow, and it is shown again with them.
+        for (const f of files) {
+          try {
+            await uploadFile(id, f);
+          } catch (e) {
+            toastError(e);
+          }
+        }
+        if (!destroyed) await refresh(id);
       }
       return true;
     } catch (e) {
@@ -368,14 +423,18 @@ export function mountMessages(root: HTMLElement): Island {
         placeholder: host.dataset.placeholder || "Write a message",
         submit: post,
         editLast,
-        changed: (isEmpty) => {
-          if (sendBtn) sendBtn.disabled = isEmpty;
-        },
+        changed: () => sendable(),
+        files: addFiles,
       });
+      sendable();
       host.classList.add("is-ready");
       if (host.hasAttribute("data-autofocus")) composer.focus();
     })();
     sendBtn?.addEventListener("click", () => void composer?.send());
+    $<HTMLElement>("[data-composer-attach]", host)?.addEventListener("click", async () => {
+      const files = await pickFiles();
+      if (files.length && !destroyed) addFiles(files);
+    });
   }
 
   // --- Editing a message in place ----------------------------------------------------

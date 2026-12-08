@@ -192,6 +192,9 @@ impl TestApp {
             session_ttl_days: 14,
             log_json: false,
             db_max_connections: 8,
+            // A directory of its own per test database, and a small limit to test against.
+            files_dir: std::env::temp_dir().join(format!("facets-test-files-{}", db.name)),
+            max_upload_bytes: 256 * 1024,
         };
         let pool = db::connect(&cfg.database_url, cfg.db_max_connections)
             .await
@@ -221,6 +224,13 @@ impl TestApp {
         let _ = tokio::time::timeout(Duration::from_secs(5), self.handle).await;
         facets::server::finish(&self.state).await;
         self.pool.close().await;
+        // The uploads of this test live in a directory named after its database.
+        let files = &self.state.cfg.files_dir;
+        if files.starts_with(std::env::temp_dir())
+            && files.ends_with(format!("facets-test-files-{}", self.db.name))
+        {
+            let _ = std::fs::remove_dir_all(files);
+        }
         drop_db(&self.db.name).await;
     }
 }

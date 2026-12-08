@@ -206,6 +206,9 @@ pub enum AppError {
     BadRequest(String),
     #[error("too many attempts, try again later")]
     TooManyRequests,
+    /// An upload is larger than the limit; the message names the limit.
+    #[error("{0}")]
+    TooLarge(String),
     /// The pool is exhausted or a lock was not available in time; trying again helps.
     #[error("the server is busy, try again in a moment")]
     Busy,
@@ -227,6 +230,7 @@ impl AppError {
             AppError::Conflict(_) => StatusCode::CONFLICT,
             AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
+            AppError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             AppError::Busy => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }

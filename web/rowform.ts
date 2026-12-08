@@ -76,8 +76,15 @@ function fill(form: HTMLElement, row: RowData) {
     btn.dataset.value = v?.id ?? "";
     btn.dataset.title = v?.title ?? "";
     btn.dataset.access = v ? String(v.access) : "";
+    const isFile = picker.hasAttribute("data-file-col");
     btn.innerHTML = relationChip(v, null) || `<span class="faint">Empty</span>`;
     picker.querySelector(".relation-picker__open")?.remove();
+    if (v?.access && isFile) {
+      btn.insertAdjacentHTML(
+        "afterend",
+        `<a class="icon-btn icon-btn--xs relation-picker__open" href="/f/${v.id}/page" aria-label="Open file" data-tooltip="Open file">${iconMarkup(iOpenLink)}</a>`,
+      );
+    }
     if (v?.access && picker.dataset.target) {
       btn.insertAdjacentHTML(
         "afterend",
@@ -234,7 +241,7 @@ export function initRowFormEvents() {
       const fresh = await patch(form, { [picker.dataset.col!]: v?.id ?? null });
       if (fresh) fill(form, fresh);
       btn.focus();
-    }, () => btn.focus());
+    }, () => btn.focus(), picker.hasAttribute("data-file-col") ? { row: form.dataset.row! } : null);
   });
 
   onLive((e) => {

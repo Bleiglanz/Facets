@@ -49,7 +49,9 @@ pub async fn document(
         let transitions = nodes::transitions(&mut c, id).await?;
         let column = documents::body_column(&mut c).await?;
         let text = documents::body_text(&mut c, id).await?;
-        let below = super::messages::comments_section(&mut c, &user, id).await?;
+        let files = super::files::attachments_section(&mut c, id, node.can_write()).await?;
+        let comments = super::messages::comments_section(&mut c, &user, id).await?;
+        let below = maud::html! { (files) (comments) };
         (node, crumbs, transitions, column, text, below)
     };
     let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
@@ -110,7 +112,9 @@ pub async fn row(
         let rights = nodes::my_rights(&mut c, row).await?;
         // The table's path is shown only when the table itself is readable, which it is here.
         let crumbs = nodes::path(&mut c, id).await?;
-        let below = super::messages::comments_section(&mut c, &user, row).await?;
+        let files = super::files::attachments_section(&mut c, row, rights & 4 != 0).await?;
+        let comments = super::messages::comments_section(&mut c, &user, row).await?;
+        let below = maud::html! { (files) (comments) };
         (table, data, rights, crumbs, below)
     };
     if q.panel.is_some() {

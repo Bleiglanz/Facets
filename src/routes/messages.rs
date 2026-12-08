@@ -70,6 +70,9 @@ pub async fn list(
 #[derive(Deserialize)]
 pub struct Post {
     content: Value,
+    /// Files follow: the message may be without text.
+    #[serde(default)]
+    attachments: bool,
 }
 
 /// `POST /ui/messages/{container}`: answers the new message as HTML.
@@ -80,7 +83,7 @@ pub async fn post(
     Json(body): Json<Post>,
 ) -> AppResult<Response> {
     let mut c = db.conn().await?;
-    let id = messages::post(&mut c, container, &body.content, false).await?;
+    let id = messages::post(&mut c, container, &body.content, body.attachments).await?;
     let m = messages::one(&mut c, id).await?.ok_or(AppError::NotFound)?;
     Ok((StatusCode::CREATED, render_one(&mut c, &user, &m).await?).into_response())
 }

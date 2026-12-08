@@ -84,7 +84,10 @@ pub async fn security_headers(State(st): State<AppState>, req: Request, next: Ne
         st.cfg.ws_origin()
     );
     let h = res.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(&csp) {
+    // A handler may have set a stricter policy of its own (uploaded files).
+    if !h.contains_key(header::CONTENT_SECURITY_POLICY)
+        && let Ok(v) = HeaderValue::from_str(&csp)
+    {
         h.insert(header::CONTENT_SECURITY_POLICY, v);
     }
     h.insert(

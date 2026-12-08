@@ -132,6 +132,7 @@ pub fn message(m: &Message, refs: &Refs, viewer: Viewer) -> Markup {
                         span class="msg__edited" title=[m.edited_at.map(super::absolute_date)] { "(edited)" }
                     }
                 }
+                (super::files::message_files(&m.files))
                 @if viewer.threads && m.replies > 0 {
                     button type="button" class="msg__thread" data-msg-action="thread" {
                         (icon_class("message-square", "icon icon--sm"))
@@ -257,7 +258,10 @@ pub fn composer(container: Uuid, placeholder: &str) -> Markup {
     html! {
         div class="composer" data-composer data-container=(container) data-placeholder=(placeholder) {
             div class="composer__editor" data-composer-editor {}
+            div class="composer__files" data-composer-files hidden {}
             div class="composer__bar" {
+                button type="button" class="icon-btn icon-btn--sm" data-composer-attach
+                    aria-label="Attach files" title="Attach files" { (icon("paperclip")) }
                 span class="composer__hint" { kbd { "Enter" } " to send, " kbd { "Shift" } " + " kbd { "Enter" } " for a new line" }
                 button type="button" class="btn btn--primary btn--sm" data-composer-send disabled {
                     (icon("send")) span class="btn__label" { "Send" }

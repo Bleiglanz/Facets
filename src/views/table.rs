@@ -22,6 +22,7 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "timestamp" => "calendar-clock",
         "richtext" => "align-left",
         "relation" => "arrow-left-right",
+        "file" => "paperclip",
         _ => "type",
     }
 }
@@ -105,7 +106,7 @@ fn row_body(table: &Table, row: &RowData, rights: i32) -> Markup {
             }
             div class="props" {
                 @for c in table.columns.iter().filter(|c| !c.primary && c.kind != "richtext") {
-                    div class="prop-name" { (icon(kind_icon(&c.kind))) span class="truncate" { (c.name) } }
+                    div class="prop-name" { (icon(kind_icon(if c.file { "file" } else { &c.kind }))) span class="truncate" { (c.name) } }
                     div class="prop-value" { (prop_input(c, row, can_write)) }
                 }
             }
@@ -134,12 +135,16 @@ fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
                 @let rel = row.relations.get(c.id.to_string());
                 @let rid = rel.and_then(|r| r.get("id")).and_then(Value::as_str);
                 @let access = rel.and_then(|r| r.get("access")).and_then(Value::as_bool);
-                div class="relation-picker" data-relation data-col=(c.id) data-target=[c.target.map(|t| t.to_string())] {
+                div class="relation-picker" data-relation data-col=(c.id) data-target=[c.target.map(|t| t.to_string())] data-file-col[c.file] {
                     button type="button" class="relation-picker__value" disabled[!can_write] aria-label=(c.name)
                         data-value=[rid]
                         data-title=[rel.and_then(|r| r.get("title")).and_then(Value::as_str)]
                         data-access=[access.map(|a| a.to_string())] {
                         (relation_chip(rel, None))
+                    }
+                    @if let (true, Some(id), Some(true)) = (c.file, rid, access) {
+                        a class="icon-btn icon-btn--xs relation-picker__open" href={"/f/" (id) "/page"}
+                            aria-label="Open file" data-tooltip="Open file" { (icon("arrow-up-right")) }
                     }
                     @if let (Some(t), Some(id), Some(true)) = (c.target, rid, access) {
                         a class="icon-btn icon-btn--xs relation-picker__open" href={"/t/" (t) "/r/" (id)}

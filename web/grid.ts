@@ -35,6 +35,7 @@ import iCalendar from "./icons/calendar.svg";
 import iCalendarClock from "./icons/calendar-clock.svg";
 import iAlign from "./icons/align-left.svg";
 import iRelation from "./icons/arrow-left-right.svg";
+import iFile from "./icons/paperclip.svg";
 
 const NARROW = window.matchMedia("(max-width: 699px)");
 const INCOMPLETE = "May be incomplete: parts of this table are not visible to you";
@@ -46,6 +47,8 @@ interface Column {
   kind: string;
   target: string | null;
   target_name: string | null;
+  /** A relation to files: a file attached to the row. */
+  file: boolean;
   primary: boolean;
 }
 
@@ -86,6 +89,7 @@ export const KIND_ICONS: Record<string, string> = {
   timestamp: iCalendarClock,
   richtext: iAlign,
   relation: iRelation,
+  file: iFile,
 };
 
 export const KIND_LABELS: Record<string, string> = {
@@ -97,6 +101,7 @@ export const KIND_LABELS: Record<string, string> = {
   timestamp: "Date and time",
   richtext: "Rich text",
   relation: "Link to table",
+  file: "File",
 };
 
 const OPS: Record<string, [string, string][]> = {
@@ -279,7 +284,7 @@ function relationEditor(table: string, col: Column): EditorFn {
   return (cell, onRendered, success, cancel) => {
     const holder = document.createElement("div");
     holder.className = "grid-editor grid-editor--relation";
-    holder.innerHTML = relationChip(cell.getValue() as RelationValue | null, col.target);
+    holder.innerHTML = relationChip(cell.getValue() as RelationValue | null, col.target, col.file);
     onRendered(() => {
       openRelationPicker(
         cell.getElement(),
@@ -288,6 +293,7 @@ function relationEditor(table: string, col: Column): EditorFn {
         cell.getValue() as RelationValue | null,
         (v) => success(v),
         () => cancel(cell.getValue()),
+        col.file ? { row: String((cell.getRow().getData() as { id: string }).id) } : null,
       );
     });
     return holder;
@@ -442,7 +448,7 @@ export function mountGrid(host: HTMLElement): Island {
   function headerTitle(c: Column): HTMLElement {
     const el = document.createElement("span");
     el.className = "grid-th";
-    el.innerHTML = `${iconMarkup(KIND_ICONS[c.kind] ?? iType, "icon icon--sm")}<span class="grid-th__name">${escapeHtml(c.name)}</span>`;
+    el.innerHTML = `${iconMarkup(KIND_ICONS[c.file ? "file" : c.kind] ?? iType, "icon icon--sm")}<span class="grid-th__name">${escapeHtml(c.name)}</span>`;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "icon-btn icon-btn--xs grid-th__menu";
@@ -520,7 +526,7 @@ export function mountGrid(host: HTMLElement): Island {
         if (writable) def.editor = dateEditor(true) as any;
         break;
       case "relation":
-        def.formatter = (cell) => relationChip(cell.getValue() as RelationValue | null, c.target);
+        def.formatter = (cell) => relationChip(cell.getValue() as RelationValue | null, c.target, c.file);
         if (writable) def.editor = relationEditor(tableId, c) as any;
         break;
       case "richtext":
@@ -740,7 +746,7 @@ export function mountGrid(host: HTMLElement): Island {
     pop.className = "popover filter-popover";
     pop.setAttribute("role", "dialog");
     pop.setAttribute("aria-label", "Add a filter");
-    const cols = schema.columns;
+    const cols = schema.columns.filter((c) => !c.file);
     pop.innerHTML = `
       <div class="filter-popover__row">
         <select class="select select--sm" name="col" aria-label="Column">

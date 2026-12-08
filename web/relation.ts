@@ -3,11 +3,21 @@
 
 import { $$, escapeHtml, iconMarkup, positionPopover, request, toastError } from "./ui";
 import iLock from "./icons/lock.svg";
+import iFile from "./icons/paperclip.svg";
+import iUpload from "./icons/upload.svg";
+import { pickFiles, uploadFile } from "./files";
 
 export interface RelationValue {
   id: string;
   title: string | null;
   access: boolean;
+  /** File columns: the file is an image that can be shown. */
+  image?: boolean;
+}
+
+/** For a file column: the row whose attached files are offered and that uploads go to. */
+export interface FileCell {
+  row: string;
 }
 
 let current: { el: HTMLElement; close: (picked: boolean) => void } | null = null;
@@ -27,14 +37,15 @@ export function openRelationPicker(
   value: RelationValue | null,
   onPick: (v: RelationValue | null) => void,
   onClose: () => void = () => {},
+  file: FileCell | null = null,
 ) {
   closeRelationPicker();
   const el = document.createElement("div");
   el.className = "popover relation-popover";
   el.setAttribute("role", "dialog");
-  el.setAttribute("aria-label", "Choose a row");
+  el.setAttribute("aria-label", file ? "Choose a file" : "Choose a row");
   el.innerHTML = `
-    <input class="input input--sm" type="search" placeholder="Search…" aria-label="Search rows" autocomplete="off">
+    <input class="input input--sm" type="search" placeholder="Search…" aria-label="${file ? "Search files of this row" : "Search rows"}" autocomplete="off">
     <div class="relation-popover__list" role="listbox"></div>`;
   document.body.appendChild(el);
   const input = el.querySelector<HTMLInputElement>("input")!;
@@ -62,7 +73,25 @@ export function openRelationPicker(
     opts.forEach((o, j) => o.classList.toggle("is-active", j === active));
     opts[active].scrollIntoView({ block: "nearest" });
   };
+  const upload = async () => {
+    if (!file) return;
+    const [picked] = await pickFiles("", false);
+    if (!picked || current?.el !== el) return;
+    list.innerHTML = `<div class="relation-popover__status">Uploading…</div>`;
+    try {
+      const up = await uploadFile(file.row, picked);
+      close(true);
+      onPick({ id: up.id, title: up.name, access: true, image: up.image });
+    } catch (e) {
+      toastError(e);
+      if (current?.el === el) void load();
+    }
+  };
   const choose = (o: HTMLElement) => {
+    if (o.hasAttribute("data-upload")) {
+      void upload();
+      return;
+    }
     const v = o.dataset.id ? { id: o.dataset.id, title: o.dataset.title ?? "", access: true } : null;
     close(true);
     onPick(v);
@@ -74,12 +103,15 @@ export function openRelationPicker(
     try {
       const rows: { id: string; title: string }[] = await request(
         "GET",
-        `/api/tables/${table}/lookup?column=${column}&q=${encodeURIComponent(input.value)}`,
+        `/api/tables/${table}/lookup?column=${column}&q=${encodeURIComponent(input.value)}${file ? `&row=${file.row}` : ""}`,
       );
       if (my !== seq) return;
       let html = "";
+      if (file) {
+        html += `<button type="button" class="relation-option relation-option--upload" role="option" data-upload>${iconMarkup(iUpload, "icon icon--sm")}Upload a file…</button>`;
+      }
       if (value) {
-        html += `<button type="button" class="relation-option relation-option--clear" role="option" data-id="">Remove link</button>`;
+        html += `<button type="button" class="relation-option relation-option--clear" role="option" data-id="">${file ? "Clear the cell" : "Remove link"}</button>`;
       }
       for (const r of rows) {
         const sel = value?.id === r.id;
@@ -87,11 +119,11 @@ export function openRelationPicker(
           data-id="${r.id}" data-title="${escapeHtml(r.title)}">${escapeHtml(r.title || "Untitled")}</button>`;
       }
       if (!rows.length) {
-        html += `<div class="relation-popover__status">${input.value ? "No matching rows" : "No rows to link to"}</div>`;
+        html += `<div class="relation-popover__status">${file ? (input.value ? "No matching files" : "No files attached to this row yet") : input.value ? "No matching rows" : "No rows to link to"}</div>`;
       }
       list.innerHTML = html;
       const selected = options().findIndex((o) => o.classList.contains("is-selected"));
-      highlight(selected >= 0 ? selected : value ? 1 : 0);
+      highlight(selected >= 0 ? selected : (value ? 1 : 0) + (file ? 1 : 0));
     } catch (e) {
       if (my !== seq) return;
       list.innerHTML = `<div class="relation-popover__status relation-popover__status--error">Could not load rows</div>`;
@@ -159,12 +191,15 @@ export function toLocalInput(v: string): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
-export function relationChip(v: RelationValue | null, target: string | null): string {
+export function relationChip(v: RelationValue | null, target: string | null, file = false): string {
   if (!v) return "";
   if (!v.access) return `<span class="chip chip--muted">${iconMarkup(iLock, "icon icon--sm")}No access</span>`;
   const title = escapeHtml(v.title || "Untitled");
+  if (file) {
+    const lead = v.image ? `<img class="chip__thumb" src="/f/${v.id}" alt="" loading="lazy">` : iconMarkup(iFile, "icon icon--sm");
+    return `<a class="chip chip--link chip--file" href="/f/${v.id}/page" data-relation-link>${lead}<span>${title}</span></a>`;
+  }
   return target
     ? `<a class="chip chip--link" href="/t/${target}/r/${v.id}" data-relation-link>${title}</a>`
     : `<span class="chip">${title}</span>`;
 }
-

@@ -15,7 +15,8 @@ import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
 import type { Island } from "./app";
 import { FRAGMENT, schemaExtensions } from "./editor-schema";
-import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover } from "./ui";
+import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover, toast, toastError } from "./ui";
+import { pickFiles, refreshAttachments, uploadFile } from "./files";
 
 import iText from "./icons/pilcrow.svg";
 import iH1 from "./icons/heading-1.svg";
@@ -27,6 +28,7 @@ import iTodo from "./icons/list-todo.svg";
 import iQuote from "./icons/quote.svg";
 import iCode from "./icons/square-code.svg";
 import iRule from "./icons/minus.svg";
+import iImage from "./icons/image.svg";
 import iBold from "./icons/bold.svg";
 import iItalic from "./icons/italic.svg";
 import iStrike from "./icons/strikethrough.svg";
@@ -66,7 +68,52 @@ const BLOCKS: Block[] = [
   { id: "quote", name: "Quote", hint: ">", icon: iQuote, keywords: "blockquote citation", run: (e, r) => chain(e, r).toggleBlockquote().run(), active: (e) => e.isActive("blockquote") },
   { id: "code", name: "Code block", hint: "```", icon: iCode, keywords: "pre snippet", run: (e, r) => chain(e, r).toggleCodeBlock().run(), active: (e) => e.isActive("codeBlock") },
   { id: "rule", name: "Divider", hint: "---", icon: iRule, keywords: "horizontal rule line separator", run: (e, r) => chain(e, r).setHorizontalRule().run() },
+  {
+    id: "image",
+    name: "Image",
+    hint: "",
+    icon: iImage,
+    keywords: "picture photo upload file",
+    run: (e, r) => {
+      chain(e, r).run();
+      void pickFiles(IMAGE_TYPES).then((files) => {
+        if (files.length && !e.isDestroyed) void insertFiles(e, files);
+      });
+    },
+  },
 ];
+
+/** Uploads files into the object this editor edits. Images are placed in the text (at
+ *  `pos`, or at the selection); other files are attached to the object. */
+export async function insertFiles(e: Editor, files: File[], pos?: number) {
+  const container = (e.options.element as HTMLElement | null)?.closest<HTMLElement>("[data-editor]")?.dataset.object;
+  if (!container || !e.isEditable) return;
+  let at = pos;
+  let attached = 0;
+  for (const f of files) {
+    try {
+      const up = await uploadFile(container, f);
+      if (e.isDestroyed) return;
+      if (!up.image) {
+        attached++;
+        continue;
+      }
+      const node = { type: "image", attrs: { src: up.url, alt: up.name } };
+      if (at === undefined) e.chain().focus().insertContent(node).run();
+      else {
+        const before = e.state.doc.content.size;
+        e.chain().insertContentAt(Math.min(at, before), node).run();
+        at = Math.min(at, before) + (e.state.doc.content.size - before);
+      }
+    } catch (err) {
+      toastError(err);
+    }
+  }
+  if (attached) toast(attached === 1 ? "File attached" : `${attached} files attached`, { kind: "success" });
+  refreshAttachments(container);
+}
+
+const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
 
 function filterBlocks(query: string): Block[] {
   const q = query.trim().toLowerCase();
@@ -439,6 +486,22 @@ export function mountEditor(host: HTMLElement): Island {
           "aria-label": host.closest(".rich-field")?.querySelector(".rich-field__label")?.textContent?.trim() || "Document",
           role: "textbox",
           "aria-multiline": "true",
+        },
+        // Files pasted or dropped into the text are uploaded to the object being edited.
+        handlePaste: (view, ev) => {
+          const files = [...(ev.clipboardData?.files ?? [])];
+          if (!files.length || !view.editable || !editor) return false;
+          ev.preventDefault();
+          void insertFiles(editor, files);
+          return true;
+        },
+        handleDrop: (view, ev, _slice, moved) => {
+          const files = [...((ev as DragEvent).dataTransfer?.files ?? [])];
+          if (moved || !files.length || !view.editable || !editor) return false;
+          ev.preventDefault();
+          const at = view.posAtCoords({ left: (ev as DragEvent).clientX, top: (ev as DragEvent).clientY })?.pos;
+          void insertFiles(editor, files, at);
+          return true;
         },
       },
     });
