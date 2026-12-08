@@ -89,6 +89,110 @@ export async function request(method: string, url: string, body?: Record<string,
   }
 }
 
+/** "1 column", "2 columns". */
+export function plural(n: number, one: string, many = one + "s"): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+// ---------------------------------------------------------------------------
+// Busy controls: a control whose request is pending is disabled and shows progress.
+// ---------------------------------------------------------------------------
+
+type Control = HTMLElement & { disabled?: boolean };
+const busyDepth = new WeakMap<HTMLElement, number>();
+
+export function setBusy(el: Control, on: boolean) {
+  const depth = (busyDepth.get(el) ?? 0) + (on ? 1 : -1);
+  if (on) {
+    busyDepth.set(el, depth);
+    if (depth > 1) return;
+    if (el.disabled) el.dataset.wasDisabled = "1";
+    if (document.activeElement === el) el.dataset.hadFocus = "1";
+    el.setAttribute("aria-busy", "true");
+    el.classList.add("is-busy");
+    if ("disabled" in el) el.disabled = true;
+    else el.setAttribute("aria-disabled", "true");
+    return;
+  }
+  if (depth > 0) {
+    busyDepth.set(el, depth);
+    return;
+  }
+  if (!busyDepth.has(el)) return;
+  busyDepth.delete(el);
+  el.removeAttribute("aria-busy");
+  el.classList.remove("is-busy");
+  if ("disabled" in el) el.disabled = el.dataset.wasDisabled === "1";
+  else el.removeAttribute("aria-disabled");
+  delete el.dataset.wasDisabled;
+  // Disabling a control drops the focus; give it back if nothing else took it.
+  if (el.dataset.hadFocus && el.isConnected && (!document.activeElement || document.activeElement === document.body)) el.focus({ preventScroll: true });
+  delete el.dataset.hadFocus;
+}
+
+export const isBusy = (el: HTMLElement) => busyDepth.has(el);
+
+/** Runs `run` with the controls busy; a control that is already busy means "not again". */
+export async function withBusy<T>(controls: Control | Control[] | null | undefined, run: () => Promise<T>): Promise<T | undefined> {
+  const list = (Array.isArray(controls) ? controls : controls ? [controls] : []).filter(Boolean);
+  if (list.some(isBusy)) return undefined;
+  for (const c of list) setBusy(c, true);
+  try {
+    return await run();
+  } finally {
+    for (const c of list) setBusy(c, false);
+  }
+}
+
+/** The controls that submit `elt`: a form's submit buttons, or the control itself. */
+export function submitControls(elt: HTMLElement): Control[] {
+  if (elt instanceof HTMLFormElement) {
+    const own = $$<HTMLButtonElement>("button[type=submit], button:not([type])", elt);
+    const outside = elt.id ? $$<HTMLButtonElement>(`button[form="${elt.id}"]`) : [];
+    return [...own, ...outside];
+  }
+  if (elt.matches("button, select, input[type=checkbox], input[type=radio]")) return [elt];
+  return [];
+}
+
+// ---------------------------------------------------------------------------
+// Field errors: a message under the field it is about (a name that is taken).
+// ---------------------------------------------------------------------------
+
+export function clearFieldError(input: HTMLElement) {
+  input.removeAttribute("aria-invalid");
+  const id = input.dataset.errorId;
+  if (!id) return;
+  document.getElementById(id)?.remove();
+  delete input.dataset.errorId;
+  input.removeAttribute("aria-describedby");
+}
+
+let fieldErrorSeq = 0;
+export function fieldError(input: HTMLElement, message: string) {
+  clearFieldError(input);
+  const el = document.createElement("div");
+  el.className = "field-error";
+  el.id = `field-error-${++fieldErrorSeq}`;
+  el.setAttribute("role", "alert");
+  el.textContent = message;
+  input.setAttribute("aria-invalid", "true");
+  input.setAttribute("aria-describedby", el.id);
+  input.dataset.errorId = el.id;
+  // In a row of controls the message goes under the row.
+  const host = input.closest<HTMLElement>(".field") ?? input.closest<HTMLElement>("form") ?? input.parentElement!;
+  if (host.classList.contains("field")) host.appendChild(el);
+  else host.insertAdjacentElement("afterend", el);
+  input.addEventListener("input", () => clearFieldError(input), { once: true });
+  (input as HTMLInputElement).focus?.();
+  (input as HTMLInputElement).select?.();
+}
+
+/** The field a "this name is taken" answer is about: the form's name field. */
+export function conflictField(form: HTMLElement): HTMLInputElement | null {
+  return form.querySelector<HTMLInputElement>("input[name=name], input[name=title], input[type=text]:not([hidden]), input:not([type])");
+}
+
 // ---------------------------------------------------------------------------
 // Toasts
 // ---------------------------------------------------------------------------

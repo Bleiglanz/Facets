@@ -45,7 +45,8 @@ export async function ensureUsers() {
   const m = await api(MASTER);
   for (const u of [ADA, BOB]) {
     const r = await m.post("/ui/admin/users", { form: { name: u.name, password: u.password } });
-    expect(r.status()).toBe(200);
+    // 409: the user exists already.
+    expect([200, 409]).toContain(r.status());
   }
   await m.dispose();
 }
@@ -69,4 +70,54 @@ export async function waitSaved(page: Page) {
 
 export async function closeAll(...ctxs: BrowserContext[]) {
   for (const c of ctxs) await c.close();
+}
+
+export interface NewColumn {
+  name: string;
+  kind: string;
+  target?: string;
+}
+
+/**
+ * Creates a table in Home through the API, as the user of `page`. Returns its id and the
+ * column ids by name ("Name" is the primary column every table starts with).
+ */
+export async function makeTable(page: Page, title: string, columns: NewColumn[] = []) {
+  const headers = { Origin: baseURL() };
+  if (!(await page.locator(".tree-link:has-text('Home')").count())) await page.goto("/");
+  const home = await homeId(page);
+  const created = await page.request.post("/ui/nodes", { form: { container: home, facet: "datatable" }, headers });
+  expect(created.status()).toBe(200);
+  const id: string = (await created.json()).id;
+  expect((await page.request.post(`/ui/nodes/${id}/rename`, { form: { title }, headers })).status()).toBe(200);
+  for (const c of columns) {
+    const r = await page.request.post(`/api/tables/${id}/columns`, { data: c, headers });
+    expect(r.status(), await r.text()).toBe(201);
+  }
+  const schema = await (await page.request.get(`/api/tables/${id}/schema`)).json();
+  const cols: Record<string, number> = {};
+  for (const c of schema.columns) cols[c.name] = c.id;
+  return { id, cols, home };
+}
+
+/** Adds a row through the API; `values` are by column name. Returns the row id. */
+export async function addRow(page: Page, table: { id: string; cols: Record<string, number> }, values: Record<string, unknown>) {
+  const data: Record<string, unknown> = {};
+  for (const [name, v] of Object.entries(values)) data[String(table.cols[name])] = v;
+  const r = await page.request.post(`/api/tables/${table.id}/rows`, { data, headers: { Origin: baseURL() } });
+  expect(r.status(), await r.text()).toBe(201);
+  return (await r.json()).id as string;
+}
+
+/** The cells of a row as the API returns them, by column name. */
+export async function rowCells(page: Page, table: { id: string; cols: Record<string, number> }, row: string) {
+  const r = await (await page.request.get(`/api/tables/${table.id}/rows/${row}`)).json();
+  const out: Record<string, unknown> = {};
+  for (const [name, id] of Object.entries(table.cols)) out[name] = r.cells[id] ?? r.relations?.[id] ?? null;
+  return out;
+}
+
+/** The grid cell of a row (by the text of its first cell) in a column (by its title). */
+export function gridCell(page: Page, rowText: string, column: number) {
+  return page.locator(".tabulator-row", { hasText: rowText }).locator(`.tabulator-cell[tabulator-field="c${column}"]`);
 }

@@ -1,5 +1,6 @@
 //! Share dialog and activity panel fragments.
 
+use crate::auth::CurrentUser;
 use crate::db::{AppError, AppResult, Db};
 use crate::model::{activity, nodes, sharing, tables};
 use crate::views::share as v;
@@ -37,7 +38,17 @@ async fn label(c: &mut PgConnection, id: Uuid) -> AppResult<(String, String, i32
     }
 }
 
-async fn body(c: &mut PgConnection, id: Uuid, error: Option<&str>) -> AppResult<(Markup, String)> {
+async fn body(
+    c: &mut PgConnection,
+    user: &CurrentUser,
+    id: Uuid,
+    error: Option<&str>,
+) -> AppResult<(Markup, String)> {
+    let viewer = v::Viewer {
+        id: user.id,
+        name: &user.name,
+        is_master: user.is_master,
+    };
     let (_, title, rights) = label(c, id).await?;
     let info = sharing::info(c, id).await?;
     let (entries, candidates) = if rights & 8 != 0 {
@@ -49,22 +60,31 @@ async fn body(c: &mut PgConnection, id: Uuid, error: Option<&str>) -> AppResult<
         (Vec::new(), Vec::new())
     };
     Ok((
-        v::share_body(id, &title, rights, &info, &entries, &candidates, error),
+        v::share_body(
+            id,
+            &title,
+            rights,
+            &info,
+            &entries,
+            &candidates,
+            error,
+            &viewer,
+        ),
         title,
     ))
 }
 
-pub async fn dialog(db: Db, Path(id): Path<Uuid>) -> AppResult<Markup> {
+pub async fn dialog(db: Db, user: CurrentUser, Path(id): Path<Uuid>) -> AppResult<Markup> {
     let mut c = db.conn().await?;
-    let (b, title) = body(&mut c, id, None).await?;
+    let (b, title) = body(&mut c, &user, id, None).await?;
     Ok(v::share_dialog(b, &title))
 }
 
-pub async fn restrict(db: Db, Path(id): Path<Uuid>) -> AppResult<Markup> {
+pub async fn restrict(db: Db, user: CurrentUser, Path(id): Path<Uuid>) -> AppResult<Markup> {
     let mut c = db.conn().await?;
     label(&mut c, id).await?;
     sharing::restrict(&mut c, id).await?;
-    Ok(body(&mut c, id, None).await?.0)
+    Ok(body(&mut c, &user, id, None).await?.0)
 }
 
 #[derive(Deserialize)]
@@ -74,13 +94,14 @@ pub struct InheritForm {
 
 pub async fn inherit(
     db: Db,
+    user: CurrentUser,
     Path(id): Path<Uuid>,
     Form(f): Form<InheritForm>,
 ) -> AppResult<Markup> {
     let mut c = db.conn().await?;
     label(&mut c, id).await?;
     sharing::set_inherits(&mut c, id, f.inherits.is_some()).await?;
-    Ok(body(&mut c, id, None).await?.0)
+    Ok(body(&mut c, &user, id, None).await?.0)
 }
 
 #[derive(Deserialize)]
@@ -90,18 +111,26 @@ pub struct GrantForm {
     rights: i32,
 }
 
-pub async fn grant(db: Db, Path(id): Path<Uuid>, Form(f): Form<GrantForm>) -> AppResult<Markup> {
+pub async fn grant(
+    db: Db,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Form(f): Form<GrantForm>,
+) -> AppResult<Markup> {
     let mut c = db.conn().await?;
     label(&mut c, id).await?;
     let Ok(principal) = Uuid::parse_str(f.principal.trim()) else {
-        return Ok(
-            body(&mut c, id, Some("Choose a user or group from the list."))
-                .await?
-                .0,
-        );
+        return Ok(body(
+            &mut c,
+            &user,
+            id,
+            Some("Choose a user or group from the list."),
+        )
+        .await?
+        .0);
     };
     sharing::grant(&mut c, id, principal, f.rights).await?;
-    Ok(body(&mut c, id, None).await?.0)
+    Ok(body(&mut c, &user, id, None).await?.0)
 }
 
 pub async fn activity(db: Db, Path(id): Path<Uuid>) -> AppResult<Response> {

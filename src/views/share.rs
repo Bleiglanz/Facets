@@ -21,11 +21,25 @@ fn level_select(id: Uuid, principal: Uuid, rights: i32, name: &str) -> Markup {
     }
 }
 
-fn who(e: &Entry, own: bool) -> Markup {
+/// The person looking at the dialog.
+pub struct Viewer<'a> {
+    pub id: Uuid,
+    pub name: &'a str,
+    pub is_master: bool,
+}
+
+fn you() -> Markup {
+    html! { span class="share-entry__you" { "you" } }
+}
+
+fn who(e: &Entry, own: bool, viewer: &Viewer<'_>) -> Markup {
     html! {
         @if e.kind == "group" { (group_avatar(e.principal_id, &e.name)) } @else { (avatar(e.principal_id, &e.name, "")) }
         div class="share-entry__main" {
-            div class="share-entry__name" { (if e.name == "everyone" { "Everyone" } else { &e.name }) }
+            div class="share-entry__name" {
+                (if e.name == "everyone" { "Everyone" } else { &e.name })
+                @if e.principal_id == viewer.id { (you()) }
+            }
             div class="share-entry__sub" {
                 @if e.kind == "group" { "Group" } @else { "User" }
                 @if !(e.direct && own) { " · inherited" }
@@ -44,8 +58,12 @@ pub fn share_body(
     entries: &[Entry],
     candidates: &[(Uuid, String, String)],
     error: Option<&str>,
+    viewer: &Viewer<'_>,
 ) -> Markup {
     let admin = rights & 8 != 0;
+    // Whoever sees this list has access, whether or not an entry says so (the creator of
+    // a restricted page, the workspace administrator): the list never reads as empty.
+    let listed = entries.iter().any(|e| e.principal_id == viewer.id);
     let src_title = info
         .source_title
         .as_deref()
@@ -125,9 +143,21 @@ pub fn share_body(
                     }
                 }
                 ul class="share-list" aria-label="People with access" {
+                    @if !listed {
+                        li class="share-entry" data-share-self {
+                            (avatar(viewer.id, viewer.name, ""))
+                            div class="share-entry__main" {
+                                div class="share-entry__name" { (viewer.name) (you()) }
+                                div class="share-entry__sub" {
+                                    @if viewer.is_master { "Workspace administrator" } @else { "User" }
+                                }
+                            }
+                            span class="share-entry__level" { (sharing::level_label(rights)) }
+                        }
+                    }
                     @for e in entries {
                         li class="share-entry" {
-                            (who(e, info.is_override))
+                            (who(e, info.is_override, viewer))
                             // Entries are editable only on the object's own settings.
                                     @if e.direct && info.is_override {
                                 (level_select(id, e.principal_id, e.rights, &e.name))
@@ -136,9 +166,9 @@ pub fn share_body(
                             }
                         }
                     }
-                    @if entries.is_empty() {
-                        li class="share-entry" { span class="faint" { "Nobody has access yet." } }
-                    }
+                }
+                @if !viewer.is_master {
+                    p class="share-note" { (icon("shield")) "The workspace administrator always has access." }
                 }
             } @else {
                 p class="share-options" {

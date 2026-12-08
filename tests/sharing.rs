@@ -55,6 +55,20 @@ async fn restrict_inherit_grant_and_remove() {
     let (s, html) = share(&app, &ada, doc, "restrict", &[]).await;
     assert_eq!(s, 200, "{html}");
     assert!(html.contains("Restricted"));
+    // The list never reads as empty: Ada is on it, marked as herself, and the dialog says
+    // that the workspace administrator keeps access.
+    assert!(!html.contains("Nobody has access"), "{html}");
+    assert!(html.contains("share-entry__you"), "{html}");
+    assert!(html.contains("ada"), "{html}");
+    assert!(
+        html.contains("The workspace administrator always has access"),
+        "{html}"
+    );
+    // The master reads the same page with themselves on the list.
+    let (_, html) = get_text(&app, &master, &format!("/ui/share/{doc}")).await;
+    assert!(html.contains("share-entry__you"), "{html}");
+    assert!(html.contains("Workspace administrator"), "{html}");
+    assert!(!html.contains("Nobody has access"), "{html}");
     assert_eq!(get_text(&app, &bob, &path).await.0, 404);
     assert_eq!(
         get_text(&app, &bob, &format!("/ui/share/{doc}")).await.0,

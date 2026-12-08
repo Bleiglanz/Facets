@@ -49,7 +49,7 @@ pub fn table_page(
                     span { (icon_class("table-2", "icon icon--sm")) }
                     span { "Table" }
                     span class="dot" {}
-                    span { (table.columns.len()) " columns" }
+                    span data-column-count=(table.id) { (super::count_label(table.columns.len(), "column")) }
                     @if incomplete { (incomplete_chip()) }
                 }
             }
@@ -127,8 +127,9 @@ fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
             "integer" => input class="input" id=(id) type="text" inputmode="numeric" pattern="-?[0-9][0-9,]*" data-col=(c.id) data-kind="integer" value=(v) data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty" autocomplete="off";
             "numeric" => input class="input" id=(id) type="text" inputmode="decimal" pattern="-?[0-9][0-9,]*([.][0-9]+)?" data-col=(c.id) data-kind="numeric" value=(v) data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty" autocomplete="off";
             "boolean" => input class="checkbox" id=(id) type="checkbox" data-col=(c.id) data-kind="boolean" checked[v == "true"] disabled[!can_write] aria-label=(c.name);
-            "date" => input class="input" id=(id) type="date" data-col=(c.id) data-kind="date" value=(v) readonly[!can_write] aria-label=(c.name);
-            "timestamp" => input class="input" id=(id) type="datetime-local" data-col=(c.id) data-kind="timestamp" data-value=(v) readonly[!can_write] aria-label=(c.name);
+            // Typed or picked from the calendar popover (web/datepicker.ts); no native control.
+            "date" => input class="input" id=(id) type="text" data-col=(c.id) data-kind="date" data-picker="date" value=(v) readonly[!can_write] aria-label=(c.name) placeholder=(if can_write { "YYYY-MM-DD" } else { "Empty" }) autocomplete="off";
+            "timestamp" => input class="input" id=(id) type="text" data-col=(c.id) data-kind="timestamp" data-picker="time" data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder=(if can_write { "YYYY-MM-DD HH:MM" } else { "Empty" }) autocomplete="off";
             "relation" => {
                 @let rel = row.relations.get(c.id.to_string());
                 @let rid = rel.and_then(|r| r.get("id")).and_then(Value::as_str);

@@ -91,7 +91,8 @@ pub async fn create_principal(conn: &mut PgConnection, kind: &str, name: &str) -
             .fetch_one(&mut *conn)
             .await?;
     if taken {
-        return Err(AppError::Rule(format!(
+        // 409: the browser shows it at the name field.
+        return Err(AppError::Conflict(format!(
             "The name “{name}” is already taken"
         )));
     }

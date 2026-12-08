@@ -183,6 +183,15 @@ pub fn time_ago(t: OffsetDateTime) -> Markup {
     html! { time datetime=(iso(t)) data-relative title=(absolute_date(t)) { (relative_time(t)) } }
 }
 
+/// A count with its noun: "1 column", "2 columns".
+pub fn count_label(n: usize, one: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {one}s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

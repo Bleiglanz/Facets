@@ -128,3 +128,49 @@ palette are also checked with a longer list: 11 pages, scrolling past the fold o
 No findings.
 
 Passes 4 and 5 are two consecutive passes without findings; the review loop is complete.
+
+## Part 2, phase 3 (small defects)
+
+Four screens were added for the new interface pieces, each in the four variants: the date
+picker in a date cell (11), the picker with its time field in a date-time cell (12), the
+add-column dialog with a taken name (13), and the share dialog of a restricted page (14).
+
+### Pass 1
+
+Opened: 11 to 14 in desktop light and dark; 06 (row panel) desktop light.
+
+Findings:
+
+- 13, desktop: with the grid scrolled sideways, the header of the frozen "Name" column was
+  see-through; "Score" showed under "Name". The frozen header inherited a transparent
+  background.
+
+Fixed: the frozen header has the header's own opaque background, also on hover.
+
+### Pass 2
+
+Opened: 13 desktop dark; 11, 12 and 14 mobile.
+
+Findings:
+
+- 11 and 12, mobile: the frozen first column (260 px of a 390 px screen) covered most of
+  the cell being edited, and on the hovered row the cells scrolling under it showed through
+  its translucent hover background.
+
+Fixed: frozen cells are opaque in every row state; below 700 px the first column is not
+frozen, so the other columns have room.
+
+### Pass 3
+
+Opened: 11 and 12 mobile (light, dark), 05 and 13 mobile light, 12 desktop light.
+
+No findings. The calendar popover uses the tokens in both themes (selected day in the accent
+colour, today outlined, days of the neighbouring months faint), stays inside the viewport on
+the phone, and the field error sits under its field in the danger colour.
+
+### Pass 4
+
+Opened: 11 and 14 desktop dark, 13 mobile dark, 06 mobile light (the row panel, whose date
+fields now use the same picker and show the typed format).
+
+No findings. Passes 3 and 4 are two consecutive passes without findings.

@@ -6,6 +6,7 @@ import iOpenLink from "./icons/arrow-up-right.svg";
 import { onLive, onResync } from "./live";
 import { applyTitle } from "./tree";
 import { openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
+import { attachDatePicker, parseTyped, toDisplay } from "./datepicker";
 
 interface RowData {
   id: string;
@@ -28,9 +29,11 @@ function inputValue(input: HTMLInputElement): unknown {
   if (v === "") return null;
   if (kind === "integer" || kind === "numeric") return Number(v.replace(/,/g, ""));
   if (kind === "timestamp") {
-    const d = new Date(v);
+    const local = parseTyped(v, true);
+    const d = new Date(local ?? v);
     return isNaN(d.getTime()) ? v : d.toISOString();
   }
+  if (kind === "date") return parseTyped(v, false) ?? v;
   return input.value;
 }
 
@@ -61,7 +64,7 @@ function fill(form: HTMLElement, row: RowData) {
     if (input === document.activeElement) continue;
     const v = row.cells[input.dataset.col!];
     if (input.dataset.kind === "boolean") input.checked = v === true;
-    else if (input.dataset.kind === "timestamp") input.value = v ? toLocalInput(String(v)) : "";
+    else if (input.dataset.kind === "timestamp") input.value = v ? toDisplay(toLocalInput(String(v))) : "";
     else if (isNumber(input)) showNumber(input, v == null ? "" : String(v));
     else input.value = v == null ? "" : String(v);
     input.dataset.saved = isNumber(input) ? input.dataset.value! : input.value;
@@ -117,7 +120,20 @@ async function refresh(form: HTMLElement) {
 export function initRowForms(root: ParentNode) {
   for (const form of $$<HTMLElement>("[data-rowform]", root)) {
     for (const input of $$<HTMLInputElement>("input[data-kind=timestamp]", form)) {
-      if (input.dataset.value) input.value = toLocalInput(input.dataset.value);
+      if (input.dataset.value) input.value = toDisplay(toLocalInput(input.dataset.value));
+    }
+    // Dates are typed or picked from the calendar popover; a finished value is a change.
+    for (const input of $$<HTMLInputElement>("input[data-picker]", form)) {
+      if (input.readOnly || input.dataset.pickerOn) continue;
+      input.dataset.pickerOn = "1";
+      attachDatePicker(input, {
+        time: input.dataset.picker === "time",
+        commit: () => input.dispatchEvent(new Event("change", { bubbles: true })),
+        cancel: () => {
+          input.value = input.dataset.saved ?? "";
+          input.removeAttribute("aria-invalid");
+        },
+      });
     }
     for (const input of $$<HTMLInputElement>("input[data-col]", form)) {
       if (isNumber(input)) showNumber(input, input.dataset.value ?? "");
@@ -152,7 +168,10 @@ export function initRowFormEvents() {
     }
     input.removeAttribute("aria-invalid");
     const fresh = await patch(form, { [input.dataset.col!]: inputValue(input) });
-    if (fresh) fill(form, fresh);
+    if (!fresh) return;
+    // `fill` leaves the focused input alone; what was just saved is its saved value.
+    if (input === document.activeElement && !isNumber(input)) input.dataset.saved = current;
+    fill(form, fresh);
   });
 
   // Numbers: raw while editing, grouped otherwise.

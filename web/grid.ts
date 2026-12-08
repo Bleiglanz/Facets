@@ -9,7 +9,8 @@ import htmx from "htmx.org";
 import type { Island } from "./app";
 import { onLive, onResync, type LiveEvent } from "./live";
 import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
-import { HttpError, escapeHtml, iconMarkup, openDialogs, popupMenu, positionPopover, request, toast, toastError } from "./ui";
+import { attachDatePicker, closeDatePicker, parseTyped, toDisplay } from "./datepicker";
+import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, positionPopover, request, toast, toastError, withBusy } from "./ui";
 
 import iPlus from "./icons/plus.svg";
 import iChevronDown from "./icons/chevron-down.svg";
@@ -35,6 +36,7 @@ import iCalendarClock from "./icons/calendar-clock.svg";
 import iAlign from "./icons/align-left.svg";
 import iRelation from "./icons/arrow-left-right.svg";
 
+const NARROW = window.matchMedia("(max-width: 699px)");
 const INCOMPLETE = "May be incomplete: parts of this table are not visible to you";
 const PAGE_SIZE = 50;
 
@@ -189,6 +191,90 @@ function inputEditor(type: string, toInput: (v: unknown) => string = (v) => (v =
   };
 }
 
+/** Date and date-time cells: typed, or picked from the calendar popover. */
+function dateEditor(time: boolean): EditorFn {
+  return (cell, onRendered, success, cancel) => {
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "grid-editor";
+    const raw = cell.getValue() ? String(cell.getValue()) : "";
+    const initial = raw ? (time ? toLocalInput(raw) : raw.slice(0, 10)) : "";
+    input.value = toDisplay(initial);
+    let done = false;
+    const end = (how: () => void) => {
+      if (done) return;
+      done = true;
+      picker.destroy();
+      how();
+    };
+    const keep = () => end(() => cancel(cell.getValue()));
+    const picker = attachDatePicker(input, {
+      time,
+      commit: (v) => ((v ?? "") === initial ? keep() : end(() => success(v ?? ""))),
+      cancel: keep,
+      invalid: keep,
+    });
+    onRendered(() => {
+      input.focus({ preventScroll: true });
+      input.select();
+    });
+    return input;
+  };
+}
+
+/** The checkbox editor that has the focus, so that a click on its cell toggles it. */
+let activeCheck: { cell: HTMLElement; toggle: () => void } | null = null;
+
+/** Checkbox cells take the focus like every other editable cell; Space toggles. */
+function checkEditor(label: string): EditorFn {
+  return (cell, onRendered, success, cancel) => {
+    const box = document.createElement("span");
+    box.className = `grid-check grid-check--editor${cell.getValue() ? " is-checked" : ""}`;
+    box.tabIndex = 0;
+    box.setAttribute("role", "checkbox");
+    box.setAttribute("aria-checked", String(!!cell.getValue()));
+    box.setAttribute("aria-label", label);
+    const el = cell.getElement();
+    let done = false;
+    const leave = () => {
+      if (activeCheck?.cell === el) activeCheck = null;
+    };
+    const toggle = () => {
+      if (done) return;
+      done = true;
+      leave();
+      success(!cell.getValue());
+      // Stay on the cell, so that Tab goes on from here.
+      setTimeout(() => {
+        if (el.isConnected && (!document.activeElement || document.activeElement === document.body)) cell.edit();
+      });
+    };
+    box.addEventListener("keydown", (ev) => {
+      if (ev.key === " ") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggle();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (done) return;
+        done = true;
+        leave();
+        cancel(cell.getValue());
+      }
+    });
+    box.addEventListener("blur", () => {
+      if (done) return;
+      done = true;
+      leave();
+      cancel(cell.getValue());
+    });
+    activeCheck = { cell: el, toggle };
+    onRendered(() => box.focus({ preventScroll: true }));
+    return box;
+  };
+}
+
 function relationEditor(table: string, col: Column): EditorFn {
   return (cell, onRendered, success, cancel) => {
     const holder = document.createElement("div");
@@ -297,7 +383,7 @@ export function mountGrid(host: HTMLElement): Island {
   }
 
   function renderFooter() {
-    const label = total === 1 ? "1 row" : `${total.toLocaleString()} rows`;
+    const label = plural(total, "row");
     footer.innerHTML = `
       ${canWrite() ? `<button type="button" class="grid-add-row" data-grid="new">${iconMarkup(iPlus, "icon icon--sm")}New</button>` : ""}
       <div class="grid-footer__bar">
@@ -399,7 +485,8 @@ export function mountGrid(host: HTMLElement): Island {
       minWidth: 80,
       width: layout.widths[field(c)] ?? (c.primary ? 260 : c.kind === "boolean" ? 110 : 180),
       visible: c.primary || !layout.hidden.includes(field(c)),
-      frozen: c.primary,
+      // On a phone the frozen column would leave no room for the others.
+      frozen: c.primary && !NARROW.matches,
       cssClass: `grid-col--${c.kind}${c.primary ? " grid-col--primary" : ""}`,
     };
     switch (c.kind) {
@@ -417,16 +504,20 @@ export function mountGrid(host: HTMLElement): Island {
         def.formatter = (cell) =>
           `<span class="grid-check${cell.getValue() ? " is-checked" : ""}" role="checkbox" aria-checked="${!!cell.getValue()}" aria-label="${escapeHtml(c.name)}"></span>`;
         if (writable) {
-          def.cellClick = (_e, cell) => void toggle(cell);
+          def.editor = checkEditor(c.name) as any;
+          // The pointer goes down on the cell, which starts the editor; the click toggles.
+          def.cellClick = (_e, cell) => {
+            if (activeCheck?.cell === cell.getElement()) activeCheck.toggle();
+          };
         }
         break;
       case "date":
         def.formatter = (cell) => (cell.getValue() ? escapeHtml(formatDate(String(cell.getValue()))) : "");
-        if (writable) def.editor = inputEditor("date") as any;
+        if (writable) def.editor = dateEditor(false) as any;
         break;
       case "timestamp":
         def.formatter = (cell) => (cell.getValue() ? escapeHtml(formatTimestamp(String(cell.getValue()))) : "");
-        if (writable) def.editor = inputEditor("datetime-local", (v) => (v ? toLocalInput(String(v)) : "")) as any;
+        if (writable) def.editor = dateEditor(true) as any;
         break;
       case "relation":
         def.formatter = (cell) => relationChip(cell.getValue() as RelationValue | null, c.target);
@@ -536,6 +627,8 @@ export function mountGrid(host: HTMLElement): Island {
     try {
       schema = await request("GET", `/api/tables/${tableId}/schema`);
       incomplete = schema!.incomplete;
+      const count = document.querySelector<HTMLElement>(`[data-column-count="${tableId}"]`);
+      if (count) count.textContent = plural(schema!.columns.length, "column");
       return true;
     } catch (e) {
       renderError(e instanceof HttpError ? e.message : "Something went wrong. Please try again.");
@@ -565,15 +658,15 @@ export function mountGrid(host: HTMLElement): Island {
     }
   }
 
-  async function toggle(cell: CellComponent) {
-    const col = colById(Number(cell.getField().slice(1)))!;
-    const old = !!cell.getValue();
-    const row = cell.getRow();
-    void row.update({ [cell.getField()]: !old });
-    await save(row, col, !old, () => void row.update({ [cell.getField()]: old }));
+  let creating = false;
+  async function newRow() {
+    if (!schema || !tab || creating) return;
+    creating = true;
+    await withBusy($$<HTMLElement>("[data-grid=new]", host), createRow);
+    creating = false;
   }
 
-  async function newRow() {
+  async function createRow() {
     if (!schema || !tab) return;
     try {
       const values: Record<string, unknown> = {};
@@ -672,9 +765,9 @@ export function mountGrid(host: HTMLElement): Island {
         case "numeric":
           return `<input class="input input--sm" type="number" step="any" name="${name}" aria-label="Value" required>`;
         case "date":
-          return `<input class="input input--sm" type="date" name="${name}" aria-label="Value" required>`;
+          return `<input class="input input--sm" type="text" name="${name}" aria-label="Value" data-picker="date" required>`;
         case "timestamp":
-          return `<input class="input input--sm" type="datetime-local" name="${name}" aria-label="Value" required>`;
+          return `<input class="input input--sm" type="text" name="${name}" aria-label="Value" data-picker="time" required>`;
         default:
           return `<input class="input input--sm" type="text" name="${name}" aria-label="Value" placeholder="Value">`;
       }
@@ -690,6 +783,10 @@ export function mountGrid(host: HTMLElement): Island {
         values.innerHTML = `<button type="button" class="btn btn--secondary btn--sm filter-relation" data-pick>Choose a row…</button>`;
       else if (op === "between") values.innerHTML = inputFor(c, "value") + `<span class="faint">and</span>` + inputFor(c, "value2");
       else values.innerHTML = inputFor(c, "value");
+      for (const input of $$<HTMLInputElement>("[data-picker]", values)) {
+        // Enter applies the filter, as in the other value fields.
+        attachDatePicker(input, { time: input.dataset.picker === "time", commit: () => {}, enter: () => pop.requestSubmit(), anchor: pop });
+      }
       values.querySelector<HTMLElement>("input, select, button")?.focus();
     };
     const renderOps = () => {
@@ -698,12 +795,13 @@ export function mountGrid(host: HTMLElement): Island {
       renderValues();
     };
     const close = () => {
+      closeDatePicker();
       pop.remove();
       document.removeEventListener("mousedown", outside, true);
     };
     const outside = (ev: MouseEvent) => {
       const t = ev.target as HTMLElement;
-      if (!pop.contains(t) && !t.closest(".relation-popover")) close();
+      if (!pop.contains(t) && !t.closest(".relation-popover, .date-popover")) close();
     };
     colSel.addEventListener("change", renderOps);
     opSel.addEventListener("change", renderValues);
@@ -738,10 +836,16 @@ export function mountGrid(host: HTMLElement): Island {
         f.value = relationPick?.id ?? null;
         f.label = relationPick ? relationPick.title || "Untitled" : "empty";
       } else if (f.op !== "empty") {
-        f.value = fromCell(c, v);
-        if (f.op === "between") f.value2 = fromCell(c, v2);
+        // Dates are typed or picked as text; anything that is not a date is refused here.
+        const typed = (x: FormDataEntryValue | null) =>
+          c.kind === "date" || c.kind === "timestamp" ? (parseTyped(String(x ?? ""), c.kind === "timestamp") ?? null) : x;
+        f.value = fromCell(c, typed(v));
+        if (f.op === "between") f.value2 = fromCell(c, typed(v2));
+        const inputs = $$<HTMLInputElement>("input", values);
+        const missing = f.value == null ? inputs[0] : f.op === "between" && f.value2 == null ? inputs[1] : null;
         if (f.value == null || (f.op === "between" && f.value2 == null)) {
-          (values.querySelector("input") as HTMLInputElement | null)?.focus();
+          if (missing?.dataset.picker) missing.setAttribute("aria-invalid", "true");
+          missing?.focus();
           return;
         }
       }
@@ -774,6 +878,22 @@ export function mountGrid(host: HTMLElement): Island {
       </dialog>`;
     openDialogs(root);
     return root.querySelector("dialog")!;
+  }
+
+  /** Sends a dialog's request once: its submit button is busy until the answer is there. */
+  async function submitDialog(d: HTMLDialogElement, send: () => Promise<void>, nameField?: HTMLInputElement) {
+    const el = d.querySelector<HTMLElement>(".form-error")!;
+    await withBusy(d.querySelector<HTMLButtonElement>("button[type=submit]"), async () => {
+      el.hidden = true;
+      if (nameField) clearFieldError(nameField);
+      try {
+        await send();
+      } catch (e) {
+        // A name that is taken is said at the field.
+        if (nameField && e instanceof HttpError && e.status === 409) fieldError(nameField, e.message);
+        else dialogError(d, e);
+      }
+    });
   }
 
   function dialogError(d: HTMLDialogElement, e: unknown) {
@@ -855,13 +975,15 @@ export function mountGrid(host: HTMLElement): Island {
         dialogError(d, new HttpError(422, "Choose the table to link to"));
         return;
       }
-      try {
-        await request("POST", `/api/tables/${tableId}/columns`, { name: String(fd.get("name") || ""), kind, target }, true);
-        d.close();
-        await rebuild();
-      } catch (e) {
-        dialogError(d, e);
-      }
+      await submitDialog(
+        d,
+        async () => {
+          await request("POST", `/api/tables/${tableId}/columns`, { name: String(fd.get("name") || ""), kind, target }, true);
+          d.close();
+          await rebuild();
+        },
+        d.querySelector<HTMLInputElement>("#col-name")!,
+      );
     });
   }
 
@@ -876,13 +998,15 @@ export function mountGrid(host: HTMLElement): Island {
     input.select();
     d.querySelector("form")!.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      try {
-        await request("PATCH", `/api/columns/${c.id}`, { name: input.value }, true);
-        d.close();
-        await rebuild();
-      } catch (e) {
-        dialogError(d, e);
-      }
+      await submitDialog(
+        d,
+        async () => {
+          await request("PATCH", `/api/columns/${c.id}`, { name: input.value }, true);
+          d.close();
+          await rebuild();
+        },
+        input,
+      );
     });
   }
 
@@ -895,14 +1019,12 @@ export function mountGrid(host: HTMLElement): Island {
     );
     d.querySelector("form")!.addEventListener("submit", async (ev) => {
       ev.preventDefault();
-      try {
+      await submitDialog(d, async () => {
         await request("DELETE", `/api/columns/${c.id}`);
         d.close();
         toast(`Column “${c.name}” deleted`);
         await rebuild();
-      } catch (e) {
-        dialogError(d, e);
-      }
+      });
     });
   }
 
@@ -927,6 +1049,9 @@ export function mountGrid(host: HTMLElement): Island {
         if (existing) {
           void existing.delete();
           total = Math.max(0, total - 1);
+          // Deleted, or no longer visible to this user: the schema says whether the table
+          // may now be incomplete.
+          await loadSchema();
           renderFooter();
         }
         return;
@@ -1091,6 +1216,7 @@ export function mountGrid(host: HTMLElement): Island {
       offLive();
       offResync();
       closeRelationPicker();
+      closeDatePicker();
       document.querySelector(".filter-popover")?.remove();
       host.removeEventListener("input", onInput);
       host.removeEventListener("click", onClick);

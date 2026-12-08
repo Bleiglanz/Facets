@@ -37,6 +37,9 @@ async fn columns_rows_and_cells_of_every_kind() {
     assert_eq!(schema["name"], "Projects");
     assert_eq!(schema["columns"].as_array().unwrap().len(), 1);
     assert_eq!(schema["columns"][0]["primary"], true);
+    // One column is "1 column".
+    let (_, html) = get_text(&app, &ada, &format!("/t/{t}")).await;
+    assert!(html.contains(">1 column<"), "{html}");
     assert_eq!(schema["rights"].as_i64().unwrap() & 8, 8);
     assert_eq!(schema["incomplete"], false);
 

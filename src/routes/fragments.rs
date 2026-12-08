@@ -134,6 +134,14 @@ pub async fn move_node(
         .fetch_one(&mut *c)
         .await?;
     nodes::move_to(&mut c, id, f.container).await?;
+    // The database announces the move with the new container. Whoever is looking at the
+    // old one must hear of it too; like every notification this one is sent at commit.
+    if let Some(old) = old.filter(|o| *o != f.container) {
+        sqlx::query("select pg_notify('op', $1)")
+            .bind(format!("{id} {old}"))
+            .execute(&mut *c)
+            .await?;
+    }
     let target = nodes::get(&mut c, f.container)
         .await?
         .map(|n| n.title)

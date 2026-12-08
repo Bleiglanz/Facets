@@ -1,4 +1,4 @@
-// Screenshots for the visual review (implementation.md section 12): ten screens, light and
+// Screenshots for the visual review (implementation.md section 12): the screens, light and
 // dark, at 1440×900 and 390×844, saved under e2e/screenshots/.
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { ADA, BOB, MASTER, baseURL, closeAll, ensureUsers, session } from "./helpers";
@@ -170,6 +170,28 @@ for (const v of VARIANTS) {
       await expect(a.page.locator(".tabulator-row").first()).toBeVisible();
       await shot(a.page, `05-table-${suffix}`);
 
+      // The date picker in a date cell, and with a time in a date-time cell.
+      const firstRow = a.page.locator(".tabulator-row").first();
+      await firstRow.locator(".tabulator-cell.grid-col--date").click();
+      await expect(a.page.locator(".date-popover")).toBeVisible();
+      await shot(a.page, `11-date-picker-${suffix}`);
+      await a.page.keyboard.press("Escape");
+      await firstRow.locator(".tabulator-cell.grid-col--timestamp").click();
+      await expect(a.page.locator(".date-popover .date-popover__time")).toBeVisible();
+      await shot(a.page, `12-date-time-picker-${suffix}`);
+      await a.page.keyboard.press("Escape");
+
+      // Add a column: a name that is taken is said at the field.
+      await a.page.locator(".grid-add-col").scrollIntoViewIfNeeded();
+      await a.page.locator(".grid-add-col").click();
+      const colDialog = a.page.locator("dialog[open]");
+      await colDialog.locator("#col-name").fill("Budget");
+      await colDialog.locator("button[type=submit]").click();
+      await expect(colDialog.locator(".field-error")).toBeVisible();
+      await shot(a.page, `13-column-name-taken-${suffix}`);
+      await a.page.keyboard.press("Escape");
+      await expect(colDialog).toBeHidden();
+
       // Row side panel.
       const row = a.page.locator(".tabulator-row").first();
       await row.hover();
@@ -184,6 +206,18 @@ for (const v of VARIANTS) {
       await a.page.locator(".palette__input").fill("plan");
       await expect(a.page.locator(".palette__item").first()).toBeVisible();
       await shot(a.page, `08-palette-${suffix}`);
+      await a.page.keyboard.press("Escape");
+
+      // The share dialog of a restricted page: the caller is listed.
+      const home = (await a.page.locator(".tree-link:has-text('Home')").first().getAttribute("href"))!.split("/").pop()!;
+      const priv = (await (await post(a.page, "/ui/nodes", { container: home, facet: "document" })).json()).id;
+      await post(a.page, `/ui/nodes/${priv}/rename`, { title: "Salary review" });
+      await a.page.goto(`/d/${priv}`);
+      await a.page.locator("#page .topbar button[hx-get^='/ui/share/']").click();
+      await a.page.locator("dialog[open] button:has-text('Restrict access')").click();
+      await expect(a.page.locator("dialog[open]")).toContainText("Restricted");
+      await a.page.mouse.move(0, 0);
+      await shot(a.page, `14-share-restricted-${suffix}`);
       await a.page.keyboard.press("Escape");
 
       // Trash.

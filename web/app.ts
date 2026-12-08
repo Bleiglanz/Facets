@@ -2,7 +2,7 @@
 // page titles, delete with undo, and the editor and grid islands (loaded on demand).
 
 import htmx from "htmx.org";
-import { $, $$, closeDialogs, closeMenu, initDialogs, initMenus, openDialogs, request, toast, toastError } from "./ui";
+import { $, $$, closeDialogs, closeMenu, conflictField, fieldError, initDialogs, initMenus, openDialogs, request, setBusy, submitControls, toast, toastError, withBusy } from "./ui";
 import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
 import { initShare } from "./share";
 import { initRowFormEvents, initRowForms } from "./rowform";
@@ -193,19 +193,19 @@ async function deleteNode(id: string) {
 
 async function restoreFromTrash(btn: HTMLElement) {
   const id = btn.dataset.id!;
-  btn.setAttribute("aria-disabled", "true");
-  try {
-    await request("POST", `/ui/nodes/${id}/restore`);
-    const li = btn.closest("li");
-    li?.remove();
-    toast("Restored", { kind: "success" });
-    void reloadRoot();
-    const list = document.getElementById("trash-list");
-    if (list && !list.children.length) refreshPage();
-  } catch (e) {
-    btn.removeAttribute("aria-disabled");
-    toastError(e);
-  }
+  await withBusy(btn, async () => {
+    try {
+      await request("POST", `/ui/nodes/${id}/restore`);
+      const li = btn.closest("li");
+      li?.remove();
+      toast("Restored", { kind: "success" });
+      void reloadRoot();
+      const list = document.getElementById("trash-list");
+      if (list && !list.children.length) refreshPage();
+    } catch (e) {
+      toastError(e);
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -249,7 +249,9 @@ function onPageEvent(e: LiveEvent) {
   const node = page.dataset.node;
   const kind = page.dataset.kind;
   if (!node) return;
-  if (kind === "space" && (e.container === node || e.object === node)) refreshPage();
+  // Also when something listed here changed elsewhere: moved out of this space.
+  const listed = kind === "space" && !!page.querySelector(`#children [data-id="${CSS.escape(e.object)}"]`);
+  if (kind === "space" && (e.container === node || e.object === node || listed)) refreshPage();
   if ((kind === "document" || kind === "row" || kind === "table") && e.object === node) refreshPage();
 }
 
@@ -496,6 +498,15 @@ function init() {
     }
     const boosted = ev.detail.boosted || ev.detail.requestConfig?.boosted;
     if (boosted && [403, 404, 500].includes(xhr.status)) return;
+    if (xhr.status === 409) {
+      // A name that is taken: said at the field, not in a toast.
+      const form = (ev.detail.elt as HTMLElement).closest<HTMLElement>("form");
+      const field = form && conflictField(form);
+      if (field) {
+        fieldError(field, (xhr.responseText || "This already exists").slice(0, 300));
+        return;
+      }
+    }
     const msg = xhr.status === 403 ? "You don't have permission to do that" : xhr.status === 503 ? "The server is busy. Try again in a moment." : xhr.status >= 500 ? "Something went wrong. Please try again." : (xhr.responseText || "That did not work.").slice(0, 300);
     toast(msg, { kind: "error" });
   });
@@ -505,6 +516,32 @@ function init() {
   });
   document.body.addEventListener("htmx:afterRequest", (ev: any) => {
     if (ev.detail.successful) reportConnectionOk();
+  });
+  // Every control that sends a request is disabled and shows progress until the answer
+  // is there, so a second click cannot send it again.
+  const pending = new WeakMap<XMLHttpRequest, HTMLElement[]>();
+  document.body.addEventListener("htmx:beforeRequest", (ev: any) => {
+    const elt: HTMLElement = ev.detail.elt;
+    const submitter: HTMLElement | undefined = ev.detail.requestConfig?.triggeringEvent?.submitter;
+    const controls = submitControls(elt);
+    if (submitter && !controls.includes(submitter)) controls.push(submitter);
+    if (!controls.length || !ev.detail.xhr) return;
+    for (const c of controls) setBusy(c, true);
+    pending.set(ev.detail.xhr, controls);
+  });
+  document.body.addEventListener("htmx:afterRequest", (ev: any) => {
+    const controls = ev.detail.xhr && pending.get(ev.detail.xhr);
+    if (!controls) return;
+    pending.delete(ev.detail.xhr);
+    for (const c of controls) setBusy(c, false);
+  });
+  // Plain forms (sign in): the page is replaced by the answer.
+  document.addEventListener("submit", (ev) => {
+    const form = ev.target as HTMLFormElement;
+    if (ev.defaultPrevented || form.method === "dialog" || form.matches("[hx-post], [hx-get], [hx-put], [hx-patch], [hx-delete]")) return;
+    const controls = submitControls(form);
+    setTimeout(() => controls.forEach((c) => setBusy(c, true)));
+    window.addEventListener("pageshow", () => controls.forEach((c) => setBusy(c, false)), { once: true });
   });
   document.body.addEventListener("htmx:load", (ev: any) => {
     const elt: HTMLElement = ev.detail.elt;
