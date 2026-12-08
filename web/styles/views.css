@@ -391,10 +391,6 @@
 }
 
 @media (max-width: 699px) {
-  .viewbar {
-    flex-wrap: wrap;
-  }
-
   .calendar-day {
     min-height: calc(var(--calendar-cell-height) * 0.6);
   }

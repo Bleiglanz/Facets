@@ -589,6 +589,11 @@ input.channel__topic:focus {
   margin-top: auto;
 }
 
+/* A thread reads from its first message down: the replies follow it directly. */
+.msgs--thread > .msgs__scroll > .msg-list {
+  margin-top: 0;
+}
+
 .msgs--channel > .msgs__scroll > .msg-list:has(.msg) {
   padding-top: var(--space-3);
 }

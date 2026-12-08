@@ -431,6 +431,18 @@
   text-decoration: none;
 }
 
+/* The label inside an item is a block, so that a long name ends in an ellipsis. */
+.breadcrumb a > span,
+.breadcrumb span > span {
+  display: block;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  color: inherit;
+}
+
 .breadcrumb a:hover {
   background: var(--bg-hover);
   color: var(--text);

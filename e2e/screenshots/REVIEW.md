@@ -174,3 +174,71 @@ Opened: 11 and 14 desktop dark, 13 mobile dark, 06 mobile light (the row panel, 
 fields now use the same picker and show the typed format).
 
 No findings. Passes 3 and 4 are two consecutive passes without findings.
+
+## Part 2: the new screens
+
+Screens 20 to 30 (`e2e/20-screens-part2.spec.ts`): channel with a thread open, composer
+with the mention menu, direct message, document with an embedded chart and with comments,
+ticket page, board, calendar, chart view, file page, inbox, workflow editor (states and
+transition matrix). Each in light and dark, at 1440×900 and 390×844. The pictures were
+opened after every run; the narrow ones side by side.
+
+### Pass 1
+
+Opened: all eleven desktop light; 20 mobile dark; all narrow light.
+
+Findings:
+
+- 20: in the thread panel the replies sat at the bottom, far from the message they answer.
+  The title "Thread" touched the close button.
+- 30: a long name in the breadcrumb was cut off in the middle of a letter, without an
+  ellipsis (the same rule served every breadcrumb).
+- 28: the seeded picture was two pixels wide, so the preview showed a dot.
+- 23: the picture did not show the comments, which are part of the screen.
+- 26 and 27, narrow: the "…" menu of the view bar dropped to a line of its own.
+- 30, narrow: in the transition matrix the select for the right was squeezed down to its
+  arrow; the right could not be read.
+
+Fixed: replies follow the first message directly; the panel header has more space; the
+breadcrumb label ends in an ellipsis; the test draws a picture of a real size; a second
+picture (`23-document-comments`) shows the comments and a second one (`30-workflow-matrix`)
+the matrix; the view tabs scroll sideways and the menu stays on their line; the select in
+the matrix keeps its width and the matrix scrolls.
+
+### Pass 2
+
+Opened: 26, 27, 30 (matrix) and 20, narrow, light and dark.
+
+Findings:
+
+- 30, narrow: the select in the matrix now ran into the next cell (a minimum width does
+  not widen a table cell).
+
+Fixed: the select has a fixed width.
+
+### Pass 3
+
+Opened: narrow, 30 (matrix) light and dark; 21, 22, 24, 25, 28, 29, 23 (both), 30 (states)
+dark; 26 light.
+
+No findings. Menus stay inside the screen, the board scrolls sideways with the next column
+showing, the inbox wraps titles and keeps the time on the first line, the chart and its
+data table fit the width.
+
+### Pass 4
+
+Opened: desktop, 21, 22, 24 to 29 and 23 dark; 20 and 30 (matrix) light; 30 (states) dark.
+
+No findings. Dark uses the tokens throughout (state chips, mention chips, calendar items,
+chart axes and bars, unread dots). Passes 3 and 4 are two consecutive passes without
+findings.
+
+### One pass over the part-1 screens
+
+Opened: 02, 05, 07, 09 desktop light; 03, 06, 08, 10 desktop dark; narrow 01, 04, 05, 07,
+09, 13 dark and 02, 03, 06, 08, 10, 14 light.
+
+No findings. The additions of part 2 sit in the old screens without disturbing them: Inbox
+and My tickets in the sidebar, the Pages and Tickets tabs and the five "New …" buttons on a
+space, attachments and comments under a document and in the row panel, the type filter in
+the palette, the Workflows tab for the administrator.
