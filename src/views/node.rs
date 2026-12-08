@@ -24,7 +24,7 @@ pub fn state_widget(id: Uuid, state: &str, category: &str, transitions: &[Transi
                     div class="menu-label" { "Move to" }
                     @for t in transitions {
                         button type="button" class="menu-item" role="menuitem"
-                            hx-post={"/ui/nodes/" (id) "/state"} hx-vals={"{\"state\":\"" (t.name) "\"}"}
+                            hx-post={"/ui/nodes/" (id) "/state"} hx-vals=(serde_json::json!({ "state": t.name }).to_string())
                             hx-target="closest [data-state-of]" hx-swap="outerHTML" {
                             (state_badge(&t.name, &t.category))
                         }

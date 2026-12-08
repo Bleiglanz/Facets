@@ -11,11 +11,12 @@ fn tabs(current: &str) -> Markup {
         nav class="tabs" aria-label="Administration" {
             a class="tab" href="/admin/users" aria-current=[(current == "users").then_some("page")] { (icon("user")) "Users" }
             a class="tab" href="/admin/groups" aria-current=[(current == "groups").then_some("page")] { (icon("users")) "Groups" }
+            a class="tab" href="/admin/workflows" aria-current=[(current == "workflows").then_some("page")] { (icon("workflow")) "Workflows" }
         }
     }
 }
 
-fn notice(n: Option<(&str, bool)>) -> Markup {
+pub(super) fn notice(n: Option<(&str, bool)>) -> Markup {
     html! {
         @match n {
             Some((m, true)) => div class="form-error" role="alert" { (icon("circle-alert")) span { (m) } },
@@ -25,12 +26,14 @@ fn notice(n: Option<(&str, bool)>) -> Markup {
     }
 }
 
-fn shell(frame: Frame<'_>, current: &str, title: &str, content: Markup) -> Markup {
+pub(super) fn shell(frame: Frame<'_>, current: &str, title: &str, content: Markup) -> Markup {
     let body = html! {
         div class="content content--doc admin" id="admin" {
             header class="page-header" {
                 div class="page-icon" { (icon("shield")) }
-                h1 class="page-title page-title--md" { "Users and groups" }
+                h1 class="page-title page-title--md" {
+                    @if current == "workflows" { "Workflows" } @else { "Users and groups" }
+                }
                 div class="page-meta" { "Only the workspace administrator sees this page." }
             }
             (tabs(current))

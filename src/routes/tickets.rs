@@ -90,7 +90,13 @@ pub async fn create(db: Db, Form(f): Form<NewTicket>) -> AppResult<Response> {
 
 /// `GET /ui/nodes/{id}/state`: the state badge with its transition menu.
 pub async fn state(db: Db, Path(id): Path<Uuid>) -> AppResult<Markup> {
-    let mut c = db.conn().await?;
+    state_markup(&mut *db.conn().await?, id)
+        .await?
+        .ok_or(AppError::NotFound)
+}
+
+/// The state widget of an object, or None when it has no workflow (or is not readable).
+pub async fn state_markup(c: &mut sqlx::PgConnection, id: Uuid) -> AppResult<Option<Markup>> {
     let node: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "select ws.name, ws.category from object o
          left join workflow_state ws on ws.workflow_id = o.workflow_id and ws.id = o.state_id
@@ -100,15 +106,15 @@ pub async fn state(db: Db, Path(id): Path<Uuid>) -> AppResult<Markup> {
     .fetch_optional(&mut *c)
     .await?;
     let Some((Some(state), Some(category))) = node else {
-        return Err(AppError::NotFound);
+        return Ok(None);
     };
-    let transitions = nodes::transitions(&mut c, id).await?;
-    Ok(crate::views::node::state_widget(
+    let transitions = nodes::transitions(&mut *c, id).await?;
+    Ok(Some(crate::views::node::state_widget(
         id,
         &state,
         &category,
         &transitions,
-    ))
+    )))
 }
 
 #[derive(Deserialize, Default)]

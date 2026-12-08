@@ -154,7 +154,7 @@ pub fn crumb_label(icon_name: &str, label: &str) -> Markup {
     html! {
         nav aria-label="Breadcrumb" {
             ol class="breadcrumb" {
-                li { span aria-current="page" { (icon(icon_name)) (label) } }
+                li { span aria-current="page" { (icon(icon_name)) span { (label) } } }
             }
         }
     }
@@ -213,6 +213,7 @@ fn sidebar(user: &CurrentUser, tree: Option<Markup>, current: Option<Uuid>) -> M
                         a class="menu-item" role="menuitem" href="/account" { (icon("user")) "Account" }
                         @if user.is_master {
                             a class="menu-item" role="menuitem" href="/admin/users" { (icon("users")) "Users and groups" }
+                            a class="menu-item" role="menuitem" href="/admin/workflows" { (icon("workflow")) "Workflows" }
                         }
                         div class="menu-sep" {}
                         div class="menu-label" { "Theme" }

@@ -187,7 +187,7 @@ pub async fn row(
     Path((id, row)): Path<(Uuid, Uuid)>,
     Query(q): Query<RowQuery>,
 ) -> AppResult<Response> {
-    let (table, data, rights, crumbs, below) = {
+    let (table, data, rights, crumbs, below, state) = {
         let mut c = db.conn().await?;
         let table = tables::load(&mut c, id).await?.ok_or(AppError::NotFound)?;
         let data = tables::row(&mut c, &table, row)
@@ -200,11 +200,13 @@ pub async fn row(
         let linked = super::refs::linked_section(&mut c, row).await?;
         let comments = super::messages::comments_section(&mut c, &user, row).await?;
         let below = maud::html! { (files) (linked) (comments) };
-        (table, data, rights, crumbs, below)
+        // Rows of a table with a workflow show their state above the fields.
+        let state = super::tickets::state_markup(&mut c, row).await?;
+        (table, data, rights, crumbs, below, state)
     };
     if q.panel.is_some() {
-        return Ok(tv::row_panel(&table, &data, rights, below).into_response());
+        return Ok(tv::row_panel(&table, &data, rights, state, below).into_response());
     }
     let f = frame(&db, &user, hx, Some(id), &v::path_ids(&crumbs)).await?;
-    Ok(tv::row_page(f, &table, &data, rights, &crumbs, below).into_response())
+    Ok(tv::row_page(f, &table, &data, rights, &crumbs, state, below).into_response())
 }

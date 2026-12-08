@@ -38,7 +38,12 @@ async function mountIslands(root: ParentNode) {
   const grids = $$<HTMLElement>("[data-grid]:not([data-mounted])", root);
   const lists = $$<HTMLElement>("[data-messages]:not([data-mounted])", root);
   const views = $$<HTMLElement>("[data-view]:not([data-mounted])", root);
-  for (const el of [...editors, ...grids, ...lists, ...views]) el.dataset.mounted = "1";
+  const flows = $$<HTMLElement>("[data-workflow-editor]:not([data-mounted])", root);
+  for (const el of [...editors, ...grids, ...lists, ...views, ...flows]) el.dataset.mounted = "1";
+  if (flows.length) {
+    const { mountWorkflowEditor } = await import("./workflows");
+    for (const el of flows) islands.push(mountWorkflowEditor(el));
+  }
   if (editors.length) {
     const { mountEditor } = await import("./editor");
     for (const el of editors) islands.push(mountEditor(el));

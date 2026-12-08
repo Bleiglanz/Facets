@@ -200,11 +200,11 @@ pub async fn set_state(
 ) -> AppResult<Response> {
     let mut c = db.conn().await?;
     nodes::set_state(&mut c, id, &f.state).await?;
-    let node = nodes::get(&mut c, id).await?.ok_or(AppError::NotFound)?;
-    let transitions = nodes::transitions(&mut c, id).await?;
-    let state = node.state.unwrap_or_default();
-    let cat = node.state_category.unwrap_or_else(|| "open".into());
-    Ok(v::state_widget(id, &state, &cat, &transitions).into_response())
+    // Any object with a workflow: pages, tickets and rows of tables.
+    Ok(super::tickets::state_markup(&mut c, id)
+        .await?
+        .ok_or(AppError::NotFound)?
+        .into_response())
 }
 
 pub async fn move_dialog(db: Db, Path(id): Path<Uuid>) -> AppResult<Markup> {

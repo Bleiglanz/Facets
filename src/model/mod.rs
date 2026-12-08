@@ -15,3 +15,4 @@ pub mod sharing;
 pub mod tables;
 pub mod tickets;
 pub mod views;
+pub mod workflows;

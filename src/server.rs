@@ -173,6 +173,18 @@ pub fn router(state: AppState) -> Router {
         .route("/search", get(routes::search::page))
         .route("/admin/users", get(routes::admin::users))
         .route("/admin/groups", get(routes::admin::groups))
+        .route("/admin/workflows", get(routes::workflows::page))
+        .route("/admin/workflows/new", get(routes::workflows::new))
+        .route("/admin/workflows/{id}", get(routes::workflows::edit))
+        .route("/ui/admin/workflows", post(routes::workflows::save))
+        .route(
+            "/ui/admin/workflows/default",
+            post(routes::workflows::set_default),
+        )
+        .route(
+            "/ui/space-workflows/{id}",
+            get(routes::workflows::space_dialog).post(routes::workflows::set_override),
+        )
         .route("/ui/admin/users", post(routes::admin::create_user))
         .route(
             "/ui/admin/users/password",
