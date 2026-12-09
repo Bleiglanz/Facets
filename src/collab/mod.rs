@@ -16,7 +16,7 @@ use sqlx::{PgConnection, PgPool};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{Notify, OnceCell, broadcast, mpsc, oneshot};
 use uuid::Uuid;
 use yrs::ClientID;
@@ -30,6 +30,9 @@ pub const SAVE_DELAY: Duration = Duration::from_secs(2);
 /// Close code sent when the room was reloaded from the database: the client must drop its
 /// local document and connect again.
 pub const CLOSE_RELOAD: u16 = 4001;
+/// Close code: the caller's rights on the object changed while the connection was open.
+/// The client asks the server what it may do now and connects again.
+pub const CLOSE_RIGHTS: u16 = 4003;
 /// Close code when a connection fell too far behind the room.
 pub const CLOSE_LAGGED: u16 = 4002;
 /// Close code: the session behind the connection is over; the client must not reconnect
@@ -49,6 +52,9 @@ struct RoomState {
     version: u64,
     saved: u64,
     last_writer: Option<Uuid>,
+    /// The connections that may write, by connection id: who else can save the room when
+    /// the last writer no longer may (their rights were lowered before the save ran).
+    writers: Vec<(u64, Uuid)>,
 }
 
 /// What a room's saver task is asked to do.
@@ -96,14 +102,23 @@ impl Room {
     /// Saves the document if it changed since the last save. Returns false when the
     /// database refused the save. Called by the saver task only, so saves never overlap.
     async fn save(&self, pool: &PgPool) -> bool {
-        let (version, writer) = {
+        let (version, writer, others) = {
             let s = self.state.lock().unwrap();
             if s.version == s.saved {
                 return true;
             }
-            (s.version, s.last_writer)
+            let others: Vec<Uuid> = s.writers.iter().map(|w| w.1).collect();
+            (s.version, s.last_writer, others)
         };
         let Some(writer) = writer else { return true };
+        // The last writer first; when the database refuses them (their rights were
+        // lowered after they wrote), the people who are writing here now.
+        let mut candidates = vec![writer];
+        for o in others {
+            if !candidates.contains(&o) {
+                candidates.push(o);
+            }
+        }
         let (state, text, (mentions, embeds)) = {
             let aw = self.awareness.lock().unwrap();
             (
@@ -112,23 +127,29 @@ impl Room {
                 doc::references(aw.doc()),
             )
         };
-        let result: Result<(), sqlx::Error> = async {
-            let mut tx = begin_as(pool, writer).await?;
-            // With its references: edges to what it mentions and embeds, as far as the
-            // writer can read them, and notifications for people newly mentioned.
-            let saved = sqlx::query("select richtext_save_refs($1, $2, $3, $4, $5, $6)")
-                .bind(self.key.0)
-                .bind(self.key.1)
-                .bind(&state)
-                .bind(&text)
-                .bind(&mentions)
-                .bind(&embeds)
-                .execute(&mut *tx)
-                .await
-                .map(|_| ());
-            finish(tx, saved).await
+        let mut result: Result<(), sqlx::Error> = Ok(());
+        for writer in candidates {
+            result = async {
+                let mut tx = begin_as(pool, writer).await?;
+                // With its references: edges to what it mentions and embeds, as far as
+                // the writer can read them, and notifications for people newly mentioned.
+                let saved = sqlx::query("select richtext_save_refs($1, $2, $3, $4, $5, $6)")
+                    .bind(self.key.0)
+                    .bind(self.key.1)
+                    .bind(&state)
+                    .bind(&text)
+                    .bind(&mentions)
+                    .bind(&embeds)
+                    .execute(&mut *tx)
+                    .await
+                    .map(|_| ());
+                finish(tx, saved).await
+            }
+            .await;
+            if result.is_ok() {
+                break;
+            }
         }
-        .await;
         match result {
             Ok(()) => {
                 let mut s = self.state.lock().unwrap();
@@ -403,7 +424,50 @@ fn close(code: u16, reason: &'static str) -> WsMessage {
     }))
 }
 
+/// What a connection may do with its object right now, and whose changes can alter that:
+/// the object and the containers above it, as far as the principal can see them.
+struct Access {
+    read: bool,
+    write: bool,
+    watch: HashSet<Uuid>,
+}
+
+/// Reads the principal's rights on the object again (never taken from an earlier answer).
+async fn access(pool: &PgPool, principal: Uuid, object: Uuid) -> AppResult<Access> {
+    let mut tx = begin_as(pool, principal).await?;
+    let read: AppResult<(i32, Vec<Uuid>)> = async {
+        let rights = crate::model::nodes::my_rights(&mut tx, object).await?;
+        let chain: Vec<Uuid> = sqlx::query_scalar(
+            "with recursive up as (
+               select id, container_id from object where id = $1
+               union all
+               select o.id, o.container_id from object o join up u on o.id = u.container_id)
+             select id from up",
+        )
+        .bind(object)
+        .fetch_all(&mut *tx)
+        .await?;
+        Ok((rights, chain))
+    }
+    .await;
+    let (rights, chain) = finish(tx, read).await?;
+    let mut watch: HashSet<Uuid> = chain.into_iter().collect();
+    watch.insert(object);
+    Ok(Access {
+        read: rights & 1 != 0,
+        write: rights & 4 != 0,
+        watch,
+    })
+}
+
 /// Serves one WebSocket connection of `principal` to the room `key` until it closes.
+///
+/// `can_write` is what the principal could do when the connection was accepted. It is not
+/// relied on: the rights are read again when a change is logged for the object or one of
+/// its containers (`changes`), and at least every five seconds while frames arrive
+/// (`protocol::recheck_due`). When they differ, the connection is closed with
+/// [`CLOSE_RIGHTS`] and nothing more of it is applied.
+#[allow(clippy::too_many_arguments)]
 pub async fn serve(
     rooms: Arc<Rooms>,
     socket: WebSocket,
@@ -412,6 +476,7 @@ pub async fn serve(
     can_write: bool,
     shutdown: Shutdown,
     mut slot: crate::hub::Slot,
+    mut changes: broadcast::Receiver<crate::hub::Change>,
 ) {
     let (mut sink, mut stream) = socket.split();
     let room = match rooms.join(key, principal).await {
@@ -435,10 +500,56 @@ pub async fn serve(
         }
     }
 
+    // Whose changes can alter this connection's rights. Before it is known, any change does.
+    let mut watch: Option<HashSet<Uuid>> = None;
+    let mut checked = Instant::now();
+    let mut feed_open = true;
+    // Reads the rights again; false when they are no longer what the connection has.
+    macro_rules! still_allowed {
+        () => {{
+            checked = Instant::now();
+            match access(&rooms.pool, principal, key.0).await {
+                Ok(a) => {
+                    let same = a.read && a.write == can_write;
+                    watch = Some(a.watch);
+                    same
+                }
+                Err(e) => {
+                    tracing::debug!(object = %key.0, error = ?e, "rights could not be read again");
+                    false
+                }
+            }
+        }};
+    }
+    let concerns = |watch: &Option<HashSet<Uuid>>, c: &crate::hub::Change| {
+        watch.as_ref().is_none_or(|w| w.contains(&c.object))
+    };
+    if ok && !still_allowed!() {
+        let _ = sink.send(close(CLOSE_RIGHTS, "rights changed")).await;
+        ok = false;
+    }
+    if ok && can_write {
+        room.state.lock().unwrap().writers.push((id, principal));
+    }
+
     while ok {
         tokio::select! {
             incoming = stream.next() => match incoming {
                 Some(Ok(WsMessage::Binary(data))) => {
+                    // Permission changes that were logged but not yet looked at.
+                    let mut pending = 0;
+                    loop {
+                        match changes.try_recv() {
+                            Ok(c) => pending += usize::from(concerns(&watch, &c)),
+                            Err(broadcast::error::TryRecvError::Lagged(_)) => pending += 1,
+                            Err(_) => break,
+                        }
+                    }
+                    if protocol::recheck_due(checked, Instant::now(), pending) && !still_allowed!() {
+                        // The frame is not applied.
+                        let _ = sink.send(close(CLOSE_RIGHTS, "rights changed")).await;
+                        break;
+                    }
                     match handle(&room, id, &data, principal, can_write, &mut clients) {
                         Ok(replies) => {
                             for r in replies {
@@ -476,6 +587,20 @@ pub async fn serve(
                 }
                 Err(broadcast::error::RecvError::Closed) => break,
             },
+            change = changes.recv(), if feed_open => {
+                let look = match change {
+                    Ok(c) => concerns(&watch, &c),
+                    Err(broadcast::error::RecvError::Lagged(_)) => true,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        feed_open = false;
+                        false
+                    }
+                };
+                if look && !still_allowed!() {
+                    let _ = sink.send(close(CLOSE_RIGHTS, "rights changed")).await;
+                    break;
+                }
+            }
             _ = shutdown.wait() => {
                 let _ = sink.send(close(1012, "restarting")).await;
                 break;
@@ -488,6 +613,7 @@ pub async fn serve(
         }
     }
 
+    room.state.lock().unwrap().writers.retain(|w| w.0 != id);
     // Remove this connection's presence and tell the others.
     let farewell = protocol::leave(&mut room.awareness.lock().unwrap(), &clients);
     if let Some(data) = farewell {

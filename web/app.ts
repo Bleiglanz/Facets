@@ -12,6 +12,7 @@ import { initTickets } from "./tickets";
 import { initViewBar } from "./viewbar";
 import { initRowFormEvents, initRowForms } from "./rowform";
 import { onLive, onResync, reportConnectionOk, reportConnectionTrouble, resubscribe, setPageScopes, setTreeScopes, type LiveEvent } from "./live";
+import { accessChanged, type PageAccess } from "./logic/access";
 
 htmx.config.allowEval = false;
 htmx.config.allowScriptTags = false;
@@ -262,6 +263,16 @@ async function restoreFromTrash(btn: HTMLElement) {
 
 let refreshTimer: number | undefined;
 /** Refreshes the dynamic parts of the current page (children, title, state, meta). */
+/** What a page (shown, or fetched again) lets its reader edit. */
+function pageAccess(page: HTMLElement): PageAccess {
+  const title = page.querySelector<HTMLTextAreaElement>("textarea[data-title-input]");
+  const editors: Record<string, boolean> = {};
+  for (const h of page.querySelectorAll<HTMLElement>("[data-editor][data-object]")) {
+    editors[`${h.dataset.object}/${h.dataset.column}`] = h.dataset.editable === "true";
+  }
+  return { title: title ? !title.readOnly : null, editors };
+}
+
 export function refreshPage() {
   clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(async () => {
@@ -275,6 +286,12 @@ export function refreshPage() {
       return;
     }
     if (fresh.dataset.node !== page.dataset.node) return;
+    // What the reader may change here is different now (rights were lowered or raised
+    // while the page is open): the page is rendered again as the server gives it.
+    if (accessChanged(pageAccess(page), pageAccess(fresh))) {
+      void htmx.ajax("get", location.pathname + location.search, { target: "#page", swap: "outerHTML", headers: { "HX-Boosted": "true" } });
+      return;
+    }
     // The topic of a channel, unless it is being edited here.
     const topic = page.querySelector<HTMLInputElement>("input[data-topic-input]");
     const freshTopic = fresh.querySelector<HTMLInputElement>("input[data-topic-input]");

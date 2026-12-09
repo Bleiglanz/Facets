@@ -379,10 +379,12 @@ async fn a_refused_save_reloads_the_room() {
     )
     .await;
     ada.pump(Duration::from_secs(4)).await;
+    // The connection hears of the change before the save is tried (since part 3: it was
+    // CLOSE_RELOAD after the refused save); the unsaved change is dropped all the same.
     assert_eq!(
         ada.closed,
-        Some(facets::collab::CLOSE_RELOAD),
-        "client told to reload"
+        Some(facets::collab::CLOSE_RIGHTS),
+        "client told that its rights changed"
     );
     assert!(!has_state(&app, doc).await, "the change was dropped");
     assert_eq!(app.state.rooms.open_rooms().await, 0);
@@ -501,6 +503,184 @@ async fn a_lone_editor_gets_its_presence_update_back() {
         }
     }
     assert!(echoed, "the presence update did not come back");
+    ada.close().await;
+    app.stop().await;
+}
+
+/// Opens a connection and takes the room's state.
+async fn joined(app: &TestApp, cookie: &str, object: Uuid, column: i32) -> Client {
+    let origin = app.url("");
+    let mut c = connect(app, Some(cookie), Some(&origin), object, column)
+        .await
+        .unwrap();
+    c.sync().await;
+    c
+}
+
+/// A document of Ada's that only the given principal (besides her) can reach, with `rights`.
+async fn shared_doc(
+    app: &TestApp,
+    ada: &reqwest::Client,
+    ada_id: Uuid,
+    with: Uuid,
+    rights: i32,
+) -> Uuid {
+    let home = home(app).await;
+    let doc = create_node(app, ada, home, "document").await;
+    app.restrict(ada_id, doc).await;
+    grant(app, ada_id, doc, with, rights).await;
+    doc
+}
+
+/// The time the database's notification of a logged change takes to reach the server.
+async fn notified() {
+    tokio::time::sleep(Duration::from_millis(150)).await;
+}
+
+async fn grant(app: &TestApp, by: Uuid, obj: Uuid, to: Uuid, rights: i32) {
+    let sql = format!("select acl_grant($1, $2, {rights})");
+    app.exec_as(by, &[(&sql, &[obj, to])]).await;
+}
+
+/// Implementation3.md section 2, item 1: the rights a connection was opened with are not
+/// relied on. From the moment they are lowered, nothing the connection sends is applied.
+#[tokio::test]
+async fn rights_withdrawn_while_connected_stop_the_updates() {
+    let app = TestApp::start().await;
+    let ada_id = app.create_user("ada", "ada-password-1").await;
+    let bob_id = app.create_user("bob", "bob-password-1").await;
+    let ada_c = cookie(&app, "ada", "ada-password-1").await;
+    let bob_c = cookie(&app, "bob", "bob-password-1").await;
+    let ada_http = app.login("ada", "ada-password-1").await;
+    let (_, col) = welcome(&app).await;
+    let rights_changed = Some(facets::collab::CLOSE_RIGHTS);
+
+    // --- Lowered on the document itself: "Can edit" to "Can comment".
+    let doc = shared_doc(&app, &ada_http, ada_id, bob_id, 7).await;
+    let mut ada = joined(&app, &ada_c, doc, col).await;
+    let mut bob = joined(&app, &bob_c, doc, col).await;
+    bob.append("Written while allowed").await;
+    ada.pump(Duration::from_millis(400)).await;
+    assert!(ada.text().contains("Written while allowed"));
+    // Let the debounced save run, so that what follows is about new updates only.
+    bob.pump(Duration::from_millis(2600)).await;
+    assert!(body_of(&app, doc).await.contains("Written while allowed"));
+
+    grant(&app, ada_id, doc, bob_id, 3).await;
+    notified().await;
+    bob.append("Written after the change").await;
+    ada.pump(Duration::from_millis(600)).await;
+    bob.pump(Duration::from_millis(600)).await;
+    assert!(
+        !ada.text().contains("after the change"),
+        "an update sent after the rights were lowered was applied"
+    );
+    assert_eq!(
+        bob.closed, rights_changed,
+        "the client is told that its rights changed"
+    );
+    ada.pump(Duration::from_millis(2600)).await;
+    assert_eq!(ada.closed, None, "nobody else is disturbed");
+    let stored = body_of(&app, doc).await;
+    assert!(
+        stored.contains("Written while allowed") && !stored.contains("after the change"),
+        "{stored}"
+    );
+
+    // The new connection is a reader's: still nothing is applied.
+    let mut bob = joined(&app, &bob_c, doc, col).await;
+    assert!(bob.text().contains("Written while allowed"));
+    bob.append("Written as a commenter").await;
+    ada.pump(Duration::from_millis(500)).await;
+    assert!(!ada.text().contains("as a commenter"));
+
+    // Raised again: the connection is told, and the next one writes.
+    grant(&app, ada_id, doc, bob_id, 7).await;
+    bob.pump(Duration::from_millis(800)).await;
+    assert_eq!(
+        bob.closed, rights_changed,
+        "raising the level is announced too"
+    );
+    let mut bob = joined(&app, &bob_c, doc, col).await;
+    bob.append("Written when allowed again").await;
+    ada.pump(Duration::from_millis(500)).await;
+    assert!(ada.text().contains("Written when allowed again"));
+    bob.close().await;
+    ada.close().await;
+
+    // --- Lowered on a container: the document inherits from its space.
+    let home = home(&app).await;
+    let space = create_node(&app, &ada_http, home, "space").await;
+    app.restrict(ada_id, space).await;
+    grant(&app, ada_id, space, bob_id, 7).await;
+    let inner = create_node(&app, &ada_http, space, "space").await;
+    let doc = create_node(&app, &ada_http, inner, "document").await;
+    let mut ada = joined(&app, &ada_c, doc, col).await;
+    let mut bob = joined(&app, &bob_c, doc, col).await;
+    bob.append("In the space").await;
+    ada.pump(Duration::from_millis(400)).await;
+    assert!(ada.text().contains("In the space"));
+    // This time the change comes before the debounced save of what Bob wrote.
+    grant(&app, ada_id, space, bob_id, 1).await;
+    notified().await;
+    bob.append("After the space changed").await;
+    ada.pump(Duration::from_millis(600)).await;
+    bob.pump(Duration::from_millis(600)).await;
+    assert!(!ada.text().contains("After the space changed"));
+    assert_eq!(bob.closed, rights_changed);
+    // What he wrote while he was allowed to is kept: another writer is still here, the
+    // room is not thrown away, and the text is stored.
+    ada.pump(Duration::from_millis(2600)).await;
+    assert_eq!(ada.closed, None, "the room was reloaded");
+    let stored = body_of(&app, doc).await;
+    assert!(
+        stored.contains("In the space") && !stored.contains("After the space"),
+        "{stored}"
+    );
+    ada.close().await;
+
+    // --- Lost without any change logged for the document: leaving a group. The rights
+    // are read again at least every five seconds while updates arrive.
+    let group = app
+        .as_master::<Uuid>("select principal_create('group', 'editors')", &[])
+        .await;
+    let master = facets::auth::SYSTEM;
+    app.exec_as(
+        master,
+        &[("select group_set_member($1, $2, true)", &[group, bob_id])],
+    )
+    .await;
+    let doc = shared_doc(&app, &ada_http, ada_id, group, 7).await;
+    let mut ada = joined(&app, &ada_c, doc, col).await;
+    let mut bob = joined(&app, &bob_c, doc, col).await;
+    bob.append("As a member").await;
+    ada.pump(Duration::from_millis(400)).await;
+    assert!(ada.text().contains("As a member"));
+    app.exec_as(
+        master,
+        &[("select group_set_member($1, $2, false)", &[group, bob_id])],
+    )
+    .await;
+    let left = std::time::Instant::now();
+    let mut n = 0;
+    while bob.closed.is_none() && left.elapsed() < Duration::from_secs(8) {
+        n += 1;
+        bob.append(&format!("Line {n} after leaving")).await;
+        bob.pump(Duration::from_millis(500)).await;
+    }
+    assert!(
+        bob.closed.is_some(),
+        "the connection kept writing for 8 s after the rights were gone"
+    );
+    let stopped = left.elapsed();
+    assert!(stopped <= Duration::from_millis(6000), "took {stopped:?}");
+    // Nothing sent later than five seconds after the change was applied.
+    ada.pump(Duration::from_millis(500)).await;
+    let last = (1..=n)
+        .rev()
+        .find(|i| ada.text().contains(&format!("Line {i} after leaving")))
+        .unwrap_or(0);
+    assert!(last < n, "the last update was still applied");
     ada.close().await;
     app.stop().await;
 }

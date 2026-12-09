@@ -13,7 +13,8 @@ import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from "@
 import { NodeSelection, PluginKey } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
-import { navigate, type Island } from "./app";
+import { navigate, refreshPage, type Island } from "./app";
+import { reconnects, rightsChanged } from "./logic/access";
 import { FRAGMENT, schemaExtensions } from "./editor-schema";
 import { DocMention, EmbeddedView, openEmbedPicker } from "./docrefs";
 import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover, toast, toastError } from "./ui";
@@ -502,7 +503,7 @@ function renderPresence(provider: WebsocketProvider) {
 export function mountEditor(host: HTMLElement): Island {
   const object = host.dataset.object!;
   const column = host.dataset.column!;
-  const editable = host.dataset.editable === "true";
+  let editable = host.dataset.editable === "true";
   const isMain = !!host.closest("#page") && !host.closest(".panel") && !host.closest(".rich-field");
   const isPrimaryOnPage = !!host.closest("#page") && !host.closest(".panel");
 
@@ -529,7 +530,7 @@ export function mountEditor(host: HTMLElement): Island {
     provider = new WebsocketProvider(wsBase, `${object}/${column}`, ydoc, {
       disableBc: true,
       maxBackoffTime: 5000,
-      shouldReconnect: (ev) => !RELOAD_CODES.includes(ev.code) && !(ev.code >= 4400 && ev.code < 4500),
+      shouldReconnect: (ev) => reconnects(ev.code),
     });
     const user = me();
     // The caret extension owns the "user" field; presence uses its own.
@@ -629,6 +630,21 @@ export function mountEditor(host: HTMLElement): Island {
       }
     });
     provider.on("connection-close", (ev: CloseEvent | null) => {
+      if (ev && rightsChanged(ev.code) && !destroyed) {
+        // What this reader may do here changed: the page says what holds now. A text
+        // outside the page (in the side panel) is shown read-only until it is opened again.
+        if (host.closest("#page")) refreshPage();
+        else if (editable) {
+          editable = false;
+          host.dataset.editable = "false";
+          teardown();
+          mount();
+        } else {
+          teardown();
+          mount();
+        }
+        return;
+      }
       if (ev && RELOAD_CODES.includes(ev.code) && !destroyed) {
         // The server dropped changes it could not save: start over from its state.
         setStatus("error", "Your access changed. Reloading…");

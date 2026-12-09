@@ -40,7 +40,11 @@ pub async fn ws(
     let slot = st
         .live
         .register_socket(crate::auth::session::token_hash(&user.token));
+    // Changes are heard from before the upgrade, so that none is missed in between.
+    let changes = st.live.subscribe();
     Ok(upgrade.on_upgrade(move |socket| {
-        collab::serve(rooms, socket, key, user.id, can_write, shutdown, slot)
+        collab::serve(
+            rooms, socket, key, user.id, can_write, shutdown, slot, changes,
+        )
     }))
 }
