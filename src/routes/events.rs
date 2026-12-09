@@ -2,6 +2,7 @@
 
 use crate::auth::CurrentUser;
 use crate::db::{AppResult, Db};
+use crate::hub;
 use crate::server::AppState;
 use axum::extract::{RawQuery, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -10,26 +11,9 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
-use uuid::Uuid;
 
-pub const MAX_SCOPES: usize = 100;
+pub use crate::hub::MAX_SCOPES;
 pub const STREAM_LIFETIME: Duration = Duration::from_secs(600);
-
-fn parse_scopes(raw: Option<&str>) -> Vec<Uuid> {
-    let mut out = Vec::new();
-    for pair in raw.unwrap_or_default().split('&') {
-        if let Some(v) = pair.strip_prefix("scope=")
-            && let Ok(id) = v.parse::<Uuid>()
-            && !out.contains(&id)
-        {
-            out.push(id);
-        }
-        if out.len() >= MAX_SCOPES {
-            break;
-        }
-    }
-    out
-}
 
 pub async fn events(
     State(st): State<AppState>,
@@ -42,10 +26,8 @@ pub async fn events(
     let mut scopes = HashSet::new();
     {
         let mut conn = db.conn().await?;
-        for id in parse_scopes(raw.as_deref()) {
-            // The caller's own principal id is the scope of their inbox. Any other
-            // principal id is dropped, although principals are readable: its events would
-            // reveal when that person is notified.
+        for id in hub::parse_scopes(raw.as_deref()) {
+            // The caller's own id needs no look-up; see `hub::scope_allowed` for the rule.
             if id == user.id {
                 scopes.insert(id);
                 continue;
@@ -56,7 +38,7 @@ pub async fn events(
             .bind(id)
             .fetch_one(&mut *conn)
             .await?;
-            if rights & 1 != 0 && !is_principal {
+            if hub::scope_allowed(id, user.id, rights, is_principal) {
                 scopes.insert(id);
             }
         }
@@ -76,25 +58,24 @@ pub async fn events(
                 _ = shutdown.wait() => break,
                 // The client is gone: the response body was dropped.
                 _ = yield_.closed() => break,
-                _ = &mut slot.displaced => {
-                    // Tell the page, so it does not reconnect at once and displace another.
-                    let _ = yield_.try_send(Event::default().event("replaced").data("newer"));
+                why = &mut slot.ended => {
+                    // Displaced by a newer stream: tell the page, so it does not reconnect
+                    // at once and displace another. A session that is over just ends; the
+                    // page's next request is answered 401.
+                    if why == Ok(hub::Ended::Displaced) {
+                        let _ = yield_.try_send(Event::default().event("replaced").data("newer"));
+                    }
                     break;
                 }
                 msg = rx.recv() => match msg {
                     Ok(c) => {
-                        let hit = scopes.contains(&c.object)
-                            || c.container.is_some_and(|k| scopes.contains(&k));
-                        if hit {
-                            let data = serde_json::json!({
-                                "object": c.object,
-                                "container": c.container,
-                            });
-                            // Never wait for a slow subscriber: one whose queue is full
-                            // is dropped; its page reconnects and refetches.
-                            if yield_.try_send(Event::default().data(data.to_string())).is_err() {
-                                break;
-                            }
+                        // Never wait for a slow subscriber: one whose queue is full
+                        // is dropped; its page reconnects and refetches.
+                        let sent = hub::deliver(&scopes, &c, &yield_, |c| {
+                            Event::default().data(hub::event_data(c))
+                        });
+                        if sent == hub::Delivery::Dropped {
+                            break;
                         }
                     }
                     Err(RecvError::Lagged(_)) => continue,
@@ -122,20 +103,4 @@ where
         rx,
         |mut rx| async move { rx.recv().await.map(|e| (Ok(e), rx)) },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scopes_are_parsed_and_capped() {
-        let a = Uuid::new_v4();
-        let q = format!("scope={a}&scope=bad&scope={a}&x=1");
-        assert_eq!(parse_scopes(Some(&q)), vec![a]);
-        let many: Vec<String> = (0..120)
-            .map(|_| format!("scope={}", Uuid::new_v4()))
-            .collect();
-        assert_eq!(parse_scopes(Some(&many.join("&"))).len(), MAX_SCOPES);
-    }
 }
