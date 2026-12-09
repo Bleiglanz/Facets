@@ -2,7 +2,7 @@
 // link rule of section 3, each from the user's side.
 
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { ADA, BOB, baseURL, closeAll, ensureUsers, homeId, login, session } from "./helpers";
+import { ADA, BOB, baseURL, closeAll, ensureUsers, homeId, login, makeTable, session } from "./helpers";
 
 test.beforeAll(ensureUsers);
 
@@ -262,4 +262,100 @@ test("defect 1.2: a click in a page whose session has changed does not show the 
   await first.locator('.sidebar-link[data-nav="inbox"]').click();
   await expect(first).toHaveURL(/\/login/);
   await closeAll(ctx);
+});
+
+// --- Defect 1.4 ---------------------------------------------------------------------
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGP8z8Dwn4GBgYGJAQoAHxcCAk+Uzr4AAAAASUVORK5CYII=", "base64");
+
+test("defect 1.4: the formatting toolbar belongs to selected text; a selected image or embedded view has an outline and its own controls", async ({ browser }) => {
+  const a = await session(browser, ADA);
+  const run = Date.now().toString(36);
+  const table = await makeTable(a.page, `Figures ${run}`);
+  await a.page.goto("/");
+  await a.page.locator("#page .page-actions button:has-text('New document')").click();
+  await a.page.waitForURL(/\/d\//);
+  await a.page.keyboard.type("Toolbars");
+  await a.page.keyboard.press("Enter");
+  const editor = a.page.locator(".editor-host.is-ready .ProseMirror");
+  await expect(editor).toBeVisible();
+  const bubble = a.page.locator(".bubble-menu");
+  const controls = a.page.locator(".node-menu");
+  const outlined = (sel: string) => editor.locator(sel).evaluate((el) => getComputedStyle(el).outlineStyle !== "none" && parseFloat(getComputedStyle(el).outlineWidth) > 0);
+
+  // Selected text: the formatting toolbar.
+  await editor.click();
+  await a.page.keyboard.type("Some words to format");
+  await a.page.keyboard.press("Shift+Home");
+  await expect(bubble).toBeVisible();
+  await expect(controls).toBeHidden();
+
+  // An image.
+  await a.page.keyboard.press("End");
+  await a.page.keyboard.press("Enter");
+  await a.page.keyboard.type("/image");
+  await expect(a.page.locator(".slash-item.is-active")).toContainText("Image");
+  const chooser = a.page.waitForEvent("filechooser");
+  await a.page.keyboard.press("Enter");
+  await (await chooser).setFiles({ name: "plan.png", mimeType: "image/png", buffer: PNG });
+  const img = editor.locator("img");
+  await expect(img).toHaveCount(1);
+  const src = (await img.getAttribute("src"))!;
+  await img.click();
+  await expect(img).toHaveClass(/ProseMirror-selectednode/);
+  // Not the formatting toolbar: an outline, and the image's own controls.
+  await expect(bubble).toBeHidden();
+  expect(await outlined("img")).toBe(true);
+  await expect(controls).toBeVisible();
+  await expect(controls.locator("[data-node-open]")).toHaveAttribute("href", src);
+  await expect(controls.locator("[data-node-open]")).toContainText("Open");
+  await controls.locator("[data-node-remove]").click();
+  await expect(img).toHaveCount(0);
+  await expect(controls).toBeHidden();
+
+  // An embedded view.
+  await editor.locator("p").first().click();
+  await a.page.keyboard.press("End");
+  await a.page.keyboard.press("Enter");
+  await a.page.keyboard.type("/embed");
+  await a.page.locator(".slash-menu .slash-item", { hasText: "Embedded view" }).click();
+  const picker = a.page.locator("dialog.embed-picker[open]");
+  await picker.locator("input").fill(run);
+  await picker.locator("[data-source]", { hasText: run }).click();
+  await picker.locator("[data-view-pick]", { hasText: "All rows" }).click();
+  await expect(picker).toHaveCount(0);
+  const embed = editor.locator(".embed");
+  await expect(embed.locator(".embed__name")).toHaveText(`Figures ${run}`);
+  await embed.locator(".embed__name").click();
+  await expect(embed).toHaveClass(/ProseMirror-selectednode/);
+  await expect(bubble).toBeHidden();
+  expect(await outlined(".embed")).toBe(true);
+  await expect(controls).toBeVisible();
+  await expect(controls.locator("[data-node-open]")).toHaveAttribute("href", new RegExp(`/t/${table.id}`));
+  await expect(controls.locator("[data-node-open]")).toContainText("Open source");
+  // The keyboard reaches the controls and removes the view.
+  await controls.locator("[data-node-remove]").focus();
+  await a.page.keyboard.press("Enter");
+  await expect(embed).toHaveCount(0);
+  await expect(controls).toBeHidden();
+
+  // Inside a code block, and across lines without text: no toolbar.
+  await editor.locator("p").first().click();
+  await a.page.keyboard.press("End");
+  await a.page.keyboard.press("Enter");
+  await a.page.keyboard.press("Enter");
+  await a.page.keyboard.press("Shift+ArrowUp");
+  await expect(bubble).toBeHidden();
+  await a.page.keyboard.type("/code");
+  await expect(a.page.locator(".slash-item.is-active")).toContainText("Code block");
+  await a.page.keyboard.press("Enter");
+  await a.page.keyboard.type("let answer = 42");
+  await a.page.keyboard.press("Shift+Home");
+  await expect(editor.locator("pre")).toContainText("let answer = 42");
+  await expect(bubble).toBeHidden();
+  // And text is still text.
+  await editor.locator("p").first().click();
+  await a.page.keyboard.press("Shift+Home");
+  await expect(bubble).toBeVisible();
+  await closeAll(a.ctx);
 });

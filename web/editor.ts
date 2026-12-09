@@ -10,16 +10,16 @@ import BubbleMenu from "@tiptap/extension-bubble-menu";
 import { Placeholder } from "@tiptap/extensions";
 import { Extension } from "@tiptap/core";
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from "@tiptap/suggestion";
-import { PluginKey } from "@tiptap/pm/state";
+import { NodeSelection, PluginKey } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import { WebsocketProvider } from "y-websocket";
-import type { Island } from "./app";
+import { navigate, type Island } from "./app";
 import { FRAGMENT, schemaExtensions } from "./editor-schema";
 import { DocMention, EmbeddedView, openEmbedPicker } from "./docrefs";
 import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover, toast, toastError } from "./ui";
 import { pickFiles, refreshAttachments, uploadFile } from "./files";
 import { clamp, filterBlocks, menuKey } from "./logic/menus";
-import { showBubble } from "./logic/bubble";
+import { nodeControls, showBubble, type SelectionFacts } from "./logic/bubble";
 import { typedLink } from "./logic/links";
 
 const LINK_HINT = "A link starts with http://, https:// or mailto:, or is a path in this workspace";
@@ -44,6 +44,8 @@ import iLink from "./icons/link.svg";
 import iChevron from "./icons/chevron-down.svg";
 import iCheck from "./icons/check.svg";
 import iX from "./icons/x.svg";
+import iOpenSource from "./icons/arrow-up-right.svg";
+import iTrash from "./icons/trash-2.svg";
 
 /** Close codes from the server that require a fresh document. */
 const RELOAD_CODES = [4001, 4002];
@@ -382,6 +384,85 @@ function wireBubble(el: HTMLElement, editor: Editor) {
 }
 
 // ---------------------------------------------------------------------------
+// The selection, and the controls of a selected block
+// ---------------------------------------------------------------------------
+
+/** What the toolbars need to know about the selection. */
+function selectionFacts(e: Editor): SelectionFacts {
+  const sel = e.state.selection;
+  return {
+    editable: e.isEditable,
+    from: sel.from,
+    to: sel.to,
+    text: e.state.doc.textBetween(sel.from, sel.to, ""),
+    node: sel instanceof NodeSelection ? sel.node.type.name : null,
+    inCode: e.isActive("codeBlock"),
+  };
+}
+
+/** A second bubble menu: the controls of a selected image or embedded view. */
+const NodeMenu = BubbleMenu.extend({ name: "nodeMenu" });
+
+function nodeMenuElement(): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "node-menu";
+  el.setAttribute("role", "toolbar");
+  el.setAttribute("aria-label", "Selected block");
+  el.innerHTML = `
+    <a class="bubble-btn bubble-btn--text" data-node-open href="#">${iconMarkup(iOpenSource, "icon icon--sm")}<span data-node-open-label>Open</span></a>
+    <span class="bubble-sep"></span>
+    <button type="button" class="bubble-btn bubble-btn--text" data-node-remove>${iconMarkup(iTrash, "icon icon--sm")}<span>Remove</span></button>`;
+  return el;
+}
+
+function wireNodeMenu(el: HTMLElement, editor: Editor) {
+  const open = el.querySelector<HTMLAnchorElement>("[data-node-open]")!;
+  const label = el.querySelector<HTMLElement>("[data-node-open-label]")!;
+  const remove = el.querySelector<HTMLElement>("[data-node-remove]")!;
+  const sync = () => {
+    const sel = editor.state.selection;
+    if (!(sel instanceof NodeSelection)) return;
+    const controls = nodeControls(selectionFacts(editor));
+    remove.hidden = !controls.includes("remove");
+    if (sel.node.type.name === "image") {
+      // The file itself, in a tab of its own.
+      label.textContent = "Open";
+      open.href = String(sel.node.attrs.src ?? "#");
+      open.target = "_blank";
+      open.rel = "noopener";
+    } else {
+      // Where the embedded view lives; known once the view has loaded.
+      label.textContent = "Open source";
+      const dom = editor.view.nodeDOM(sel.from) as HTMLElement | null;
+      open.href = dom?.dataset?.url || "#";
+      open.removeAttribute("target");
+      open.removeAttribute("rel");
+    }
+  };
+  editor.on("selectionUpdate", sync);
+  editor.on("transaction", sync);
+  // The selection stays where it is while the controls are used with the pointer.
+  el.addEventListener("mousedown", (ev) => ev.preventDefault());
+  el.addEventListener("click", (ev) => {
+    const t = ev.target as HTMLElement;
+    if (t.closest("[data-node-remove]")) {
+      ev.preventDefault();
+      if (editor.state.selection instanceof NodeSelection) editor.chain().focus().deleteSelection().run();
+      return;
+    }
+    const link = t.closest<HTMLAnchorElement>("[data-node-open]");
+    if (!link) return;
+    const href = link.getAttribute("href") || "#";
+    if (href === "#") ev.preventDefault();
+    else if (!link.target && !(ev.ctrlKey || ev.metaKey || ev.shiftKey)) {
+      ev.preventDefault();
+      navigate(href);
+    }
+  });
+  sync();
+}
+
+// ---------------------------------------------------------------------------
 // Presence and identity
 // ---------------------------------------------------------------------------
 
@@ -459,6 +540,7 @@ export function mountEditor(host: HTMLElement): Island {
     host.insertBefore(mountPoint, indicator);
 
     const bubble = editable ? bubbleElement() : null;
+    const nodeMenu = editable ? nodeMenuElement() : null;
     editor = new Editor({
       element: mountPoint,
       editable,
@@ -490,7 +572,13 @@ export function mountEditor(host: HTMLElement): Island {
               SlashCommands,
               BubbleMenu.configure({
                 element: bubble,
-                shouldShow: ({ editor: e, from, to }) => showBubble({ editable: e.isEditable, from, to, inCode: e.isActive("codeBlock") }),
+                shouldShow: ({ editor: e }) => showBubble(selectionFacts(e)),
+              }),
+              // A selected image or embedded view has controls of its own instead.
+              NodeMenu.configure({
+                pluginKey: "nodeMenu",
+                element: nodeMenu!,
+                shouldShow: ({ editor: e }) => nodeControls(selectionFacts(e)).length > 0,
               }),
             ]
           : []),
@@ -521,6 +609,7 @@ export function mountEditor(host: HTMLElement): Island {
       },
     });
     if (bubble) wireBubble(bubble, editor);
+    if (nodeMenu) wireNodeMenu(nodeMenu, editor);
 
     provider.on("sync", (synced: boolean) => {
       if (!synced) return;

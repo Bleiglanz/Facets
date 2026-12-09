@@ -434,7 +434,8 @@
 
 .embed.ProseMirror-selectednode {
   border-color: var(--accent);
-  box-shadow: var(--focus-ring);
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--border-width);
 }
 
 .embed__head {

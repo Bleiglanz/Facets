@@ -178,6 +178,8 @@ async function mountEmbed(dom: HTMLElement, id: string): Promise<Island | null> 
   }
   if (!dom.isConnected) return null;
   dom.classList.remove("embed--none");
+  // Where the view lives: the controls of the selected block open it.
+  dom.dataset.url = e.url;
   const title = e.saved ? e.name : e.source_title || "Untitled";
   dom.innerHTML = `
     <div class="embed__head">
@@ -245,7 +247,7 @@ export const EmbeddedView = Node.create({
     return ["div", mergeAttributes({ class: "embed" }, HTMLAttributes)];
   },
   addNodeView() {
-    return ({ node }) => {
+    return ({ node, editor, getPos }) => {
       const dom = document.createElement("div");
       dom.className = "embed";
       dom.contentEditable = "false";
@@ -261,6 +263,11 @@ export const EmbeddedView = Node.create({
       dom.addEventListener("click", (ev) => {
         const t = ev.target as HTMLElement;
         if (t.closest("[data-embed-retry]")) load();
+        // A click on the head (not on a control in it) selects the block as a whole.
+        if (t.closest(".embed__head, .embed__none") && !t.closest("a, button")) {
+          const pos = getPos();
+          if (typeof pos === "number") editor.commands.setNodeSelection(pos);
+        }
         const open = t.closest<HTMLAnchorElement>("[data-embed-open]");
         if (open && !(ev.ctrlKey || ev.metaKey || ev.shiftKey)) {
           ev.preventDefault();

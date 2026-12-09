@@ -122,6 +122,12 @@
   border-top-color: var(--accent);
 }
 
+/* A selected image: an outline, and its own controls (.node-menu). */
+.prose img.ProseMirror-selectednode {
+  outline: var(--focus-ring-width) solid var(--accent);
+  outline-offset: var(--border-width);
+}
+
 .prose ul,
 .prose ol {
   margin-bottom: 0;
@@ -380,6 +386,24 @@
   background: var(--bg-elevated);
   box-shadow: var(--shadow-md);
   z-index: var(--z-popover);
+}
+
+/* The controls of a selected image or embedded view. */
+.node-menu {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border: var(--border-width) solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+  z-index: var(--z-popover);
+}
+
+.bubble-btn.bubble-btn--text {
+  padding: 0 var(--space-2);
+  text-decoration: none;
 }
 
 .bubble-menu__main,
