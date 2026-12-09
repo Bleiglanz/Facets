@@ -3,8 +3,7 @@
 
 use yrs::types::text::TextRef;
 use yrs::types::xml::{Xml, XmlElementPrelim, XmlFragment, XmlOut, XmlTextPrelim};
-use yrs::updates::decoder::Decode;
-use yrs::{Doc, GetString, ReadTxn, StateVector, Transact, Update, XmlFragmentRef};
+use yrs::{Doc, GetString, ReadTxn, StateVector, Transact, XmlFragmentRef};
 
 pub const FRAGMENT: &str = "default";
 
@@ -17,12 +16,14 @@ pub fn fragment(doc: &Doc) -> XmlFragmentRef {
     doc.get_or_insert_xml_fragment(FRAGMENT)
 }
 
-/// A document from a stored state (a v1 update).
-pub fn load(state: &[u8]) -> Result<Doc, yrs::error::Error> {
+/// A document from a stored state (a v1 update). Bytes that are no update are an error.
+pub fn load(state: &[u8]) -> Result<Doc, String> {
+    let update = super::protocol::decode_update(state)?;
     let doc = Doc::new();
     fragment(&doc);
-    let update = Update::decode_v1(state).map_err(yrs::error::Error::from)?;
-    doc.transact_mut().apply_update(update)?;
+    doc.transact_mut()
+        .apply_update(update)
+        .map_err(|e| e.to_string())?;
     Ok(doc)
 }
 
@@ -157,47 +158,5 @@ fn inline_text<T: ReadTxn>(txn: &T, el: &yrs::XmlElementRef) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn text_round_trips_through_paragraphs() {
-        let doc = Doc::new();
-        fill_from_text(&doc, "First line\n\nThird line\n");
-        assert_eq!(projection(&doc), "First line\n\nThird line");
-        let again = load(&encode(&doc)).unwrap();
-        assert_eq!(projection(&again), "First line\n\nThird line");
-        assert_eq!(fragment(&again).len(&again.transact()), 3);
-    }
-
-    #[test]
-    fn references_are_the_ids_of_mentions_and_embeds() {
-        let doc = Doc::new();
-        let frag = fragment(&doc);
-        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
-        {
-            let mut txn = doc.transact_mut();
-            let p = frag.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
-            for id in [a.to_string(), a.to_string(), "not an id".to_string()] {
-                let m = p.push_back(&mut txn, XmlElementPrelim::empty("mention"));
-                m.insert_attribute(&mut txn, "id", id);
-            }
-            let e = frag.push_back(&mut txn, XmlElementPrelim::empty("embeddedView"));
-            e.insert_attribute(&mut txn, "id", b.to_string());
-            let list = frag.push_back(&mut txn, XmlElementPrelim::empty("bulletList"));
-            let item = list.push_back(&mut txn, XmlElementPrelim::empty("listItem"));
-            let p = item.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
-            let m = p.push_back(&mut txn, XmlElementPrelim::empty("mention"));
-            m.insert_attribute(&mut txn, "id", b.to_string());
-        }
-        assert_eq!(references(&doc), (vec![a, b], vec![b]));
-        assert_eq!(projection(&doc), "\n- ");
-    }
-
-    #[test]
-    fn empty_documents_project_to_nothing() {
-        let doc = Doc::new();
-        assert_eq!(projection(&doc), "");
-        assert!(load(b"not an update").is_err());
-    }
-}
+#[path = "doc_tests.rs"]
+mod tests;

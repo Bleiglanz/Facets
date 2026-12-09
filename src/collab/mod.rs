@@ -6,6 +6,7 @@
 //! last connection closes, in a transaction whose principal is the last writer.
 
 pub mod doc;
+pub mod protocol;
 
 use crate::db::{AppError, AppResult, begin_as, finish};
 use crate::shutdown::Shutdown;
@@ -18,10 +19,8 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::{Notify, OnceCell, broadcast, mpsc, oneshot};
 use uuid::Uuid;
-use yrs::sync::{Awareness, AwarenessUpdate, Message, MessageReader, SyncMessage};
-use yrs::updates::decoder::{Decode, DecoderV1};
-use yrs::updates::encoder::Encode;
-use yrs::{ClientID, ReadTxn, Transact, Update};
+use yrs::ClientID;
+use yrs::sync::Awareness;
 
 pub type Key = (Uuid, i32);
 
@@ -424,17 +423,7 @@ pub async fn serve(
     let mut clients: HashSet<ClientID> = HashSet::new();
 
     // Greeting: our state vector (sync step 1) and the current presence.
-    let greeting = {
-        let aw = room.awareness.lock().unwrap();
-        let sv = aw.doc().transact().state_vector();
-        let mut out = vec![Message::Sync(SyncMessage::SyncStep1(sv)).encode_v1()];
-        if let Ok(update) = aw.update()
-            && !update.clients.is_empty()
-        {
-            out.push(Message::Awareness(update).encode_v1());
-        }
-        out
-    };
+    let greeting = protocol::greeting(&room.awareness.lock().unwrap());
     let mut ok = true;
     for m in greeting {
         if sink.send(WsMessage::Binary(m.into())).await.is_err() {
@@ -446,7 +435,7 @@ pub async fn serve(
         tokio::select! {
             incoming = stream.next() => match incoming {
                 Some(Ok(WsMessage::Binary(data))) => {
-                    match handle(&room, id, &data, principal, can_write, &mut clients).await {
+                    match handle(&room, id, &data, principal, can_write, &mut clients) {
                         Ok(replies) => {
                             for r in replies {
                                 if sink.send(WsMessage::Binary(r.into())).await.is_err() {
@@ -491,24 +480,18 @@ pub async fn serve(
     }
 
     // Remove this connection's presence and tell the others.
-    if !clients.is_empty() {
-        let mut aw = room.awareness.lock().unwrap();
-        for c in &clients {
-            aw.remove_state(*c);
-        }
-        if let Ok(update) = aw.update_with_clients(clients.iter().copied()) {
-            let data = Message::Awareness(update).encode_v1();
-            let _ = room.tx.send(Out::Msg {
-                from: id,
-                data: Arc::new(data),
-            });
-        }
+    let farewell = protocol::leave(&mut room.awareness.lock().unwrap(), &clients);
+    if let Some(data) = farewell {
+        let _ = room.tx.send(Out::Msg {
+            from: id,
+            data: Arc::new(data),
+        });
     }
     rooms.leave(&room).await;
 }
 
 /// Handles one binary frame (possibly several messages); returns the direct replies.
-async fn handle(
+fn handle(
     room: &Arc<Room>,
     id: u64,
     data: &[u8],
@@ -516,71 +499,23 @@ async fn handle(
     can_write: bool,
     clients: &mut HashSet<ClientID>,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let mut decoder = DecoderV1::from(data);
-    let mut replies = Vec::new();
-    let mut aw = room.awareness.lock().unwrap();
-    for msg in MessageReader::new(&mut decoder) {
-        match msg.map_err(|e| e.to_string())? {
-            Message::Sync(SyncMessage::SyncStep1(sv)) => {
-                let update = aw.doc().transact().encode_state_as_update_v1(&sv);
-                replies.push(Message::Sync(SyncMessage::SyncStep2(update)).encode_v1());
-            }
-            Message::Sync(SyncMessage::SyncStep2(update))
-            | Message::Sync(SyncMessage::Update(update)) => {
-                if !can_write {
-                    // Read-only connections receive changes but cannot make any.
-                    continue;
-                }
-                let decoded = Update::decode_v1(&update).map_err(|e| e.to_string())?;
-                let changed = {
-                    let mut txn = aw.doc().transact_mut();
-                    txn.apply_update(decoded).map_err(|e| e.to_string())?;
-                    txn.has_changes()
-                };
-                if changed {
-                    {
-                        let mut s = room.state.lock().unwrap();
-                        s.version += 1;
-                        s.last_writer = Some(principal);
-                    }
-                    room.changed.notify_one();
-                    let data = Message::Sync(SyncMessage::Update(update)).encode_v1();
-                    let _ = room.tx.send(Out::Msg {
-                        from: id,
-                        data: Arc::new(data),
-                    });
-                }
-            }
-            Message::Awareness(update) => {
-                remember_clients(&update, clients);
-                aw.apply_update(update.clone()).map_err(|e| e.to_string())?;
-                let data = Message::Awareness(update).encode_v1();
-                // The sender gets its update back, as from the reference server. The
-                // y-websocket client closes a connection on which nothing arrived for 30 s;
-                // its own presence heartbeat (every 15 s) keeps a quiet document connected.
-                replies.push(data.clone());
-                let _ = room.tx.send(Out::Msg {
-                    from: id,
-                    data: Arc::new(data),
-                });
-            }
-            Message::AwarenessQuery => {
-                if let Ok(update) = aw.update() {
-                    replies.push(Message::Awareness(update).encode_v1());
-                }
-            }
-            Message::Auth(_) | Message::Custom(..) => {}
+    let out = {
+        let mut aw = room.awareness.lock().unwrap();
+        protocol::handle_frame(&mut aw, data, can_write, clients)?
+    };
+    if out.changed {
+        {
+            let mut s = room.state.lock().unwrap();
+            s.version += 1;
+            s.last_writer = Some(principal);
         }
+        room.changed.notify_one();
     }
-    Ok(replies)
-}
-
-fn remember_clients(update: &AwarenessUpdate, clients: &mut HashSet<ClientID>) {
-    for (client, entry) in update.clients.iter() {
-        if entry.json.as_ref() == "null" {
-            clients.remove(client);
-        } else {
-            clients.insert(*client);
-        }
+    for data in out.broadcast {
+        let _ = room.tx.send(Out::Msg {
+            from: id,
+            data: Arc::new(data),
+        });
     }
+    Ok(out.replies)
 }
