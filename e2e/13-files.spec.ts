@@ -168,7 +168,7 @@ test("a File column takes an upload in the grid and shows it as a chip with a th
   const cell = gridCell(a.page, "Invoice 7", scan);
   await cell.click();
   const pop = a.page.locator(".relation-popover");
-  await expect(pop).toContainText("No files attached to this row yet");
+  await expect(pop).toContainText("No files yet");
   const chooser = a.page.waitForEvent("filechooser");
   await pop.locator("[data-upload]").click();
   await (await chooser).setFiles({ name: "scan.png", mimeType: "image/png", buffer: PNG });

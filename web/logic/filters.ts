@@ -9,6 +9,9 @@ export interface FilterColumn {
   name: string;
   kind: string;
   file?: boolean;
+  /** A relation to people, and the name of the table a relation leads to (for its picker). */
+  people?: boolean;
+  target_name?: string | null;
   /** The values a text column is limited to; for the state, the names of the states. */
   choices?: string[];
 }

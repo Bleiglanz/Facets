@@ -282,6 +282,7 @@ function relationEditor(table: string, col: Column): EditorFn {
         (v) => success(v),
         () => cancel(cell.getValue()),
         col.file ? { row: String((cell.getRow().getData() as { id: string }).id) } : null,
+        { people: col.people, targetName: col.target_name },
       );
     });
     return holder;

@@ -111,7 +111,7 @@ export function openFilterPopover(
       openRelationPicker(pick, source, current().id as number, null, (v) => {
         relationPick = v;
         pick.textContent = v ? v.title || "Untitled" : "Empty";
-      });
+      }, undefined, null, { people: current().people, targetName: current().target_name });
     }
   });
   pop.addEventListener("keydown", (ev) => {

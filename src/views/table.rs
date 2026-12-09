@@ -138,7 +138,7 @@ fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
                 @let rel = row.relations.get(c.id.to_string());
                 @let rid = rel.and_then(|r| r.get("id")).and_then(Value::as_str);
                 @let access = rel.and_then(|r| r.get("access")).and_then(Value::as_bool);
-                div class="relation-picker" data-relation data-col=(c.id) data-target=[c.target.map(|t| t.to_string())] data-file-col[c.file] {
+                div class="relation-picker" data-relation data-col=(c.id) data-target=[c.target.map(|t| t.to_string())] data-target-name=[c.target_name.as_deref()] data-file-col[c.file] data-people[c.people] {
                     button type="button" class="relation-picker__value" disabled[!can_write] aria-label=(c.name)
                         data-value=[rid]
                         data-title=[rel.and_then(|r| r.get("title")).and_then(Value::as_str)]

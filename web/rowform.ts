@@ -259,7 +259,8 @@ export function initRowFormEvents() {
       const fresh = await patch(form, { [picker.dataset.col!]: v?.id ?? null });
       if (fresh) fill(form, fresh);
       btn.focus();
-    }, () => btn.focus(), picker.hasAttribute("data-file-col") ? { row: form.dataset.row! } : null);
+    }, () => btn.focus(), picker.hasAttribute("data-file-col") ? { row: form.dataset.row! } : null,
+    { people: picker.hasAttribute("data-people"), targetName: picker.dataset.targetName });
   });
 
   onLive((e) => {

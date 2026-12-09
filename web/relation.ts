@@ -38,14 +38,15 @@ export function openRelationPicker(
   onPick: (v: RelationValue | null) => void,
   onClose: () => void = () => {},
   file: FileCell | null = null,
+  what: { people?: boolean; targetName?: string | null } = {},
 ) {
   closeRelationPicker();
   const el = document.createElement("div");
   el.className = "popover relation-popover";
   el.setAttribute("role", "dialog");
-  el.setAttribute("aria-label", file ? "Choose a file" : "Choose a row");
+  el.setAttribute("aria-label", file ? "Choose a file" : what.people ? "Choose a person" : "Choose a row");
   el.innerHTML = `
-    <input class="input input--sm" type="search" placeholder="Search…" aria-label="${file ? "Search files of this row" : "Search rows"}" autocomplete="off">
+    <input class="input input--sm" type="search" placeholder="Search…" aria-label="${file ? "Search files of this row" : what.people ? "Search people" : "Search rows"}" autocomplete="off">
     <div class="relation-popover__list" role="listbox"></div>`;
   document.body.appendChild(el);
   const input = el.querySelector<HTMLInputElement>("input")!;
@@ -119,7 +120,8 @@ export function openRelationPicker(
           data-id="${r.id}" data-title="${escapeHtml(r.title)}">${escapeHtml(r.title || "Untitled")}</button>`;
       }
       if (!rows.length) {
-        html += `<div class="relation-popover__status">${emptyText(file ? "file" : "relation", input.value)}</div>`;
+        const t = emptyParts(pickerKind({ file: !!file, people: what.people }), input.value, what.targetName);
+        html += `<div class="relation-popover__status">${escapeHtml(t.before)}${t.name ? `<em>${escapeHtml(t.name)}</em>` : ""}${escapeHtml(t.after)}</div>`;
       }
       list.innerHTML = html;
       const selected = options().findIndex((o) => o.classList.contains("is-selected"));
@@ -172,7 +174,7 @@ export function openRelationPicker(
 // ---------------------------------------------------------------------------
 
 export { formatDate, formatTimestamp, toLocalInput } from "./logic/cells";
-import { emptyText } from "./logic/pickertext";
+import { emptyParts, pickerKind } from "./logic/pickertext";
 
 export function relationChip(v: RelationValue | null, target: string | null, file = false): string {
   if (!v) return "";

@@ -2,7 +2,7 @@
 // link rule of section 3, each from the user's side.
 
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { ADA, BOB, baseURL, closeAll, ensureUsers, homeId, login, makeTable, session } from "./helpers";
+import { ADA, BOB, addRow, baseURL, closeAll, ensureUsers, gridCell, homeId, login, makeTable, session } from "./helpers";
 
 test.beforeAll(ensureUsers);
 
@@ -357,5 +357,57 @@ test("defect 1.4: the formatting toolbar belongs to selected text; a selected im
   await editor.locator("p").first().click();
   await a.page.keyboard.press("Shift+Home");
   await expect(bubble).toBeVisible();
+  await closeAll(a.ctx);
+});
+
+// --- Defect 1.5 ---------------------------------------------------------------------
+
+test("defect 1.5: an empty picker says what is missing: people, rows of the named table, files", async ({ browser }) => {
+  const a = await session(browser, ADA);
+  const run = Date.now().toString(36);
+  const headers = { Origin: baseURL() };
+  const target = await makeTable(a.page, `Customers ${run}`);
+  const t = await makeTable(a.page, `Orders ${run}`, [{ name: "Customer", kind: "relation", target: target.id }]);
+  await addRow(a.page, t, { Name: "Order 1" });
+  await a.page.goto(`/t/${t.id}`);
+  // A File column, made in the dialog.
+  await a.page.locator("button[aria-label='Add a column']").click();
+  const dialog = a.page.locator("dialog[open]");
+  await dialog.locator("#col-name").fill("Scan");
+  await dialog.locator(".kind-option:has-text('File')").click();
+  await dialog.locator("button[type=submit]").click();
+  await expect(dialog).toHaveCount(0);
+  const schema = await (await a.page.request.get(`/api/tables/${t.id}/schema`)).json();
+  t.cols["Scan"] = schema.columns.find((c: { name: string }) => c.name === "Scan").id;
+  const pop = a.page.locator(".relation-popover");
+  const status = pop.locator(".relation-popover__status");
+  const cell = (col: number) => gridCell(a.page, "Order 1", col);
+
+  // Rows: the table is named, in italics; a search that finds nothing says so.
+  await cell(t.cols["Customer"]).click();
+  await expect(status).toHaveText(`No rows in Customers ${run} yet`);
+  await expect(status.locator("em")).toHaveText(`Customers ${run}`);
+  await pop.locator("input").fill("zzz");
+  await expect(status).toHaveText("No matching rows");
+  await a.page.keyboard.press("Escape");
+  await expect(pop).toHaveCount(0);
+
+  // Files.
+  await cell(t.cols["Scan"]).click();
+  await expect(status).toHaveText("No files yet");
+  await pop.locator("input").fill("zzz");
+  await expect(status).toHaveText("No matching files");
+  await a.page.keyboard.press("Escape");
+  await expect(pop).toHaveCount(0);
+
+  // People: the assignee of a ticket.
+  await a.page.goto(`/s/${t.home}?tab=tickets`);
+  await a.page.locator(".viewbar [data-new-ticket]").click();
+  const panel = a.page.locator("#panel-root .panel");
+  await expect(panel).toBeVisible();
+  await panel.locator(`.props .prop-name:has-text("Assignee") + .prop-value .relation-picker__value`).click();
+  await expect(pop.locator(".relation-option").first()).toBeVisible();
+  await pop.locator("input").fill("zzz-nobody");
+  await expect(status).toHaveText("No matching people");
   await closeAll(a.ctx);
 });
