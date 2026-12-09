@@ -2,6 +2,7 @@
 // Enter to open, Esc to close. An empty query lists recently changed objects.
 
 import { $$, iconMarkup } from "./ui";
+import { TYPES, enterTarget, groups, moveSelection, openHow, ownClick, resultCount, resultsUrl, type Entry } from "./logic/palette";
 import iSearch from "./icons/search.svg";
 import iEnter from "./icons/corner-down-left.svg";
 import iUp from "./icons/arrow-up.svg";
@@ -15,25 +16,14 @@ let timer = 0;
 /** The type filter: a facet name, or "" for everything. */
 let kind = "";
 
-const TYPES: [string, string][] = [
-  ["", "All"],
-  ["document", "Documents"],
-  ["ticket", "Tickets"],
-  ["message", "Messages"],
-  ["channel", "Channels"],
-  ["file", "Files"],
-  ["datatable", "Tables"],
-  ["space", "Spaces"],
-];
-
 function items(): HTMLAnchorElement[] {
   return dialog ? $$<HTMLAnchorElement>(".palette__item", dialog) : [];
 }
 
 function select(i: number) {
   const all = items();
-  if (!all.length) return;
-  const n = (i + all.length) % all.length;
+  if (!all.length || i < 0) return;
+  const n = Math.min(i, all.length - 1);
   all.forEach((a, k) => a.setAttribute("aria-selected", k === n ? "true" : "false"));
   const input = dialog!.querySelector<HTMLInputElement>(".palette__input")!;
   input.setAttribute("aria-activedescendant", all[n].id);
@@ -49,7 +39,7 @@ async function load(q: string) {
   const results = dialog!.querySelector<HTMLElement>(".palette__results")!;
   results.setAttribute("aria-busy", "true");
   try {
-    const res = await fetch(`/ui/palette?q=${encodeURIComponent(q)}&type=${kind}`, { credentials: "same-origin" });
+    const res = await fetch(resultsUrl(q, kind), { credentials: "same-origin" });
     if (my !== seq || !dialog) return;
     if (res.status === 401) {
       location.href = "/login?next=" + encodeURIComponent(location.pathname);
@@ -64,17 +54,22 @@ async function load(q: string) {
   } finally {
     results.removeAttribute("aria-busy");
   }
-  if (items().length) select(0);
+  // The list as the server grouped it: headings, and the results under each.
+  const entries: Entry[] = $$<HTMLElement>(".palette__section, .palette__item", results).map((el) =>
+    el.matches(".palette__item") ? { id: el.id, facet: el.dataset.facet } : { heading: el.textContent?.trim() ?? "" },
+  );
+  if (resultCount(groups(entries))) select(0);
 }
 
 function open(a: HTMLAnchorElement, newTab: boolean) {
-  if (newTab) {
+  const how = openHow(a.dataset.facet, newTab);
+  if (how === "tab") {
     window.open(a.href, "_blank", "noopener");
     return;
   }
   dialog?.close();
   // A message's address redirects to its page at the message: a full navigation.
-  if (a.dataset.facet === "message") location.href = a.href;
+  if (how === "full") location.href = a.href;
   else go(a.getAttribute("href")!);
 }
 
@@ -119,13 +114,13 @@ export function openPalette(navigate: (url: string) => void) {
   input.addEventListener("keydown", (ev) => {
     if (ev.key === "ArrowDown") {
       ev.preventDefault();
-      select(current() + 1);
+      select(moveSelection(current(), items().length, 1));
     } else if (ev.key === "ArrowUp") {
       ev.preventDefault();
-      select(current() - 1);
+      select(moveSelection(current(), items().length, -1));
     } else if (ev.key === "Enter") {
       ev.preventDefault();
-      const a = items()[Math.max(0, current())];
+      const a = items()[enterTarget(current(), items().length)];
       if (a) open(a, ev.ctrlKey || ev.metaKey);
     }
   });
@@ -144,7 +139,7 @@ export function openPalette(navigate: (url: string) => void) {
       return;
     }
     const a = (ev.target as HTMLElement).closest<HTMLAnchorElement>(".palette__item");
-    if (a && !(ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button !== 0)) {
+    if (a && ownClick(ev)) {
       ev.preventDefault();
       open(a, false);
     }
