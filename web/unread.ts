@@ -84,6 +84,8 @@ export function applyUnread() {
 }
 
 async function refresh() {
+  // The login page loads this script too; nobody is signed in there and there is no sidebar.
+  if (!me()) return;
   try {
     const [unread, dms] = await Promise.all([
       fetch("/ui/unread", { credentials: "same-origin", headers: { Accept: "application/json" } }),

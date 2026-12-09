@@ -1,6 +1,19 @@
 import { expect, test } from "@playwright/test";
 import { ADA, BOB, MASTER, login } from "./helpers";
 
+test("the login page asks the server for nothing it would be refused", async ({ page }) => {
+  const refused: string[] = [];
+  page.on("response", (r) => {
+    if (r.status() >= 400) refused.push(`${r.status()} ${new URL(r.url()).pathname}`);
+  });
+  await page.goto("/login");
+  await expect(page.locator("input[name=username]")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  // The unread counts are fetched a moment after the page starts.
+  await page.waitForTimeout(600);
+  expect(refused).toEqual([]);
+});
+
 test("master signs in, creates two users and signs out", async ({ page }) => {
   await login(page, MASTER);
   await page.locator(".user-button").click();
