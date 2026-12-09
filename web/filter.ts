@@ -1,94 +1,19 @@
 // Filters of a row source: the conditions each kind of column has, the popover that adds
 // one, and the chip that shows one. Shared by the grid and the other view renderers.
 
-import { closeDatePicker, attachDatePicker, parseTyped } from "./datepicker";
+import { closeDatePicker, attachDatePicker } from "./datepicker";
+import { OPS, buildFilter, chipText, filtersFromConfig, filtersToConfig, stateColumn, valueControl, type Filter, type FilterColumn } from "./logic/filters";
 import { openRelationPicker, type RelationValue } from "./relation";
 import { $$, escapeHtml, iconMarkup, positionPopover } from "./ui";
 import iX from "./icons/x.svg";
 
-/** A column of the catalog, or the pseudo-column "state". */
-export interface FilterColumn {
-  id: number | "state";
-  name: string;
-  kind: string;
-  file?: boolean;
-  /** The values a text column is limited to; for the state, the names of the states. */
-  choices?: string[];
-}
-
-export interface Filter {
-  col: number | "state";
-  op: string;
-  value?: unknown;
-  value2?: unknown;
-  /** What a relation filter shows for its value. */
-  label?: string;
-}
-
-export const OPS: Record<string, [string, string][]> = {
-  text: [["contains", "contains"], ["equals", "is"], ["empty", "is empty"]],
-  richtext: [["contains", "contains"], ["empty", "is empty"]],
-  integer: [["=", "="], ["<", "<"], [">", ">"], ["between", "between"]],
-  numeric: [["=", "="], ["<", "<"], [">", ">"], ["between", "between"]],
-  date: [["=", "is"], ["<", "before"], [">", "after"], ["between", "between"]],
-  timestamp: [["<", "before"], [">", "after"], ["between", "between"]],
-  boolean: [["is", "is"]],
-  relation: [["is", "is"]],
-  state: [["is", "is"], ["is_not", "is not"]],
-};
-
-/** The pseudo-column for the workflow state, when the source has one. */
-export function stateColumn(states: { name: string }[] | undefined): FilterColumn[] {
-  return states?.length ? [{ id: "state", name: "State", kind: "state", choices: states.map((s) => s.name) }] : [];
-}
-
-/** Filters as they are written in a view's configuration, and back. */
-export function filtersToConfig(filters: Filter[]): Record<string, unknown>[] {
-  return filters.map((f) => {
-    const o: Record<string, unknown> = { column: f.col, op: f.op };
-    if (f.value !== undefined && f.value !== null) o.value = f.value;
-    if (f.value2 !== undefined && f.value2 !== null) o.value2 = f.value2;
-    if (f.label) o.label = f.label;
-    return o;
-  });
-}
-
-export function filtersFromConfig(raw: unknown): Filter[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((f: any) => ({ col: f.column ?? f.col, op: f.op, value: f.value, value2: f.value2, label: f.label }));
-}
+export { OPS, filtersFromConfig, filtersToConfig, stateColumn, type Filter, type FilterColumn };
 
 export function filterChip(f: Filter, i: number, columns: FilterColumn[], removable = true): string {
-  const c = columns.find((x) => x.id === f.col);
-  if (!c) return "";
-  const op = OPS[c.kind]?.find((o) => o[0] === f.op)?.[1] ?? f.op;
-  let val = "";
-  if (f.op === "between") val = `${f.value ?? ""} – ${f.value2 ?? ""}`;
-  else if (f.op !== "empty") {
-    if (c.kind === "relation") val = f.label ?? (f.value ? "a row" : "empty");
-    else if (c.kind === "boolean") val = f.value ? "checked" : "unchecked";
-    else val = String(f.value ?? "");
-  }
-  return `<span class="chip chip--filter">${escapeHtml(c.name)} <span class="faint">${escapeHtml(op)}</span> ${escapeHtml(val)}
+  const chip = chipText(f, columns);
+  if (!chip) return "";
+  return `<span class="chip chip--filter">${escapeHtml(chip.name)} <span class="faint">${escapeHtml(chip.op)}</span> ${escapeHtml(chip.value)}
     ${removable ? `<button type="button" class="chip__remove" data-unfilter="${i}" aria-label="Remove filter">${iconMarkup(iX, "icon icon--sm")}</button>` : ""}</span>`;
-}
-
-/** The typed value of a filter field, as the API takes it. */
-function typedValue(c: FilterColumn, v: unknown): unknown {
-  if (v == null || v === "") return null;
-  switch (c.kind) {
-    case "integer":
-    case "numeric": {
-      const n = Number(v);
-      return Number.isFinite(n) ? n : null;
-    }
-    case "timestamp": {
-      const d = new Date(String(v));
-      return Number.isNaN(d.getTime()) ? null : d.toISOString();
-    }
-    default:
-      return v;
-  }
 }
 
 /**
@@ -145,16 +70,17 @@ export function openFilterPopover(
     const c = current();
     const op = opSel.value;
     relationPick = null;
-    if (op === "empty") values.innerHTML = "";
-    else if (c.kind === "boolean")
+    const control = valueControl(c, op);
+    if (control === "none") values.innerHTML = "";
+    else if (control === "boolean")
       values.innerHTML = `<select class="select select--sm" name="value" aria-label="Value"><option value="true">Checked</option><option value="false">Unchecked</option></select>`;
-    else if (c.kind === "state" || (c.kind === "text" && c.choices?.length && op === "equals"))
+    else if (control === "choice")
       values.innerHTML = `<select class="select select--sm filter-choice" name="value" aria-label="Value">${(c.choices ?? [])
         .map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`)
         .join("")}</select>`;
-    else if (c.kind === "relation")
+    else if (control === "relation")
       values.innerHTML = `<button type="button" class="btn btn--secondary btn--sm filter-relation" data-pick>Choose…</button>`;
-    else if (op === "between") values.innerHTML = inputFor(c, "value") + `<span class="faint">and</span>` + inputFor(c, "value2");
+    else if (control === "between") values.innerHTML = inputFor(c, "value") + `<span class="faint">and</span>` + inputFor(c, "value2");
     else values.innerHTML = inputFor(c, "value");
     for (const input of $$<HTMLInputElement>("[data-picker]", values)) {
       // Enter applies the filter, as in the other value fields.
@@ -198,29 +124,16 @@ export function openFilterPopover(
   pop.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const c = current();
-    const f: Filter = { col: c.id, op: opSel.value };
     const fd = new FormData(pop);
-    const v = fd.get("value");
-    const v2 = fd.get("value2");
-    if (c.kind === "boolean") f.value = v === "true";
-    else if (c.kind === "state") f.value = String(v ?? "");
-    else if (c.kind === "relation") {
-      f.value = relationPick?.id ?? null;
-      f.label = relationPick ? relationPick.title || "Untitled" : "empty";
-    } else if (f.op !== "empty") {
+    const built = buildFilter(c, opSel.value, { value: fd.get("value"), value2: fd.get("value2"), relation: relationPick });
+    if ("missing" in built) {
       // Dates are typed or picked as text; anything that is not a date is refused here.
-      const typed = (x: FormDataEntryValue | null) =>
-        c.kind === "date" || c.kind === "timestamp" ? (parseTyped(String(x ?? ""), c.kind === "timestamp") ?? null) : x;
-      f.value = typedValue(c, typed(v));
-      if (f.op === "between") f.value2 = typedValue(c, typed(v2));
-      const inputs = $$<HTMLInputElement>("input", values);
-      const missing = f.value == null ? inputs[0] : f.op === "between" && f.value2 == null ? inputs[1] : null;
-      if (f.value == null || (f.op === "between" && f.value2 == null)) {
-        if (missing?.dataset.picker) missing.setAttribute("aria-invalid", "true");
-        missing?.focus();
-        return;
-      }
+      const missing = $$<HTMLInputElement>("input", values)[built.missing];
+      if (missing?.dataset.picker) missing.setAttribute("aria-invalid", "true");
+      missing?.focus();
+      return;
     }
+    const f: Filter = built.filter;
     close();
     apply(f);
   });
