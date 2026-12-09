@@ -26,7 +26,12 @@ pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 25 * 1024 * 1024;
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+        Self::from_vars(|k| std::env::var(k).ok())
+    }
+
+    /// The configuration from any source of variables; unset and blank are the same.
+    pub fn from_vars(get: impl Fn(&str) -> Option<String>) -> Result<Self> {
+        let var = |k: &str| get(k).filter(|v| !v.trim().is_empty());
         let database_url = var("DATABASE_URL").context("DATABASE_URL is not set")?;
         let public_url = var("PUBLIC_URL").unwrap_or_else(|| "http://localhost:8080".into());
         let log_json = match var("LOG_FORMAT").as_deref() {

@@ -3,6 +3,7 @@
 pub mod middleware;
 pub mod password;
 pub mod ratelimit;
+pub mod rules;
 pub mod session;
 
 pub use middleware::CurrentUser;

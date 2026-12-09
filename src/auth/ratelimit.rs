@@ -15,26 +15,41 @@ pub struct LoginLimiter {
 }
 
 impl LoginLimiter {
-    /// Seconds until another attempt is allowed, or None when allowed now.
+    /// Time until another attempt is allowed, or None when allowed now.
     pub fn blocked_for(&self, user: &str, ip: IpAddr) -> Option<Duration> {
+        self.blocked_for_at(user, ip, Instant::now())
+    }
+
+    pub fn record_failure(&self, user: &str, ip: IpAddr) {
+        self.record_failure_at(user, ip, Instant::now())
+    }
+
+    /// Drops entries whose window has passed.
+    pub fn sweep(&self) {
+        self.sweep_at(Instant::now())
+    }
+
+    /// `blocked_for` with the clock given.
+    pub fn blocked_for_at(&self, user: &str, ip: IpAddr, now: Instant) -> Option<Duration> {
         let mut map = self.failures.lock().unwrap();
         let key = (user.to_lowercase(), ip);
         let list = map.get_mut(&key)?;
-        let now = Instant::now();
-        list.retain(|t| now.duration_since(*t) < WINDOW);
+        list.retain(|t| now.saturating_duration_since(*t) < WINDOW);
         if list.len() >= MAX_FAILURES {
-            let oldest = list.iter().min().copied()?;
-            Some(WINDOW.saturating_sub(now.duration_since(oldest)))
+            // The attempt that opens the gate again is the one that leaves fewer than
+            // the maximum inside the window.
+            let mut times = list.clone();
+            times.sort_unstable();
+            let decisive = times[times.len() - MAX_FAILURES];
+            Some(WINDOW.saturating_sub(now.saturating_duration_since(decisive)))
         } else {
             None
         }
     }
 
-    pub fn record_failure(&self, user: &str, ip: IpAddr) {
+    pub fn record_failure_at(&self, user: &str, ip: IpAddr, now: Instant) {
         let mut map = self.failures.lock().unwrap();
-        map.entry((user.to_lowercase(), ip))
-            .or_default()
-            .push(Instant::now());
+        map.entry((user.to_lowercase(), ip)).or_default().push(now);
     }
 
     pub fn clear(&self, user: &str, ip: IpAddr) {
@@ -44,30 +59,23 @@ impl LoginLimiter {
             .remove(&(user.to_lowercase(), ip));
     }
 
-    /// Drops entries whose window has passed.
-    pub fn sweep(&self) {
-        let now = Instant::now();
+    pub fn sweep_at(&self, now: Instant) {
         self.failures.lock().unwrap().retain(|_, list| {
-            list.retain(|t| now.duration_since(*t) < WINDOW);
+            list.retain(|t| now.saturating_duration_since(*t) < WINDOW);
             !list.is_empty()
         });
+    }
+
+    /// How many keys are remembered.
+    pub fn len(&self) -> usize {
+        self.failures.lock().unwrap().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blocks_after_five_failures() {
-        let l = LoginLimiter::default();
-        let ip: IpAddr = "127.0.0.1".parse().unwrap();
-        for _ in 0..4 {
-            l.record_failure("Ada", ip);
-        }
-        assert!(l.blocked_for("ada", ip).is_none());
-        l.record_failure("ada", ip);
-        assert!(l.blocked_for("ADA", ip).is_some());
-        assert!(l.blocked_for("ada", "10.0.0.1".parse().unwrap()).is_none());
-    }
-}
+#[path = "ratelimit_tests.rs"]
+mod tests;

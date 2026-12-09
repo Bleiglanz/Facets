@@ -4,3 +4,8 @@ src/model/content.rs
 src/model/viewspec.rs
 src/model/rowsql.rs
 src/views/message_html.rs
+src/collab/doc.rs
+src/collab/protocol.rs
+src/model/filemeta.rs
+src/auth/rules.rs
+src/auth/ratelimit.rs

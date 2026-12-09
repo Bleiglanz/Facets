@@ -2,6 +2,7 @@
 
 use super::{Hx, frame};
 use crate::auth::middleware::{removal_cookie, session_cookie};
+use crate::auth::rules::{self, safe_next};
 use crate::auth::{CurrentUser, password, session};
 use crate::db::{AppError, AppResult, Db};
 use crate::server::AppState;
@@ -21,28 +22,10 @@ pub struct NextQuery {
     next: String,
 }
 
-/// Only local paths are followed after login.
-fn safe_next(next: &str) -> &str {
-    if next.starts_with('/') && !next.starts_with("//") && !next.starts_with("/\\") {
-        next
-    } else {
-        "/"
-    }
-}
-
-/// The client address. Behind a local reverse proxy (peer on loopback), the last
-/// X-Forwarded-For entry, which the proxy appended, is the client.
+/// The client address of a request (see `rules::client_ip`).
 pub fn client_ip(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
-    if peer.ip().is_loopback()
-        && let Some(ip) = headers
-            .get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.rsplit(',').next())
-            .and_then(|v| v.trim().parse().ok())
-    {
-        return ip;
-    }
-    peer.ip()
+    let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+    rules::client_ip(peer, forwarded)
 }
 
 pub async fn login_page(

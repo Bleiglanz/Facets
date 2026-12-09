@@ -1,16 +1,16 @@
 //! Request middleware: request id, security headers, CSRF origin check, sessions with the
 //! per-request transaction.
 
-use super::session;
+use super::{rules, session};
 use crate::db::{self, AppError, ErrorMarker, TxSlot};
 use crate::server::AppState;
 use axum::extract::{FromRequestParts, Request, State};
+use axum::http::StatusCode;
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::request::Parts;
-use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
-use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use axum_extra::extract::cookie::{Cookie, CookieJar};
 use uuid::Uuid;
 
 /// The signed-in principal of a request.
@@ -103,20 +103,21 @@ pub async fn security_headers(State(st): State<AppState>, req: Request, next: Ne
 
 /// True when the request's Origin (or, without one, its Referer) is the public origin.
 pub fn origin_ok(headers: &HeaderMap, public_url: &str) -> bool {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        return origin.eq_ignore_ascii_case(public_url);
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    // A header that is present but not text is a malformed value, not a missing one.
+    if headers.contains_key(header::ORIGIN) && text(header::ORIGIN).is_none() {
+        return false;
     }
-    if let Some(referer) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) {
-        return crate::config::normalize_origin(referer)
-            .is_ok_and(|o| o.eq_ignore_ascii_case(public_url));
-    }
-    false
+    rules::origin_ok(text(header::ORIGIN), text(header::REFERER), public_url)
 }
 
 /// CSRF: every state-changing request (anything but GET/HEAD) must come from the public origin.
 pub async fn csrf(State(st): State<AppState>, req: Request, next: Next) -> Response {
-    let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
-    if !safe && !origin_ok(req.headers(), &st.cfg.public_url) {
+    if !rules::is_safe(req.method()) && !origin_ok(req.headers(), &st.cfg.public_url) {
         return AppError::Forbidden.into_response();
     }
     next.run(req).await
@@ -124,65 +125,33 @@ pub async fn csrf(State(st): State<AppState>, req: Request, next: Next) -> Respo
 
 /// How a request without a valid session is answered.
 fn unauthenticated(req: &Request) -> Response {
-    let path = req.uri().path();
-    let is_api = path.starts_with("/ui/")
-        || path.starts_with("/api/")
-        || path.starts_with("/events")
-        || path.starts_with("/ws/")
-        || req.headers().contains_key("hx-request");
-    if is_api || req.method() != Method::GET {
-        let mut res = AppError::Unauthorized.into_response();
-        if req.headers().contains_key("hx-request") {
-            res.headers_mut()
-                .insert("hx-redirect", HeaderValue::from_static("/login"));
-        }
-        return res;
-    }
-    let next = req
+    let target = req
         .uri()
         .path_and_query()
         .map(|p| p.as_str())
         .unwrap_or("/");
-    let target = if next == "/" {
-        "/login".to_string()
-    } else {
-        format!("/login?next={}", urlencode(next))
-    };
-    Redirect::to(&target).into_response()
+    let hx = req.headers().contains_key("hx-request");
+    match rules::unauthenticated(req.method(), target, hx) {
+        rules::Unauthenticated::Status { hx_redirect } => {
+            let mut res = AppError::Unauthorized.into_response();
+            if hx_redirect {
+                res.headers_mut()
+                    .insert("hx-redirect", HeaderValue::from_static("/login"));
+            }
+            res
+        }
+        rules::Unauthenticated::Redirect(to) => Redirect::to(&to).into_response(),
+    }
 }
 
-pub fn urlencode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
+pub use rules::urlencode;
 
 pub fn session_cookie(token: String, st: &AppState) -> Cookie<'static> {
-    Cookie::build((session::COOKIE, token))
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .path("/")
-        .secure(st.cfg.secure_cookies())
-        .max_age(time::Duration::days(st.cfg.session_ttl_days))
-        .build()
+    rules::session_cookie(token, st.cfg.secure_cookies(), st.cfg.session_ttl_days)
 }
 
 pub fn removal_cookie(st: &AppState) -> Cookie<'static> {
-    let mut c = Cookie::build((session::COOKIE, ""))
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .path("/")
-        .secure(st.cfg.secure_cookies())
-        .build();
-    c.make_removal();
-    c
+    rules::removal_cookie(st.cfg.secure_cookies())
 }
 
 /// Resolves the session, begins the request transaction with the principal set, runs the
@@ -277,30 +246,4 @@ pub async fn require_session(
         res.headers_mut().append(header::SET_COOKIE, v);
     }
     res
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn origin_check() {
-        let mut h = HeaderMap::new();
-        assert!(!origin_ok(&h, "http://localhost:8080"));
-        h.insert(
-            header::REFERER,
-            HeaderValue::from_static("http://localhost:8080/d/1"),
-        );
-        assert!(origin_ok(&h, "http://localhost:8080"));
-        h.insert(
-            header::ORIGIN,
-            HeaderValue::from_static("http://evil.example"),
-        );
-        assert!(!origin_ok(&h, "http://localhost:8080"));
-    }
-
-    #[test]
-    fn url_encoding() {
-        assert_eq!(urlencode("/d/1?x=a b"), "/d/1%3Fx%3Da%20b");
-    }
 }
