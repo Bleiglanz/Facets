@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Proves the build (implementation.md section 14). Stops at the first failure; prints
+# Proves the build (implementation.md section 14, implementation3.md section 7). Stops at the first failure; prints
 # VERIFY OK as its last line only if every step passed.
 #
 # Needs TEST_ADMIN_URL: a superuser connection to PostgreSQL 18 (scripts/dev-db.sh starts
@@ -8,19 +8,35 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 export TEST_ADMIN_URL="${TEST_ADMIN_URL:-postgres://postgres@127.0.0.1:5455/postgres}"
+# Minimum line coverage of the Rust logic modules, in percent.
+RUST_COVERAGE_MIN=0
 step() { printf '\n==> %s\n' "$*"; }
 
-step "1. cargo fmt --check"
+# The two unit stages need no database, no network socket and no browser. Each prints its
+# number of tests, its time and its line coverage, and fails below the coverage minimum
+# (implementation3.md section 7).
+step "1. unit-rust: cargo llvm-cov --lib"
+if ! cargo llvm-cov --version >/dev/null 2>&1; then
+  echo "cargo-llvm-cov is missing: cargo install cargo-llvm-cov && rustup component add llvm-tools-preview"
+  exit 1
+fi
+cargo llvm-cov --lib --json --summary-only --output-path target/llvm-cov-summary.json
+node scripts/coverage-rust.mjs target/llvm-cov-summary.json scripts/coverage-rust.txt "$RUST_COVERAGE_MIN"
+
+step "2. unit-web: npm ci && npm run unit"
+npm ci --no-audit --no-fund
+npm run unit
+
+step "3. cargo fmt --check"
 cargo fmt --check
 
-step "2. cargo clippy --all-targets -- -D warnings"
+step "4. cargo clippy --all-targets -- -D warnings"
 cargo clippy --all-targets -- -D warnings
 
-step "3. npm ci && npm run build"
-npm ci --no-audit --no-fund
+step "5. npm run build"
 npm run build
 
-step "4. fresh database, facets migrate, sql/99_smoke.sql"
+step "6. fresh database, facets migrate, sql/99_smoke.sql"
 DB=facets_verify
 mapfile -t URLS < <(scripts/fresh-db.sh "$DB")
 export "${URLS[@]}"
@@ -32,17 +48,17 @@ echo "$SMOKE" | tail -n 3
 echo "$SMOKE" | grep -q "all checks passed" || { echo "smoke test did not report 'all checks passed'"; exit 1; }
 unset DATABASE_URL MIGRATE_DATABASE_URL
 
-step "5. cargo test"
+step "7. cargo test"
 cargo test --no-fail-fast
 
-step "6. npm run e2e"
+step "8. npm run e2e"
 if npx playwright --version >/dev/null 2>&1 && npx playwright install chromium >/dev/null 2>&1; then
   npm run e2e
 else
   echo "E2E SKIPPED: Playwright Chromium could not be installed in this environment"
 fi
 
-step "7. container build"
+step "9. container build"
 if command -v docker >/dev/null 2>&1; then
   docker build -f deploy/Dockerfile -t facets:verify .
 elif command -v podman >/dev/null 2>&1; then

@@ -6,8 +6,8 @@ A self-hosted team workspace: spaces, collaboratively edited documents and datab
 tables on one data model. Rust (Axum, maud, htmx, sqlx) on PostgreSQL 18, with two browser
 islands: Tiptap for rich text and Tabulator for the grid.
 
-**`implementation.md` and `implementation2.md` are the specification. Read both
-completely, and read every file in `sql/`, before writing code.** This file holds only the rules that apply at all times.
+**`implementation.md`, `implementation2.md` and `implementation3.md` are the specification.
+Read all three completely, and read every file in `sql/`, before writing code.** This file holds only the rules that apply at all times.
 
 ## The database is the foundation
 
@@ -80,5 +80,5 @@ scripts/verify.sh                 everything; prints VERIFY OK on success
 
 ## Done
 
-Done means the definition of done in `implementation2.md` section 15 holds and its evidence,
+Done means the definition of done in `implementation3.md` section 9 holds and its evidence,
 including the full output of `scripts/verify.sh` ending in `VERIFY OK`, has been shown.

@@ -5,6 +5,7 @@
   "scripts": {
     "build": "tsc --noEmit -p . && node web/build.mjs",
     "build:fast": "node web/build.mjs",
+    "unit": "vitest run --coverage --passWithNoTests",
     "e2e": "playwright test"
   },
   "license": "MIT",
@@ -34,9 +35,12 @@
     "@playwright/test": "^1.65.2",
     "@types/sortablejs": "^1.15.9",
     "@types/tabulator-tables": "^6.3.6",
+    "@vitest/coverage-v8": "^5.1.2",
     "esbuild": "^0.28.2",
+    "jsdom": "^29.1.1",
     "lucide-static": "^1.88.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   },
   "private": true
 }

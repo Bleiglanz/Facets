@@ -1,0 +1,3 @@
+# The Rust modules that hold the logic of implementation3.md section 5. Their line coverage
+# by the unit tests is printed, and checked against the minimum, by scripts/verify.sh.
+src/model/content.rs
