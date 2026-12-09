@@ -12,6 +12,7 @@ import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, r
 import { field, firstLine, formatNumber, fromCell, toRow, typedCell } from "./logic/cells";
 import { Edits } from "./logic/optimistic";
 import { gridSpec } from "./logic/viewconfig";
+import { openNewTicket } from "./tickets";
 import { attachDatePicker, closeDatePicker, toDisplay } from "./datepicker";
 import { filterChip as chipHtml, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
 import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, request, toast, toastError, withBusy } from "./ui";
@@ -713,7 +714,11 @@ export function mountGrid(host: HTMLElement): Island {
       total += 1;
       renderFooter();
       const primary = schema.primary;
-      if (primary != null) {
+      if (schema.tickets) {
+        // A ticket is named in the side panel, like one made anywhere else.
+        row.scrollTo().catch(() => {});
+        await openNewTicket(`/k/${created.id}?panel=1`);
+      } else if (primary != null) {
         row.scrollTo().catch(() => {});
         setTimeout(() => row.getCell(field(primary))?.edit(), 50);
       }

@@ -5,8 +5,25 @@ import htmx from "htmx.org";
 import { onLive, onResync, type LiveEvent } from "./live";
 import { $$, HttpError, errorMessage, toastError, withBusy } from "./ui";
 
-function openPanel(url: string) {
-  void htmx.ajax("get", url, { target: "#panel-root", swap: "innerHTML" });
+function openPanel(url: string): Promise<void> {
+  return htmx.ajax("get", url, { target: "#panel-root", swap: "innerHTML" });
+}
+
+/**
+ * Opens a ticket that was just created in the side panel, its title focused and selected:
+ * the name can be typed at once.
+ */
+export async function openNewTicket(panelUrl: string) {
+  await openPanel(panelUrl);
+  const focus = () => {
+    const title = document.querySelector<HTMLTextAreaElement>("#panel-root .panel textarea[data-row-title]");
+    if (!title || title.readOnly) return;
+    title.focus({ preventScroll: true });
+    title.select();
+  };
+  focus();
+  // Once more after the panel's own opening, which puts the focus on its first button.
+  requestAnimationFrame(focus);
 }
 
 async function post(url: string, form: Record<string, string>): Promise<Response> {
@@ -85,7 +102,7 @@ export function initTickets() {
         try {
           const res = await post("/ui/tickets", { container: create.dataset.newTicket!, title: "" });
           const made: { panel: string } = await res.json();
-          openPanel(made.panel);
+          await openNewTicket(made.panel);
         } catch (e) {
           toastError(e);
         }
@@ -97,7 +114,7 @@ export function initTickets() {
     if (card && !(ev as MouseEvent).ctrlKey && !(ev as MouseEvent).metaKey && !(ev as MouseEvent).shiftKey && (ev as MouseEvent).button === 0) {
       ev.preventDefault();
       ev.stopPropagation();
-      openPanel(card.dataset.panel || `/k/${card.dataset.ticket}?panel=1`);
+      void openPanel(card.dataset.panel || `/k/${card.dataset.ticket}?panel=1`);
     }
   }, true);
 
