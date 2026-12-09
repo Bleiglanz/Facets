@@ -5,6 +5,7 @@ pub mod admin;
 pub mod channels;
 pub mod content;
 pub mod documents;
+pub mod filemeta;
 pub mod files;
 pub mod inbox;
 pub mod messages;

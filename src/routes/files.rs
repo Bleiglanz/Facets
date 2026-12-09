@@ -20,8 +20,7 @@ use axum::response::{IntoResponse, Response};
 use maud::Markup;
 use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use uuid::Uuid;
 
 /// What an upload left in the files directory.
@@ -32,23 +31,27 @@ struct Stored {
     sha256: Vec<u8>,
 }
 
-fn limit_message(cfg: &Config) -> String {
-    format!(
-        "The file is larger than the limit of {}",
-        files::human_size(cfg.max_upload_bytes as i64)
-    )
-}
-
 fn io(e: std::io::Error) -> AppError {
     AppError::Internal(e.into())
+}
+
+fn bad(e: axum::extract::multipart::MultipartError) -> AppError {
+    AppError::BadRequest(format!("upload failed: {}", e.body_text()))
+}
+
+/// The chunks of one field of a multipart form.
+struct FieldChunks<'a, 'b>(&'a mut axum::extract::multipart::Field<'b>);
+
+impl files::Chunks for FieldChunks<'_, '_> {
+    type Chunk = axum::body::Bytes;
+    async fn next_chunk(&mut self) -> AppResult<Option<Self::Chunk>> {
+        self.0.chunk().await.map_err(bad)
+    }
 }
 
 /// Streams the `file` field of the form to a temporary file while hashing and counting,
 /// stops at the size limit, and moves the result to its content address.
 async fn receive(cfg: &Config, form: &mut Multipart) -> AppResult<Stored> {
-    let bad = |e: axum::extract::multipart::MultipartError| {
-        AppError::BadRequest(format!("upload failed: {}", e.body_text()))
-    };
     while let Some(mut field) = form.next_field().await.map_err(bad)? {
         if field.name() != Some("file") {
             continue;
@@ -59,38 +62,26 @@ async fn receive(cfg: &Config, form: &mut Multipart) -> AppResult<Stored> {
         tokio::fs::create_dir_all(&tmp_dir).await.map_err(io)?;
         let tmp = tmp_dir.join(Uuid::new_v4().simple().to_string());
         let mut out = tokio::fs::File::create(&tmp).await.map_err(io)?;
-        let mut hasher = Sha256::new();
-        let mut head: Vec<u8> = Vec::with_capacity(16);
-        let mut size: u64 = 0;
         // Everything that can go wrong from here on leaves no temporary file behind.
-        let result: AppResult<()> = async {
-            while let Some(chunk) = field.chunk().await.map_err(bad)? {
-                size += chunk.len() as u64;
-                if size > cfg.max_upload_bytes {
-                    return Err(AppError::TooLarge(limit_message(cfg)));
-                }
-                if head.len() < 16 {
-                    let take = (16 - head.len()).min(chunk.len());
-                    head.extend_from_slice(&chunk[..take]);
-                }
-                hasher.update(&chunk);
-                out.write_all(&chunk).await.map_err(io)?;
-            }
-            if size == 0 {
-                return Err(AppError::Rule("The file is empty".into()));
-            }
-            out.flush().await.map_err(io)?;
+        let result: AppResult<files::Received> = async {
+            let got = files::receive(&mut FieldChunks(&mut field), &mut out, cfg.max_upload_bytes)
+                .await?;
             out.sync_all().await.map_err(io)?;
-            Ok(())
+            Ok(got)
         }
         .await;
         drop(out);
-        if let Err(e) = result {
+        let got = match result {
+            Ok(got) => got,
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err(e);
+            }
+        };
+        let Some(dest) = files::path_for(&cfg.files_dir, &got.sha256) else {
             let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(e);
-        }
-        let sha256 = hasher.finalize().to_vec();
-        let dest = files::path_for(&cfg.files_dir, &sha256);
+            return Err(AppError::Internal(anyhow::anyhow!("not a hash")));
+        };
         let moved: std::io::Result<()> = async {
             if tokio::fs::try_exists(&dest).await? {
                 // Identical content is stored once.
@@ -109,9 +100,9 @@ async fn receive(cfg: &Config, form: &mut Multipart) -> AppResult<Stored> {
         }
         return Ok(Stored {
             name,
-            media_type: files::stored_type(files::detect(&head), claimed.as_deref()),
-            size: size as i64,
-            sha256,
+            media_type: files::stored_type(files::detect(&got.head), claimed.as_deref()),
+            size: got.size as i64,
+            sha256: got.sha256,
         });
     }
     Err(AppError::BadRequest("the form has no file".into()))
@@ -134,7 +125,9 @@ pub async fn upload(
         .and_then(|v| v.parse::<u64>().ok());
     // The form adds a little to the file: allow for its boundaries and headers.
     if declared.is_some_and(|n| n > st.cfg.max_upload_bytes + 64 * 1024) {
-        return Err(AppError::TooLarge(limit_message(&st.cfg)));
+        return Err(AppError::TooLarge(files::limit_message(
+            st.cfg.max_upload_bytes,
+        )));
     }
     // Receiving the body is not database work: the connection goes back meanwhile.
     db.pause().await?;
@@ -178,7 +171,7 @@ pub async fn download(
     let f = files::get(&mut *db.conn().await?, id)
         .await?
         .ok_or(AppError::NotFound)?;
-    let path = files::path_for(&st.cfg.files_dir, &f.sha256);
+    let path = files::path_for(&st.cfg.files_dir, &f.sha256).ok_or(AppError::NotFound)?;
     let mut file = match tokio::fs::File::open(&path).await {
         Ok(file) => file,
         Err(e) => {
@@ -188,7 +181,7 @@ pub async fn download(
     };
     let len = file.metadata().await.map_err(io)?.len();
     // The type comes from the content, never from what the uploader claimed.
-    let mut head = [0u8; 16];
+    let mut head = [0u8; files::HEAD];
     let mut n = 0;
     while n < head.len() {
         let read = file.read(&mut head[n..]).await.map_err(io)?;
@@ -198,8 +191,7 @@ pub async fn download(
         n += read;
     }
     file.rewind().await.map_err(io)?;
-    let detected = files::detect(&head[..n]);
-    let inline = detected.is_some() && q.download.is_none();
+    let served = files::served(files::detect(&head[..n]), q.download.is_some());
 
     let etag = format!("\"{}\"", hex::encode(&f.sha256));
     let mut h = HeaderMap::new();
@@ -229,16 +221,12 @@ pub async fn download(
     {
         return Ok((StatusCode::NOT_MODIFIED, h).into_response());
     }
-    set(
-        &mut h,
-        header::CONTENT_TYPE,
-        detected.unwrap_or("application/octet-stream"),
-    );
+    set(&mut h, header::CONTENT_TYPE, served.content_type);
     set(&mut h, header::CONTENT_LENGTH, &len.to_string());
     set(
         &mut h,
         header::CONTENT_DISPOSITION,
-        &files::content_disposition(inline, &f.name),
+        &files::content_disposition(served.inline, &f.name),
     );
     let body = Body::from_stream(tokio_util::io::ReaderStream::new(file));
     Ok((StatusCode::OK, h, body).into_response())
