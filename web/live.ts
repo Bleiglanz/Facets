@@ -11,11 +11,12 @@ export interface LiveEvent {
   container: string;
 }
 
+import { initial, loginUrl, scopeKey, scopeList, step, streamUrl, type Effect, type Input, type Stream } from "./logic/stream";
+
 type Listener = (e: LiveEvent) => void;
 
-const MAX_SCOPES = 100;
 let source: EventSource | null = null;
-let currentKey = "";
+let state: Stream = initial();
 let pageScopes: string[] = [];
 let treeScopesFn: () => string[] = () => [];
 /** Further scopes: lists of messages, the open thread, the caller's own principal id. */
@@ -24,14 +25,7 @@ const listeners = new Set<Listener>();
 const resyncListeners = new Set<() => void>();
 let offlineTimer: number | undefined;
 let reconnectTimer: number | undefined;
-/** The page is leaving or in the back/forward cache: no stream. */
-let suspended = false;
-/** The server ended our stream in favour of a newer one of this session. */
-let displaced = false;
-/** Events may have been missed since the last stream; refetch when the next one opens. */
-let missed = false;
-/** How long a displaced page that is visible waits before it asks for a stream again. */
-const DISPLACED_RETRY_MS = 20_000;
+let returnTimer: number | undefined;
 
 export function onLive(f: Listener): () => void {
   listeners.add(f);
@@ -84,11 +78,7 @@ export function addScopeSource(f: () => string[]): () => void {
   };
 }
 
-function scopes(): string[] {
-  // The page and the dynamic sources first: the cap cuts the sidebar's containers last.
-  const all = [...pageScopes, ...[...scopeSources].flatMap((f) => f()), ...treeScopesFn()];
-  return [...new Set(all.filter((s) => /^[0-9a-f-]{36}$/.test(s)))].slice(0, MAX_SCOPES);
-}
+const scopes = (): string[] => scopeList(pageScopes, [...scopeSources].flatMap((f) => f()), treeScopesFn());
 
 let pending: number | undefined;
 /** Reconnects when the set of scopes changed (debounced). */
@@ -115,49 +105,93 @@ export function reportConnectionOk() {
 }
 
 function closeSource() {
-  clearTimeout(pending);
   clearTimeout(reconnectTimer);
   source?.close();
   source = null;
-  currentKey = "";
+}
+
+/** Tells the state machine what happened and does what it says. */
+function dispatch(input: Input) {
+  const [next, effects] = step(state, input);
+  state = next;
+  for (const e of effects) run(e);
+}
+
+function each(fs: Set<() => void>) {
+  for (const f of fs) {
+    try {
+      f();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+}
+
+function run(e: Effect) {
+  switch (e.do) {
+    case "open":
+      openSource();
+      break;
+    case "close":
+      closeSource();
+      break;
+    case "wait":
+      clearTimeout(reconnectTimer);
+      reconnectTimer = window.setTimeout(() => dispatch({ type: "timer" }), e.ms);
+      break;
+    case "check":
+      void check();
+      break;
+    case "login":
+      window.location.href = loginUrl(location.pathname + location.search);
+      break;
+    case "opened":
+      each(openListeners);
+      break;
+    case "resync":
+      resync();
+      break;
+    case "trouble":
+      reportConnectionTrouble();
+      break;
+    case "ok":
+      reportConnectionOk();
+      break;
+    case "return-later":
+      // A displaced page asks again when it is used, or after a while when it is visible.
+      clearTimeout(returnTimer);
+      if (document.visibilityState === "visible") returnTimer = window.setTimeout(comeBack, e.ms);
+      break;
+  }
+}
+
+/** The stream was refused or ended for good: is the session still there? */
+async function check() {
+  let status = 0;
+  try {
+    const res = await fetch("/ui/unread", { credentials: "same-origin", headers: { Accept: "application/json" } });
+    status = res.status;
+  } catch {
+    /* not reached: status 0 */
+  }
+  dispatch({ type: "status", status });
 }
 
 function connect() {
-  if (suspended || displaced) return;
-  const list = scopes().sort();
-  const key = list.join(",");
-  if (source && key === currentKey && source.readyState !== EventSource.CLOSED) return;
-  source?.close();
-  source = null;
-  currentKey = key;
-  if (!list.length) return;
-  const url = "/events?" + list.map((s) => "scope=" + s).join("&");
-  const es = new EventSource(url);
+  dispatch({ type: "scopes", key: scopeKey(scopes()) });
+}
+
+function openSource() {
+  closeSource();
+  const es = new EventSource(streamUrl(state.key));
   source = es;
   es.onopen = () => {
-    reportConnectionOk();
-    if (es === source) {
-      for (const f of openListeners) {
-        try {
-          f();
-        } catch (err) {
-          console.error(err);
-        }
-      }
-    }
-    if (es === source && missed) {
-      missed = false;
-      resync();
-    }
+    if (es === source) dispatch({ type: "opened" });
   };
   // A newer stream of this session took our place (other tabs, pages the browser keeps
-  // alive). Do not reconnect at once, which would only displace another page in turn.
+  // alive).
   es.addEventListener("replaced", () => {
-    if (es !== source) return;
-    closeSource();
-    displaced = true;
-    missed = true;
-    scheduleReturn();
+    if (es === source) dispatch({ type: "replaced" });
   });
   es.onmessage = (msg) => {
     let data: LiveEvent;
@@ -175,50 +209,26 @@ function connect() {
     }
   };
   es.onerror = () => {
-    if (es !== source) return;
-    // The stream ended (lifetime, restart, network): events may be missed until it is back.
-    missed = true;
-    reportConnectionTrouble();
-    if (es.readyState === EventSource.CLOSED) {
-      // The browser gave up (for example after a 401): try again later.
-      clearTimeout(reconnectTimer);
-      reconnectTimer = window.setTimeout(() => {
-        currentKey = "";
-        connect();
-      }, 3000);
-    }
+    // The stream ended (lifetime, restart, network), or was refused (for example a 401).
+    if (es === source) dispatch({ type: "error", closed: es.readyState === EventSource.CLOSED });
   };
-}
-
-let returnTimer: number | undefined;
-/** A displaced page asks again when it is used, or after a while when it is visible. */
-function scheduleReturn() {
-  clearTimeout(returnTimer);
-  if (document.visibilityState === "visible") returnTimer = window.setTimeout(comeBack, DISPLACED_RETRY_MS);
 }
 
 function comeBack() {
   clearTimeout(returnTimer);
-  if (!displaced || suspended) return;
-  displaced = false;
-  connect();
+  dispatch({ type: "return" });
 }
 
-window.addEventListener("online", () => {
-  currentKey = "";
-  connect();
-});
+window.addEventListener("online", () => dispatch({ type: "online" }));
 
 // Leaving the page, also into the back/forward cache: give the connection back at once.
 window.addEventListener("pagehide", () => {
-  suspended = true;
-  if (source) missed = true;
-  closeSource();
+  clearTimeout(pending);
+  dispatch({ type: "suspend" });
 });
 window.addEventListener("pageshow", () => {
-  if (!suspended) return;
-  suspended = false;
-  displaced = false;
+  dispatch({ type: "resume" });
+  // The scopes may have changed while the page was away.
   connect();
 });
 document.addEventListener("visibilitychange", () => {
