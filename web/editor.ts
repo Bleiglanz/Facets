@@ -403,6 +403,8 @@ function selectionFacts(e: Editor): SelectionFacts {
 
 /** How far the controls reach down into the block from its top edge, in pixels. */
 const NODE_MENU_INSET = 40;
+/** The height of an embedded view's head, in pixels. */
+const EMBED_HEAD = 38;
 
 /** A second bubble menu: the controls of a selected image or embedded view. */
 const NodeMenu = BubbleMenu.extend({ name: "nodeMenu" });
@@ -584,7 +586,15 @@ export function mountEditor(host: HTMLElement): Island {
                 element: nodeMenu!,
                 shouldShow: ({ editor: e }) => nodeControls(selectionFacts(e)).length > 0,
                 // In the block's own top right corner, so that no text around it is covered.
-                options: { placement: "top-end", offset: { mainAxis: -NODE_MENU_INSET, crossAxis: -4 }, flip: false },
+                options: {
+                  placement: "top-end",
+                  // An embedded view keeps its head (with its own "Open") free: below it.
+                  offset: () => ({
+                    mainAxis: -(NODE_MENU_INSET + (selectionFacts(editor!).node === "embeddedView" ? EMBED_HEAD : 0)),
+                    crossAxis: -4,
+                  }),
+                  flip: false,
+                },
                 // Measured on the whole block (not on a part of what it shows).
                 getReferencedVirtualElement: () => {
                   const sel = editor?.state.selection;

@@ -400,7 +400,8 @@ test("check 5: a mention and an assignment each give the recipient one inbox ent
   await expect(badge(b.page)).toHaveCount(0);
   await bell(b.page).click();
   await expect(b.page.locator(".inbox-item.is-unread")).toHaveCount(0);
-  await expect(b.page.locator(".inbox-item")).toHaveCount(2);
+  // Both are still listed, read (other tests leave entries of their own).
+  await expect(b.page.locator(".inbox-item", { hasText: run })).toHaveCount(2);
   await closeAll(a.ctx, b.ctx);
 });
 

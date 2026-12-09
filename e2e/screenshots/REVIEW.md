@@ -285,3 +285,12 @@ Opened: 32 embed light and dark, 32 image dark.
 
 No findings. The outline of the selected block uses the accent token in both themes; the
 controls stand inside the block at the top right, on the elevated surface with its shadow.
+
+### Pass 4 (after the first complete run of `scripts/verify.sh`)
+
+5. 32, embedded view: in the corner the controls covered the view's own "Open" link, and
+   an older end-to-end test that clicks it right after embedding failed. Fixed: for an
+   embedded view the controls stand below its head, at the right, where its content
+   leaves room; for an image they stay in the corner.
+
+Opened: 32 embed light. No findings: head and "Open" free, controls on the right under it.
