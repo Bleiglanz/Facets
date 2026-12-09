@@ -5,7 +5,7 @@
   "scripts": {
     "build": "tsc --noEmit -p . && node web/build.mjs",
     "build:fast": "node web/build.mjs",
-    "unit": "vitest run --coverage --passWithNoTests",
+    "unit": "vitest run --coverage",
     "e2e": "playwright test"
   },
   "license": "MIT",

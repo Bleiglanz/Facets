@@ -8,7 +8,8 @@ import type { Chart as ChartJs } from "chart.js";
 import type { Island } from "./app";
 import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
 import { filterChip, filtersFromConfig, filtersToConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
-import { formatDate, formatTimestamp, type RelationValue } from "./relation";
+import { type RelationValue } from "./relation";
+import { cellText } from "./logic/cells";
 import { HttpError, colorIndex, escapeHtml, iconMarkup, initials, plural, request, toastError } from "./ui";
 
 import iFilter from "./icons/list-filter.svg";
@@ -311,20 +312,6 @@ export function mountView(host: HTMLElement): Island {
     const t = schema?.primary != null ? r.cells[schema.primary] : null;
     return typeof t === "string" && t.trim() ? t : "Untitled";
   };
-
-  function cellText(c: Column, r: RowData): string {
-    if (c.kind === "relation") {
-      const v = r.relations[c.id];
-      return v ? (v.access === false ? "No access" : v.title || "Untitled") : "";
-    }
-    const v = r.cells[c.id];
-    if (v == null || v === "") return "";
-    if (c.kind === "boolean") return v ? "Yes" : "";
-    if (c.kind === "date") return formatDate(String(v));
-    if (c.kind === "timestamp") return formatTimestamp(String(v));
-    if (c.kind === "integer" || c.kind === "numeric") return number.format(Number(v));
-    return String(v).split("\n")[0];
-  }
 
   function ticketMeta(r: RowData): string {
     const cols = schema!.columns;

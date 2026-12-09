@@ -171,25 +171,7 @@ export function openRelationPicker(
 // Cell values shown outside the grid too (row page, side panel)
 // ---------------------------------------------------------------------------
 
-export function formatDate(v: string): string {
-  const d = new Date(v.length === 10 ? v + "T00:00:00Z" : v);
-  if (isNaN(d.getTime())) return v;
-  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
-}
-
-export function formatTimestamp(v: string): string {
-  const d = new Date(v);
-  if (isNaN(d.getTime())) return v;
-  return d.toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-}
-
-/** An ISO timestamp as the value of a datetime-local input. */
-export function toLocalInput(v: string): string {
-  const d = new Date(v);
-  if (isNaN(d.getTime())) return "";
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-}
+export { formatDate, formatTimestamp, toLocalInput } from "./logic/cells";
 
 export function relationChip(v: RelationValue | null, target: string | null, file = false): string {
   if (!v) return "";

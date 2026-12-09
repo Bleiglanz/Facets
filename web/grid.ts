@@ -9,6 +9,7 @@ import htmx from "htmx.org";
 import type { Island } from "./app";
 import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
 import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
+import { field, firstLine, formatNumber, fromCell, toRow, typedCell } from "./logic/cells";
 import { attachDatePicker, closeDatePicker, toDisplay } from "./datepicker";
 import { filterChip as chipHtml, filtersFromConfig, filtersToConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
 import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, request, toast, toastError, withBusy } from "./ui";
@@ -109,40 +110,6 @@ export const KIND_LABELS: Record<string, string> = {
   file: "File",
 };
 
-const field = (c: Column | number) => `c${typeof c === "number" ? c : c.id}`;
-
-// ---------------------------------------------------------------------------
-// Values
-// ---------------------------------------------------------------------------
-
-function toRow(r: RowData, columns: Column[]): Record<string, unknown> {
-  const out: Record<string, unknown> = { id: r.id, __number: r.meta?.number ?? null, __state: r.meta?.state ?? null, __category: r.meta?.category ?? null };
-  for (const c of columns) {
-    out[field(c)] = c.kind === "relation" ? (r.relations?.[c.id] ?? null) : (r.cells?.[c.id] ?? null);
-  }
-  return out;
-}
-
-function fromCell(c: Column, v: unknown): unknown {
-  if (v === "" || v === undefined) return null;
-  if (c.kind === "relation") return (v as RelationValue | null)?.id ?? null;
-  if (c.kind === "integer" || c.kind === "numeric") {
-    if (v === null) return null;
-    const n = typeof v === "number" ? v : Number(String(v).trim());
-    return isNaN(n) ? String(v) : n;
-  }
-  if (c.kind === "timestamp" && typeof v === "string" && v && !/[zZ]|[+-]\d\d:?\d\d$/.test(v)) {
-    // datetime-local values are local time.
-    const d = new Date(v);
-    return isNaN(d.getTime()) ? v : d.toISOString();
-  }
-  return v;
-}
-
-function firstLine(v: unknown): string {
-  return String(v ?? "").split("\n").find((l) => l.trim()) ?? "";
-}
-
 // ---------------------------------------------------------------------------
 // Editors
 // ---------------------------------------------------------------------------
@@ -166,9 +133,9 @@ function inputEditor(type: string, toInput: (v: unknown) => string = (v) => (v =
     const commit = () => {
       if (done) return;
       done = true;
-      if (input.value === initial) cancel(cell.getValue());
-      else if (type === "number" && input.value !== "" && isNaN(Number(input.value))) cancel(cell.getValue());
-      else success(type === "number" ? (input.value === "" ? null : Number(input.value)) : input.value);
+      const typed = typedCell(type === "number", input.value, initial);
+      if (typed.keep) cancel(cell.getValue());
+      else success(typed.value);
     };
     input.addEventListener("blur", commit);
     input.addEventListener("keydown", (ev) => {
@@ -546,8 +513,7 @@ export function mountGrid(host: HTMLElement): Island {
       case "numeric":
         def.hozAlign = "right";
         def.formatter = (cell) => {
-          const v = cell.getValue();
-          return v == null ? "" : escapeHtml(Number(v).toLocaleString(undefined, { maximumFractionDigits: 20 }));
+          return escapeHtml(formatNumber(cell.getValue()));
         };
         if (writable) def.editor = inputEditor("number") as any;
         break;

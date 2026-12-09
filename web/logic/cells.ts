@@ -1,0 +1,131 @@
+// Cell values: how a value of each column kind is shown, and how what an editor produced
+// becomes the value the API takes. No DOM; the locale and the time zone are arguments so
+// that the rules can be tested (the callers leave them out: the browser's own).
+
+export interface CellColumn {
+  id: number;
+  kind: string;
+}
+
+export interface CellRelation {
+  id: string;
+  title?: string | null;
+  access?: boolean;
+}
+
+export interface CellRow {
+  id: string;
+  cells?: Record<string, unknown>;
+  relations?: Record<string, CellRelation | null>;
+  meta?: { state?: string | null; category?: string | null; number?: number | null };
+}
+
+/** The grid's field name of a column. */
+export const field = (c: CellColumn | number) => `c${typeof c === "number" ? c : c.id}`;
+
+/** A row of the API as the flat record the grid holds. */
+export function toRow(r: CellRow, columns: CellColumn[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: r.id,
+    __number: r.meta?.number ?? null,
+    __state: r.meta?.state ?? null,
+    __category: r.meta?.category ?? null,
+  };
+  for (const c of columns) {
+    out[field(c)] = c.kind === "relation" ? (r.relations?.[c.id] ?? null) : (r.cells?.[c.id] ?? null);
+  }
+  return out;
+}
+
+const HAS_ZONE = /[zZ]|[+-]\d\d:?\d\d$/;
+
+/** What an editor produced, as the value the API takes for a column of this kind. */
+export function fromCell(c: CellColumn, v: unknown): unknown {
+  if (v === "" || v === undefined) return null;
+  if (c.kind === "relation") return (v as CellRelation | null)?.id ?? null;
+  if (c.kind === "integer" || c.kind === "numeric") {
+    if (v === null) return null;
+    const n = typeof v === "number" ? v : Number(String(v).trim());
+    // Not a number: the server says so, with its own message.
+    return isNaN(n) ? String(v) : n;
+  }
+  if (c.kind === "timestamp" && typeof v === "string" && !HAS_ZONE.test(v)) {
+    // A date-time typed or picked is local time.
+    const d = new Date(v);
+    return isNaN(d.getTime()) ? v : d.toISOString();
+  }
+  return v;
+}
+
+/** The first line of a text that is not blank. */
+export function firstLine(v: unknown): string {
+  return (
+    String(v ?? "")
+      .split("\n")
+      .find((l) => l.trim()) ?? ""
+  );
+}
+
+/** A number as the grid shows it: grouped as the locale does, no digits lost. */
+export function formatNumber(v: unknown, locale?: string): string {
+  if (v == null || v === "") return "";
+  const n = Number(v);
+  if (isNaN(n)) return String(v);
+  return n.toLocaleString(locale, { maximumFractionDigits: 20 });
+}
+
+/** A number as cards and calendar entries show it: at most two decimals. */
+export function formatShortNumber(v: unknown, locale?: string): string {
+  const n = Number(v);
+  if (isNaN(n)) return String(v);
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(n);
+}
+
+/** A date (YYYY-MM-DD, or a timestamp) as text; what is not a date stays as it is. */
+export function formatDate(v: string, locale?: string): string {
+  const d = new Date(v.length === 10 ? v + "T00:00:00Z" : v);
+  if (isNaN(d.getTime())) return v;
+  return d.toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+/** A timestamp as text in local time (or in `timeZone`). */
+export function formatTimestamp(v: string, locale?: string, timeZone?: string): string {
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return v;
+  return d.toLocaleString(locale, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone });
+}
+
+/** An ISO timestamp as local "YYYY-MM-DDTHH:MM"; "" when it is not a timestamp. */
+export function toLocalInput(v: string): string {
+  const d = new Date(v);
+  if (isNaN(d.getTime())) return "";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${String(d.getFullYear()).padStart(4, "0")}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** The text of a cell on a card, in a calendar entry or in a list. */
+export function cellText(c: CellColumn, r: CellRow, locale?: string, timeZone?: string): string {
+  if (c.kind === "relation") {
+    const v = r.relations?.[c.id];
+    return v ? (v.access === false ? "No access" : v.title || "Untitled") : "";
+  }
+  const v = r.cells?.[c.id];
+  if (v == null || v === "") return "";
+  if (c.kind === "boolean") return v ? "Yes" : "";
+  if (c.kind === "date") return formatDate(String(v), locale);
+  if (c.kind === "timestamp") return formatTimestamp(String(v), locale, timeZone);
+  if (c.kind === "integer" || c.kind === "numeric") return formatShortNumber(v, locale);
+  return String(v).split("\n")[0];
+}
+
+/** What leaving a cell editor does: nothing changed or not a number (keep), or a value. */
+export type Typed = { keep: true } | { keep: false; value: unknown };
+
+/** The result of a text or number editor whose text was `initial` and is now `text`. */
+export function typedCell(number: boolean, text: string, initial: string): Typed {
+  if (text === initial) return { keep: true };
+  if (!number) return { keep: false, value: text };
+  if (text.trim() === "") return { keep: false, value: null };
+  const n = Number(text);
+  return isNaN(n) ? { keep: true } : { keep: false, value: n };
+}

@@ -2,6 +2,9 @@
 // without a browser. A test that needs the DOM asks for jsdom in its first line.
 import { defineConfig } from "vitest/config";
 
+// One time zone for every run: local-time rules are tested in a zone that is not UTC.
+process.env.TZ = "Europe/Berlin";
+
 export default defineConfig({
   test: {
     include: ["web/**/*.test.ts"],
