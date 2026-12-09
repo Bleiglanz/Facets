@@ -20,6 +20,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
 
+/// How often expired sessions are deleted and their connections closed.
+const SESSION_SWEEP: Duration = Duration::from_secs(60);
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
@@ -47,18 +50,29 @@ impl AppState {
     }
 
     /// Starts background work: hourly session purge and rate-limit sweep.
+    /// Deletes the sessions that have expired and closes their event streams and
+    /// WebSockets; returns how many there were.
+    pub async fn end_expired_sessions(&self) -> Result<usize, sqlx::Error> {
+        let ended = crate::auth::session::purge_expired(&self.pool).await?;
+        for session in &ended {
+            self.live.close_session(session);
+        }
+        Ok(ended.len())
+    }
+
     pub async fn start_background(&self) -> Result<()> {
         self.live.start(self.pool.clone(), self.shutdown.clone());
         crate::diag::start_watchdog(self.shutdown.clone());
         let st = self.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(3600));
+            // Every minute: a session that has expired loses its open connections soon.
+            let mut tick = tokio::time::interval(SESSION_SWEEP);
             loop {
                 tokio::select! {
                     _ = tick.tick() => {}
                     _ = st.shutdown.wait() => break,
                 }
-                match crate::auth::session::purge_expired(&st.pool).await {
+                match st.end_expired_sessions().await {
                     Ok(n) if n > 0 => tracing::info!(sessions = n, "expired sessions purged"),
                     Ok(_) => {}
                     Err(e) => tracing::warn!(error = %e, "session purge failed"),

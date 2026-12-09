@@ -9,8 +9,9 @@ use uuid::Uuid;
 
 const FAVICON: &str = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231f2328'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='17' font-weight='700' fill='%23fff'%3EF%3C/text%3E%3C/svg%3E";
 
-/// The full HTML document.
-pub fn document(title: &str, body: Markup) -> Markup {
+/// The full HTML document. A page made for a signed-in principal states it in its head
+/// (implementation3.md section 1.2); the shell compares it with what later answers state.
+pub fn document(title: &str, principal: Option<Uuid>, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -18,6 +19,9 @@ pub fn document(title: &str, body: Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 meta name="color-scheme" content="light dark";
+                @if let Some(p) = principal {
+                    meta name=(crate::auth::rules::PRINCIPAL_META) content=(p);
+                }
                 title { (title) " · Facets" }
                 link rel="icon" href=(FAVICON);
                 // Applies the theme and sidebar state before the first paint.
@@ -48,6 +52,7 @@ pub fn app(frame: Frame<'_>, title: &str, page_el: Markup) -> Markup {
     }
     document(
         title,
+        Some(frame.user.id),
         html! {
             body class="app" data-user=(frame.user.id) data-user-name=(frame.user.name) hx-boost="true" hx-target="#page" hx-swap="outerHTML" {
                 a class="sr-only" href="#main" { "Skip to content" }
@@ -233,6 +238,7 @@ fn sidebar(user: &CurrentUser, tree: Option<Markup>, current: Option<Uuid>) -> M
 pub fn auth_page(title: &str, body: Markup) -> Markup {
     document(
         title,
+        None,
         html! {
             body class="auth" {
                 main class="auth__card" {

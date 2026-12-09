@@ -6,6 +6,7 @@ import { $, $$, closeDialogs, closeMenu, conflictField, fieldError, initDialogs,
 import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
 import { initShare } from "./share";
 import { applyUnread, initUnread } from "./unread";
+import { initSession } from "./session";
 import { initFiles } from "./files";
 import { initTickets } from "./tickets";
 import { initViewBar } from "./viewbar";
@@ -445,6 +446,8 @@ function openPanels(root: ParentNode) {
 // ---------------------------------------------------------------------------
 
 function init() {
+  // First: every later request is looked at.
+  initSession();
   initMenus();
   initDialogs();
   initTree();

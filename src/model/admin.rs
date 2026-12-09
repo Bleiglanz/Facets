@@ -112,8 +112,9 @@ pub async fn set_password(conn: &mut PgConnection, user: Uuid, hash: &str) -> Ap
     Ok(())
 }
 
-/// Deactivates a user: deletes the principal object and ends every session.
-pub async fn deactivate(conn: &mut PgConnection, user: Uuid) -> AppResult<()> {
+/// Deactivates a user: deletes the principal object and ends every session. Returns the
+/// token hashes of the sessions ended, for closing their connections.
+pub async fn deactivate(conn: &mut PgConnection, user: Uuid) -> AppResult<Vec<Vec<u8>>> {
     let kind: Option<String> = sqlx::query_scalar(
         "select p.kind from principal p join object o on o.id = p.object_id
          where p.object_id = $1 and o.deleted_at is null",
@@ -128,11 +129,7 @@ pub async fn deactivate(conn: &mut PgConnection, user: Uuid) -> AppResult<()> {
         .bind(user)
         .execute(&mut *conn)
         .await?;
-    sqlx::query("delete from session where principal_id = $1")
-        .bind(user)
-        .execute(conn)
-        .await?;
-    Ok(())
+    Ok(crate::auth::session::delete_all(conn, user).await?)
 }
 
 pub async fn set_member(

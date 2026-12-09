@@ -157,14 +157,15 @@ pub async fn deactivate(
     Form(f): Form<UserForm>,
 ) -> AppResult<Response> {
     master(&user)?;
-    admin::deactivate(&mut *db.conn().await?, f.user).await?;
-    users_view(
+    let ended = admin::deactivate(&mut *db.conn().await?, f.user).await?;
+    let page = users_view(
         &db,
         &user,
         hx,
         Some(("User deactivated and signed out everywhere.", false)),
     )
-    .await
+    .await?;
+    Ok(crate::auth::middleware::EndedSessions(ended).attach(page))
 }
 
 #[derive(Deserialize)]

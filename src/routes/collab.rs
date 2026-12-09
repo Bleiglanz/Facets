@@ -36,6 +36,11 @@ pub async fn ws(
     let can_write = rights & 4 != 0;
     let rooms = st.rooms.clone();
     let shutdown = st.shutdown.clone();
-    Ok(upgrade
-        .on_upgrade(move |socket| collab::serve(rooms, socket, key, user.id, can_write, shutdown)))
+    // The socket belongs to the session: it is closed when the session is over.
+    let slot = st
+        .live
+        .register_socket(crate::auth::session::token_hash(&user.token));
+    Ok(upgrade.on_upgrade(move |socket| {
+        collab::serve(rooms, socket, key, user.id, can_write, shutdown, slot)
+    }))
 }

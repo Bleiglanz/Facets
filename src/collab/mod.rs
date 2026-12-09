@@ -32,6 +32,9 @@ pub const SAVE_DELAY: Duration = Duration::from_secs(2);
 pub const CLOSE_RELOAD: u16 = 4001;
 /// Close code when a connection fell too far behind the room.
 pub const CLOSE_LAGGED: u16 = 4002;
+/// Close code: the session behind the connection is over; the client must not reconnect
+/// (it asks the server whether it is still signed in).
+pub const CLOSE_SESSION_OVER: u16 = 4401;
 
 #[derive(Clone)]
 enum Out {
@@ -408,6 +411,7 @@ pub async fn serve(
     principal: Uuid,
     can_write: bool,
     shutdown: Shutdown,
+    mut slot: crate::hub::Slot,
 ) {
     let (mut sink, mut stream) = socket.split();
     let room = match rooms.join(key, principal).await {
@@ -474,6 +478,11 @@ pub async fn serve(
             },
             _ = shutdown.wait() => {
                 let _ = sink.send(close(1012, "restarting")).await;
+                break;
+            }
+            _ = &mut slot.ended => {
+                // Signed out, replaced at login, password changed, deactivated or expired.
+                let _ = sink.send(close(CLOSE_SESSION_OVER, "session over")).await;
                 break;
             }
         }

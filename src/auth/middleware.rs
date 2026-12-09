@@ -34,6 +34,21 @@ impl<S: Send + Sync> FromRequestParts<S> for CurrentUser {
     }
 }
 
+/// Sessions a handler ended (by the hash of their token). A handler puts this into its
+/// response; once the request's transaction is committed, the event streams and
+/// WebSockets of those sessions are closed. Not before: a page whose stream closes asks
+/// at once whether it is still signed in, and must not find the session still there.
+#[derive(Clone, Debug, Default)]
+pub struct EndedSessions(pub Vec<Vec<u8>>);
+
+impl EndedSessions {
+    /// Attaches the ended sessions to a response.
+    pub fn attach(self, mut res: Response) -> Response {
+        res.extensions_mut().insert(self);
+        res
+    }
+}
+
 /// Request id, put into the extensions, the tracing span and the response.
 #[derive(Clone, Debug)]
 pub struct RequestId(pub String);
@@ -218,8 +233,14 @@ pub async fn require_session(
     req.extensions_mut().insert(user);
 
     let mut res = next.run(req).await;
+    // Every answer says whom it was made for; the page compares (section 1.2).
+    if let Ok(v) = HeaderValue::from_str(&principal.to_string()) {
+        res.headers_mut().insert(rules::PRINCIPAL_HEADER, v);
+    }
+    let ended = res.extensions_mut().remove::<EndedSessions>();
 
     let mut touched = false;
+    let mut committed = false;
     if let Some(mut tx) = slot.take().await {
         let ok = res.status().is_success() || res.status().is_redirection();
         let ok = ok && res.extensions().get::<ErrorMarker>().is_none();
@@ -235,8 +256,14 @@ pub async fn require_session(
             if let Err(e) = db::finish(tx, end).await {
                 return AppError::from(e).into_response();
             }
+            committed = true;
         } else {
             let _ = tx.rollback().await;
+        }
+    }
+    if committed && let Some(EndedSessions(sessions)) = ended {
+        for s in &sessions {
+            st.live.close_session(s);
         }
     }
     if touched

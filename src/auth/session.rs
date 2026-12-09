@@ -72,24 +72,35 @@ pub async fn delete(conn: &mut PgConnection, token: &str) -> Result<(), sqlx::Er
     Ok(())
 }
 
-/// Ends every session of a principal except the one given (password change).
+/// Ends every session of a principal except the one given (password change). Returns the
+/// token hashes of the sessions ended, for closing their connections.
 pub async fn delete_others(
     conn: &mut PgConnection,
     principal: Uuid,
     keep_token: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("delete from session where principal_id = $1 and token_hash is distinct from $2")
-        .bind(principal)
-        .bind(keep_token.map(token_hash))
-        .execute(conn)
-        .await?;
-    Ok(())
+) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "delete from session where principal_id = $1 and token_hash is distinct from $2
+         returning token_hash",
+    )
+    .bind(principal)
+    .bind(keep_token.map(token_hash))
+    .fetch_all(conn)
+    .await
 }
 
-pub async fn purge_expired(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    Ok(sqlx::query("delete from session where expires_at <= $1")
+/// Ends every session of a principal (deactivation). Returns their token hashes.
+pub async fn delete_all(
+    conn: &mut PgConnection,
+    principal: Uuid,
+) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+    delete_others(conn, principal, None).await
+}
+
+/// Deletes the sessions that have expired. Returns their token hashes.
+pub async fn purge_expired(pool: &PgPool) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar("delete from session where expires_at <= $1 returning token_hash")
         .bind(OffsetDateTime::now_utc())
-        .execute(pool)
-        .await?
-        .rows_affected())
+        .fetch_all(pool)
+        .await
 }

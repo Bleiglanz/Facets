@@ -1,7 +1,7 @@
 //! Login, logout and the account page.
 
 use super::{Hx, frame};
-use crate::auth::middleware::{removal_cookie, session_cookie};
+use crate::auth::middleware::{EndedSessions, removal_cookie, session_cookie};
 use crate::auth::rules::{self, safe_next};
 use crate::auth::{CurrentUser, password, session};
 use crate::db::{AppError, AppResult, Db};
@@ -99,9 +99,28 @@ pub async fn login(
             .into_response());
     };
     st.limiter.clear(&username, ip);
+    // A browser that still holds a valid session of someone else: that session ends
+    // here, and its open pages are told (section 1.2). A session of the same person stays;
+    // another tab keeps working.
+    let held = jar.get(session::COOKIE).map(|c| c.value().to_string());
     let mut tx = crate::diag::begin(&st.pool).await?;
-    let token = session::create(&mut tx, principal, st.cfg.session_ttl_days).await;
-    let token = crate::db::finish(tx, token).await?;
+    let work = async {
+        let mut replaced = None;
+        if let Some(old) = &held {
+            let existing = session::lookup(&mut tx, old).await?;
+            if rules::replaces_session(existing, principal) {
+                session::delete(&mut tx, old).await?;
+                replaced = Some(session::token_hash(old));
+            }
+        }
+        let token = session::create(&mut tx, principal, st.cfg.session_ttl_days).await?;
+        Ok::<_, sqlx::Error>((token, replaced))
+    }
+    .await;
+    let (token, replaced) = crate::db::finish(tx, work).await?;
+    if let Some(old) = replaced {
+        st.live.close_session(&old);
+    }
     tracing::info!(principal = %principal, "signed in");
     let jar = jar.add(session_cookie(token, &st));
     Ok((jar, Redirect::to(safe_next(&f.next))).into_response())
@@ -115,7 +134,8 @@ pub async fn logout(
 ) -> AppResult<Response> {
     session::delete(&mut *db.conn().await?, &user.token).await?;
     let jar = jar.add(removal_cookie(&st));
-    Ok((jar, Redirect::to("/login")).into_response())
+    let ended = EndedSessions(vec![session::token_hash(&user.token)]);
+    Ok(ended.attach((jar, Redirect::to("/login")).into_response()))
 }
 
 pub async fn account_page(db: Db, user: CurrentUser, hx: Hx) -> AppResult<Response> {
@@ -175,21 +195,21 @@ pub async fn change_password(
         return Ok(account::account(fr, Notice::Error(p)).into_response());
     }
     let hash = hash.ok_or_else(|| AppError::internal("password was not hashed"))?;
-    {
+    let ended = {
         let mut conn = db.conn().await?;
         sqlx::query("select auth_set_password($1, $2)")
             .bind(user.id)
             .bind(&hash)
             .execute(&mut *conn)
             .await?;
-        session::delete_others(&mut conn, user.id, Some(&user.token)).await?;
-    }
+        session::delete_others(&mut conn, user.id, Some(&user.token)).await?
+    };
     let fr = frame(&db, &user, hx, None, &[]).await?;
-    Ok(account::account(
+    let page = account::account(
         fr,
         Notice::Success("Password changed. Your other sessions have been signed out."),
-    )
-    .into_response())
+    );
+    Ok(EndedSessions(ended).attach(page.into_response()))
 }
 
 /// 401 for anything else that needs a session but has none (used by tests and htmx).

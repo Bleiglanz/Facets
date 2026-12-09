@@ -1,8 +1,8 @@
 // Part 3 (implementation3.md): the defects of section 1, the checks of section 2 and the
 // link rule of section 3, each from the user's side.
 
-import { expect, test, type Page } from "@playwright/test";
-import { ADA, baseURL, closeAll, ensureUsers, homeId, session } from "./helpers";
+import { expect, test, type Browser, type Page } from "@playwright/test";
+import { ADA, BOB, baseURL, closeAll, ensureUsers, homeId, login, session } from "./helpers";
 
 test.beforeAll(ensureUsers);
 
@@ -181,4 +181,85 @@ test("defect 1.1: whatever is created, its name can be typed at once", async ({ 
   await a.page.keyboard.press("Enter");
   await expect(a.page.locator(".viewbar .subtab[aria-current=page]")).toContainText("Named view");
   await closeAll(a.ctx);
+});
+
+// --- Defect 1.2 ---------------------------------------------------------------------
+
+const principalOf = (page: Page) => page.locator('meta[name="facets-principal"]').getAttribute("content");
+
+/**
+ * One browser, two tabs: the second has the login form open from before anyone signed in,
+ * the first is then signed in as Ada. (Once signed in, the login address leads away.)
+ */
+async function twoTabs(browser: Browser) {
+  const ctx = await browser.newContext({ baseURL: baseURL(), viewport: { width: 1440, height: 900 }, locale: "en-US", timezoneId: "Europe/Berlin" });
+  const second = await ctx.newPage();
+  await second.goto("/login");
+  await expect(second.locator("#username")).toBeVisible();
+  const first = await ctx.newPage();
+  await login(first, ADA);
+  return { ctx, first, second };
+}
+
+/** Submits the login form that is open in `page`. */
+async function signInHere(page: Page, who: typeof ADA) {
+  await page.fill("#username", who.name);
+  await page.fill("#password", who.password);
+  await page.click("button[type=submit]");
+  await page.waitForURL((u) => !u.pathname.startsWith("/login"));
+  await expect(page.locator("body")).toHaveAttribute("data-user-name", who.name);
+}
+
+test("defect 1.2: a page left open follows the session: it reloads for the person who signed in, and goes to the login page after signing out", async ({ browser }) => {
+  const { ctx, first, second } = await twoTabs(browser);
+  await first.goto("/account");
+  await expect(first.locator("body")).toHaveAttribute("data-user-name", "ada");
+  const ada = await principalOf(first);
+  expect(ada).toMatch(/^[0-9a-f-]{36}$/);
+  expect(await first.locator("body").getAttribute("data-user")).toBe(ada);
+
+  // Every answer to the page's own requests says whom it was made for.
+  const answer = await first.evaluate(async () => {
+    const res = await fetch("/ui/unread", { credentials: "same-origin", headers: { Accept: "application/json" } });
+    return res.headers.get("x-facets-principal");
+  });
+  expect(answer).toBe(ada);
+
+  // In a second tab of the same browser, someone else signs in.
+  await signInHere(second, BOB);
+  const bob = await principalOf(second);
+  expect(bob).not.toBe(ada);
+
+  // The first tab is not touched by anyone. It notices, and shows the page again for Bob.
+  await expect(first.locator("body")).toHaveAttribute("data-user-name", "bob", { timeout: 15_000 });
+  expect(await principalOf(first)).toBe(bob);
+  await expect(first).toHaveURL(/\/account$/);
+
+  // Signing out in the second tab sends the first to the login page.
+  await second.request.post("/logout", { headers: { Origin: baseURL() }, maxRedirects: 0 });
+  await expect(first).toHaveURL(/\/login\?next=%2Faccount$/, { timeout: 15_000 });
+  await expect(first.locator('meta[name="facets-principal"]')).toHaveCount(0);
+  await closeAll(ctx);
+});
+
+test("defect 1.2: a click in a page whose session has changed does not show the other person's content in it", async ({ browser }) => {
+  const { ctx, first, second } = await twoTabs(browser);
+  await first.goto("/");
+  await expect(first.locator("body")).toHaveAttribute("data-user-name", "ada");
+  // No event stream in this tab: only the answer to the click can tell.
+  await first.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await signInHere(second, BOB);
+
+  // A fragment request (htmx navigation inside the shell) is answered for Bob: reload.
+  const reloaded = first.waitForEvent("load");
+  await first.locator('.sidebar-link[data-nav="inbox"]').click();
+  await reloaded;
+  await expect(first.locator("body")).toHaveAttribute("data-user-name", "bob");
+
+  // Signed out elsewhere: the next fragment request is answered 401 and leads to the login page.
+  await first.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+  await second.request.post("/logout", { headers: { Origin: baseURL() }, maxRedirects: 0 });
+  await first.locator('.sidebar-link[data-nav="inbox"]').click();
+  await expect(first).toHaveURL(/\/login/);
+  await closeAll(ctx);
 });
