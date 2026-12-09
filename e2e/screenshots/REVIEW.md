@@ -242,3 +242,46 @@ No findings. The additions of part 2 sit in the old screens without disturbing t
 and My tickets in the sidebar, the Pages and Tickets tabs and the five "New …" buttons on a
 space, attachments and comments under a document and in the row panel, the type filter in
 the palette, the Workflows tab for the administrator.
+
+## Part 3: the changed screens
+
+Screens of `e2e/23-screens-part3.spec.ts`, 1440×900, light and dark: 31 (a new ticket in
+the side panel), 32 (a selected embedded view, a selected image), 33 (the three pickers
+with nothing to offer), 34 (the message toolbar reached with the keyboard).
+
+### Pass 1
+
+Opened: 31 light, 32 embed light, 32 image dark, 33 rows light.
+
+1. 31: the picture was taken while the panel was still sliding in, so its right part
+   (Share, Upload, Send) was outside the window. Not a defect of the screen: the spec now
+   waits for the panel to stand still.
+2. 32, embedded view: the controls ("Open source", "Remove") floated above the block and
+   covered the line of text before it completely.
+3. 32, image: the same controls covered the end of the line before the image. (The 2×2
+   test picture was replaced by one of a size worth looking at.)
+
+Fixed 2 and 3: the controls sit in the selected block's own top right corner, where they
+cover nothing but the block (for an embedded view its "Open" link, which the controls
+repeat).
+
+### Pass 2
+
+Opened: 31 dark, 32 image light, 32 embed dark, 33 people dark, 33 files light, 34 light.
+
+4. 32, embedded view: the controls stood in the top left corner, over the view's name.
+   They were measured before they had their own width. Fixed: the width is set from the
+   start, they stand at the right.
+
+No other findings. 31: the panel is complete, the title field shows its placeholder and
+holds the focus. 33: "No matching people", "No rows in *Customers …* yet" with the table's
+name in italics, "No files yet" under "Upload a file…"; muted text on the popover surface
+in both themes. 34: the toolbar is visible with the focus ring on "Make a ticket", the
+message has its hover background.
+
+### Pass 3
+
+Opened: 32 embed light and dark, 32 image dark.
+
+No findings. The outline of the selected block uses the accent token in both themes; the
+controls stand inside the block at the top right, on the elevated surface with its shadow.

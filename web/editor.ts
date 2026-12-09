@@ -401,6 +401,9 @@ function selectionFacts(e: Editor): SelectionFacts {
   };
 }
 
+/** How far the controls reach down into the block from its top edge, in pixels. */
+const NODE_MENU_INSET = 40;
+
 /** A second bubble menu: the controls of a selected image or embedded view. */
 const NodeMenu = BubbleMenu.extend({ name: "nodeMenu" });
 
@@ -580,6 +583,14 @@ export function mountEditor(host: HTMLElement): Island {
                 pluginKey: "nodeMenu",
                 element: nodeMenu!,
                 shouldShow: ({ editor: e }) => nodeControls(selectionFacts(e)).length > 0,
+                // In the block's own top right corner, so that no text around it is covered.
+                options: { placement: "top-end", offset: { mainAxis: -NODE_MENU_INSET, crossAxis: -4 }, flip: false },
+                // Measured on the whole block (not on a part of what it shows).
+                getReferencedVirtualElement: () => {
+                  const sel = editor?.state.selection;
+                  const dom = sel instanceof NodeSelection ? editor!.view.nodeDOM(sel.from) : null;
+                  return dom instanceof HTMLElement ? { getBoundingClientRect: () => dom.getBoundingClientRect() } : null;
+                },
               }),
             ]
           : []),

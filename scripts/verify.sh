@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 
 export TEST_ADMIN_URL="${TEST_ADMIN_URL:-postgres://postgres@127.0.0.1:5455/postgres}"
 # Minimum line coverage of the Rust logic modules, in percent.
-RUST_COVERAGE_MIN=0
+RUST_COVERAGE_MIN=85
 step() { printf '\n==> %s\n' "$*"; }
 
 # The two unit stages need no database, no network socket and no browser. Each prints its

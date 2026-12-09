@@ -14,6 +14,8 @@ export default defineConfig({
       include: ["web/logic/**/*.ts"],
       exclude: ["web/**/*.test.ts"],
       reporter: ["text"],
+      // implementation3.md section 7: the run fails below 85 % of the lines.
+      thresholds: { lines: 85 },
     },
   },
 });

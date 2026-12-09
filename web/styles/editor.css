@@ -390,6 +390,8 @@
 
 /* The controls of a selected image or embedded view. */
 .node-menu {
+  /* Its own width from the start: it is placed by its right edge. */
+  width: max-content;
   display: flex;
   align-items: center;
   gap: var(--space-1);
