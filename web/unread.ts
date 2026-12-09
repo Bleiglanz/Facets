@@ -5,22 +5,32 @@
 import htmx from "htmx.org";
 import { addScopeSource, onLive, onResync, onStreamOpen, resubscribe, type LiveEvent } from "./live";
 import { $$ } from "./ui";
+import { badgeText, concerns, empty, fromServer, insideMarks, markRead, shown, watchChanged, type Unread } from "./logic/unread";
 
-let counts: Record<string, number> = {};
-/** Channels to listen to, also when their space is collapsed in the sidebar. */
-let watch: string[] = [];
-/** For each unread channel, the places it is inside, outermost first. */
-let parents: Record<string, string[]> = {};
+let state: Unread = empty();
 let timer: number | undefined;
-/** Unread notifications. */
-let inbox = 0;
+/** Messages the caller sent from this page: their events are not counted. */
+const own = new Set<string>();
 
 const me = () => document.body.dataset.user || "";
+
+/** The caller sent this message from this page. */
+export function noteOwnMessage(id: string) {
+  own.add(id);
+}
+
+/** The caller read this channel to its end: it counts nothing until the server counts again. */
+export function noteRead(channel: string) {
+  const next = markRead(state, channel);
+  if (next === state) return;
+  state = next;
+  applyUnread();
+}
 
 function channelIds(): string[] {
   const tree = $$<HTMLElement>('#sidebar-nav .tree-item[data-facet="channel"]').map((el) => el.dataset.id || "");
   const dms = $$<HTMLElement>("#sidebar-nav .dm-item").map((el) => el.dataset.channel || "");
-  return [...new Set([...tree, ...dms, ...watch])].filter(Boolean);
+  return [...new Set([...tree, ...dms, ...state.watch])].filter(Boolean);
 }
 
 function setBadge(row: HTMLElement | null, n: number, before?: Element | null) {
@@ -37,21 +47,21 @@ function setBadge(row: HTMLElement | null, n: number, before?: Element | null) {
     if (before) before.before(badge);
     else row.append(badge);
   }
-  badge.textContent = n > 99 ? "99+" : String(n);
+  badge.textContent = badgeText(n);
   badge.setAttribute("aria-label", `${n} unread`);
 }
 
 /** Shows the known counts on the channels of the sidebar, and marks the open conversation. */
 export function applyUnread() {
-  setBadge(document.querySelector<HTMLElement>('.sidebar-link[data-nav="inbox"]'), inbox);
+  setBadge(document.querySelector<HTMLElement>('.sidebar-link[data-nav="inbox"]'), state.inbox);
   const page = document.getElementById("page");
   const open = page?.dataset.kind === "channel" ? page.dataset.node : undefined;
   // The channel being read does not flash a badge while its messages arrive.
-  const reading = (id: string) => id === open && document.visibilityState === "visible";
+  const reading = open && document.visibilityState === "visible" ? open : undefined;
   for (const item of $$<HTMLElement>('#sidebar-nav .tree-item[data-facet="channel"]')) {
     const id = item.dataset.id || "";
     const row = item.querySelector<HTMLElement>(":scope > .tree-row");
-    setBadge(row, reading(id) ? 0 : counts[id] || 0, row?.querySelector(".tree-actions"));
+    setBadge(row, shown(state, id, reading), row?.querySelector(".tree-actions"));
   }
   // An unread channel that is not on screen marks the nearest place that is.
   const inTree = (id: string) => document.querySelector<HTMLElement>(`#sidebar-nav .tree-item[data-id="${CSS.escape(id)}"] > .tree-row`);
@@ -59,11 +69,9 @@ export function applyUnread() {
     row.classList.remove("has-unread-inside");
     row.querySelector(":scope > .unread-dot")?.remove();
   }
-  for (const [id, n] of Object.entries(counts)) {
-    if (n <= 0 || reading(id) || inTree(id)) continue;
-    const place = [...(parents[id] ?? [])].reverse().find((p) => inTree(p));
-    const row = place ? inTree(place) : null;
-    if (!row || row.classList.contains("has-unread-inside")) continue;
+  for (const place of insideMarks(state, (id) => !!inTree(id), reading)) {
+    const row = inTree(place);
+    if (!row) continue;
     row.classList.add("has-unread-inside");
     const dot = document.createElement("span");
     dot.className = "unread-dot";
@@ -76,7 +84,7 @@ export function applyUnread() {
   for (const item of $$<HTMLElement>("#sidebar-nav .dm-item")) {
     const id = item.dataset.channel || "";
     const link = item.querySelector<HTMLElement>(".dm-link");
-    setBadge(link, reading(id) ? 0 : counts[id] || 0);
+    setBadge(link, shown(state, id, reading));
     link?.classList.toggle("is-current", id === open);
     if (id === open) link?.setAttribute("aria-current", "page");
     else link?.removeAttribute("aria-current");
@@ -92,13 +100,10 @@ async function refresh() {
       fetch("/ui/dm", { credentials: "same-origin" }),
     ]);
     if (unread.ok) {
-      const r = await unread.json();
-      const before = watch.join(",");
-      counts = r.channels ?? {};
-      parents = r.parents ?? {};
-      watch = r.watch ?? [];
-      inbox = r.inbox ?? 0;
-      if (watch.join(",") !== before) resubscribe();
+      const next = fromServer(await unread.json());
+      const rewatch = watchChanged(state, next);
+      state = next;
+      if (rewatch) resubscribe();
     }
     if (dms.ok) {
       const html = await dms.text();
@@ -141,7 +146,7 @@ function schedule() {
 export function initUnread() {
   addScopeSource(() => [me(), ...channelIds()].filter(Boolean));
   onLive((e: LiveEvent) => {
-    if (e.object === me() || (e.container && channelIds().includes(e.container))) schedule();
+    if (concerns(e, me(), channelIds(), own)) schedule();
   });
   onResync(schedule);
   onStreamOpen(schedule);

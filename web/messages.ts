@@ -9,58 +9,47 @@ import { addScopeSource, onLive, onResync, onStreamOpen, type LiveEvent } from "
 import { $, $$, confirmDialog, HttpError, errorMessage, toast, toastError, withBusy } from "./ui";
 import type { Composer } from "./composer";
 import { pickFiles, uploadFile } from "./files";
+import { dayLabel, group } from "./logic/msggroup";
+import { noteOwnMessage, noteRead } from "./unread";
 
-/** Consecutive messages of one author within this time share one avatar and name. */
-const GROUP_MS = 5 * 60 * 1000;
-
-const dayFmt = new Intl.DateTimeFormat(undefined, { weekday: "long", day: "numeric", month: "long" });
-const dayFmtYear = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "long", year: "numeric" });
 const clockFmt = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
 
-function dayLabel(d: Date): string {
-  const today = new Date();
-  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
-  const diff = Math.round((start(today) - start(d)) / 86_400_000);
-  if (diff === 0) return "Today";
-  if (diff === 1) return "Yesterday";
-  return d.getFullYear() === today.getFullYear() ? dayFmt.format(d) : dayFmtYear.format(d);
+function divider(cls: string, text: string): HTMLElement {
+  const div = document.createElement("div");
+  div.className = cls;
+  div.setAttribute("role", "separator");
+  div.innerHTML = "<span></span>";
+  div.firstElementChild!.textContent = text;
+  return div;
 }
 
 /** Day dividers, author groups, local clock times, and the "New" line above `firstNew`. */
 export function regroup(list: HTMLElement, firstNew?: string | null) {
   for (const d of $$(".msg-day, .msg-new", list)) d.remove();
-  let prev = null as { author: string; ts: number; day: string } | null;
-  for (const m of $$<HTMLElement>(":scope > .msg", list)) {
+  const els = $$<HTMLElement>(":scope > .msg", list);
+  const placed = group(
+    els.map((m) => ({
+      id: m.dataset.id || "",
+      author: m.dataset.author || "",
+      ts: Date.parse(m.dataset.ts || ""),
+      editing: m.classList.contains("is-editing"),
+    })),
+    firstNew,
+  );
+  const today = new Date();
+  els.forEach((m, i) => {
+    const p = placed[i];
+    if (p.day) m.before(divider("msg-day", dayLabel(p.day, today)));
+    if (p.isNew) m.before(divider("msg-new", "New"));
+    m.classList.toggle("msg--cont", p.cont);
     const ts = Date.parse(m.dataset.ts || "");
+    if (isNaN(ts)) return;
     const date = new Date(ts);
-    const day = isNaN(ts) ? "" : `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
-    const isNew = !!firstNew && m.dataset.id === firstNew;
-    if (day && day !== prev?.day) {
-      const div = document.createElement("div");
-      div.className = "msg-day";
-      div.setAttribute("role", "separator");
-      div.innerHTML = "<span></span>";
-      div.firstElementChild!.textContent = dayLabel(date);
-      m.before(div);
-    }
-    if (isNew) {
-      const div = document.createElement("div");
-      div.className = "msg-new";
-      div.setAttribute("role", "separator");
-      div.innerHTML = "<span>New</span>";
-      m.before(div);
-    }
-    const cont =
-      !!prev && !isNew && prev.day === day && prev.author === m.dataset.author && ts - prev.ts < GROUP_MS && !m.classList.contains("is-editing");
-    m.classList.toggle("msg--cont", cont);
     for (const t of $$<HTMLTimeElement>("time[data-clock]", m)) {
-      if (!isNaN(ts)) {
-        t.textContent = clockFmt.format(date);
-        t.title = date.toLocaleString();
-      }
+      t.textContent = clockFmt.format(date);
+      t.title = date.toLocaleString();
     }
-    prev = { author: m.dataset.author || "", ts, day };
-  }
+  });
 }
 
 /** Opens the thread of a channel message in the side panel. */
@@ -134,6 +123,7 @@ export function mountMessages(root: HTMLElement): Island {
   const sendRead = () => {
     if (!canRead()) return;
     dirty = false;
+    noteRead(container);
     // keepalive: the marker is still set when the reader leaves the page right away.
     fetch(`/ui/read/${container}`, { method: "POST", credentials: "same-origin", keepalive: true }).catch(() => {
       dirty = true;
@@ -391,6 +381,7 @@ export function mountMessages(root: HTMLElement): Island {
         else sync();
       }
       const id = el?.dataset.id;
+      if (id) noteOwnMessage(id);
       if (id && files.length) {
         // The message exists; its files follow, and it is shown again with them.
         for (const f of files) {
