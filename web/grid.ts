@@ -10,6 +10,7 @@ import type { Island } from "./app";
 import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
 import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
 import { field, firstLine, formatNumber, fromCell, toRow, typedCell } from "./logic/cells";
+import { Edits } from "./logic/optimistic";
 import { attachDatePicker, closeDatePicker, toDisplay } from "./datepicker";
 import { filterChip as chipHtml, filtersFromConfig, filtersToConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
 import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, request, toast, toastError, withBusy } from "./ui";
@@ -688,16 +689,23 @@ export function mountGrid(host: HTMLElement): Island {
   }
 
   // --- Editing -------------------------------------------------------------------------
-  async function save(row: RowComponent, col: Column, value: unknown, revert: () => void) {
+  const edits = new Edits();
+  async function save(row: RowComponent, col: Column, value: unknown, before: unknown) {
+    const id = String(row.getData().id);
+    const token = edits.start(id, field(col), value, before);
     try {
-      const fresh: RowData = await request("PATCH", `/api/tables/${tableId}/rows/${row.getData().id}`, { [col.id]: fromCell(col, value) }, true);
-      void row.update(toRow(fresh, schema!.columns));
+      const fresh: RowData = await request("PATCH", `/api/tables/${tableId}/rows/${id}`, { [col.id]: fromCell(col, value) }, true);
+      const shown = edits.confirmed(token, toRow(fresh, schema!.columns));
+      if (shown) void row.update(shown);
     } catch (e) {
-      revert();
       if (e instanceof HttpError && e.status === 404) {
+        edits.drop(id);
         void row.delete();
         total = Math.max(0, total - 1);
         renderFooter();
+      } else {
+        const back = edits.failed(token);
+        if (back) void row.update({ [back.field]: back.value });
       }
       toastError(e);
     }
@@ -1158,7 +1166,7 @@ export function mountGrid(host: HTMLElement): Island {
     tab.on("cellEdited", (cell: CellComponent) => {
       const col = colById(Number(cell.getField().slice(1)));
       if (!col) return;
-      void save(cell.getRow(), col, cell.getValue(), () => cell.restoreOldValue());
+      void save(cell.getRow(), col, cell.getValue(), cell.getOldValue());
     });
     tab.on("columnResized", rememberLayout);
     tab.on("columnMoved", rememberLayout);
