@@ -10,6 +10,7 @@ pub mod files;
 pub mod inbox;
 pub mod messages;
 pub mod nodes;
+pub mod policy;
 pub mod refs;
 pub mod rowsql;
 pub mod search;

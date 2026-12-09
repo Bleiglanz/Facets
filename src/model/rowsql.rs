@@ -97,11 +97,11 @@ impl Table {
     }
 
     pub fn can_write(&self) -> bool {
-        self.rights & 4 != 0
+        crate::model::policy::controls(self.rights).edit
     }
 
     pub fn can_admin(&self) -> bool {
-        self.rights & 8 != 0
+        crate::model::policy::controls(self.rights).schema
     }
 }
 

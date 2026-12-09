@@ -81,15 +81,6 @@ pub async fn save(db: Db, user: CurrentUser, Json(def): Json<Value>) -> AppResul
             "a workflow definition is an object".into(),
         ));
     }
-    // The function checks the rest; a category it does not know would fail as a constraint.
-    let known = |s: &Value| matches!(s["category"].as_str(), Some("open" | "active" | "done"));
-    if let Some(states) = def["states"].as_array()
-        && !states.iter().all(known)
-    {
-        return Err(AppError::Rule(
-            "the category of a state is open, active or done".into(),
-        ));
-    }
     let id = workflows::save(&mut *db.conn().await?, &def).await?;
     Ok(Json(json!({ "id": id })))
 }

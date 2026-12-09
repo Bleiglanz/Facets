@@ -271,7 +271,7 @@ impl From<anyhow::Error> for AppError {
 }
 
 /// Capitalises a database rule message for display.
-fn presentable(msg: &str) -> String {
+pub fn presentable(msg: &str) -> String {
     let mut c = msg.chars();
     match c.next() {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),

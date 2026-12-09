@@ -4,6 +4,7 @@
 //! of a table or a space for theirs.
 
 use crate::db::AppResult;
+use crate::model::policy;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::PgConnection;
@@ -132,6 +133,23 @@ pub async fn get(conn: &mut PgConnection, id: i32) -> AppResult<Option<Workflow>
 /// Saves a workflow definition `{id?, name, states: [{id?, name, category, initial}],
 /// transitions: [{from, to, right}]}` (transitions name their states); returns its id.
 pub async fn save(conn: &mut PgConnection, def: &Value) -> AppResult<i32> {
+    // The same checks as in the database, made first so that the refusal needs no
+    // statement. Only the master gets this far in the interface; the database still asks.
+    let id = def.get("id").and_then(Value::as_i64);
+    let stored: Vec<(i32, String, i64)> = sqlx::query_as(
+        "select s.id, s.name, (select count(*) from object o
+                               where o.workflow_id = s.workflow_id and o.state_id = s.id)
+         from workflow_state s where s.workflow_id = $1 order by s.position, s.id",
+    )
+    .bind(id.and_then(|i| i32::try_from(i).ok()))
+    .fetch_all(&mut *conn)
+    .await?;
+    let stored: Vec<policy::StoredState> = stored
+        .into_iter()
+        .map(|(id, name, in_use)| policy::StoredState { id, name, in_use })
+        .collect();
+    policy::check_definition(def, &stored)
+        .map_err(|m| crate::db::AppError::Rule(crate::db::presentable(&m)))?;
     Ok(sqlx::query_scalar("select workflow_save($1)")
         .bind(def)
         .fetch_one(conn)

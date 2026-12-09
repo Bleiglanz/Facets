@@ -5,32 +5,7 @@ use crate::db::{AppError, AppResult};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub const VIEW: i32 = 1;
-pub const COMMENT: i32 = 3;
-pub const EDIT: i32 = 7;
-pub const FULL: i32 = 15;
-
-/// The level a rights mask is shown as.
-pub fn level_of(rights: i32) -> i32 {
-    if rights & 8 != 0 {
-        FULL
-    } else if rights & 4 != 0 {
-        EDIT
-    } else if rights & 2 != 0 {
-        COMMENT
-    } else {
-        VIEW
-    }
-}
-
-pub fn level_label(rights: i32) -> &'static str {
-    match level_of(rights) {
-        FULL => "Full access",
-        EDIT => "Can edit",
-        COMMENT => "Can comment",
-        _ => "Can view",
-    }
-}
+pub use crate::model::policy::{COMMENT, EDIT, FULL, VIEW, level_label, level_of};
 
 #[derive(Debug, Clone)]
 pub struct Info {
@@ -169,9 +144,8 @@ pub async fn grant(
     principal: Uuid,
     rights: i32,
 ) -> AppResult<()> {
-    if ![0, VIEW, COMMENT, EDIT, FULL].contains(&rights) {
-        return Err(AppError::BadRequest("unknown access level".into()));
-    }
+    let rights = crate::model::policy::grant_mask(rights)
+        .ok_or_else(|| AppError::BadRequest("unknown access level".into()))?;
     let exists: bool = sqlx::query_scalar(
         "select exists (select 1 from principal p join object o on o.id = p.object_id
                         where p.object_id = $1 and o.deleted_at is null and p.kind in ('user', 'group'))",

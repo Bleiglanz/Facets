@@ -9,3 +9,4 @@ src/collab/protocol.rs
 src/model/filemeta.rs
 src/auth/rules.rs
 src/auth/ratelimit.rs
+src/model/policy.rs
