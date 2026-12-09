@@ -177,6 +177,290 @@ async fn channels_tickets_files_and_views_go_to_the_trash_and_come_back() {
     app.stop().await;
 }
 
+/// Implementation3.md section 2, item 9: restore from the trash for each kind of object.
+/// What was inside comes back with it: the pages of a space, the rows of a table, the
+/// comments of a document, the messages and threads of a channel.
+#[tokio::test]
+async fn every_kind_comes_back_from_the_trash_with_what_was_inside() {
+    let app = TestApp::start().await;
+    let ada_id = app.create_user("ada", "ada-password-1").await;
+    app.create_user("bob", "bob-password-1").await;
+    let ada = app.login("ada", "ada-password-1").await;
+    let bob = app.login("bob", "bob-password-1").await;
+    let home = home(&app).await;
+    let root = create_node(&app, &ada, home, "space").await;
+    rename(&app, &ada, root, "Workshop").await;
+    app.restrict(ada_id, root).await;
+
+    // One of each kind, each with something inside.
+    let space = create_node(&app, &ada, root, "space").await;
+    rename(&app, &ada, space, "Bench").await;
+    let inner_doc = create_node(&app, &ada, space, "document").await;
+    rename(&app, &ada, inner_doc, "Bench rules").await;
+    let inner_channel = create_node(&app, &ada, space, "channel").await;
+    rename(&app, &ada, inner_channel, "bench-talk").await;
+    say(&app, &ada, inner_channel, "Who has the small drill").await;
+
+    let doc = create_node(&app, &ada, root, "document").await;
+    rename(&app, &ada, doc, "Safety").await;
+    let comment = say(&app, &ada, doc, "Add a line about gloves").await;
+
+    let table = create_node(&app, &ada, root, "datatable").await;
+    rename(&app, &ada, table, "Tools").await;
+    let mut rows = Vec::new();
+    for _ in 0..3 {
+        let (s, v) = api_send(
+            &app,
+            &ada,
+            Method::POST,
+            &format!("/api/tables/{table}/rows"),
+            json!({}),
+        )
+        .await;
+        assert_eq!(s, 201, "{v}");
+        rows.push(v["id"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
+    let (s, v) = api_send(
+        &app,
+        &ada,
+        Method::POST,
+        "/ui/views",
+        json!({"source": table, "name": "As cards", "renderer": "board"}),
+    )
+    .await;
+    assert_eq!(s, 201, "{v}");
+    let row = rows[0];
+
+    let channel = create_node(&app, &ada, root, "channel").await;
+    rename(&app, &ada, channel, "general").await;
+    let first = say(&app, &ada, channel, "The saw is back").await;
+    say(&app, &ada, first, "Finally").await;
+    say(&app, &ada, channel, "And sharpened").await;
+
+    let r = ada
+        .post(app.url("/ui/tickets"))
+        .form(&[
+            ("container", root.to_string()),
+            ("title", "Oil the vice".to_string()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    let ticket: Uuid = r.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let ticket_comment = say(&app, &ada, ticket, "Use the light oil").await;
+
+    let part = reqwest::multipart::Part::bytes(b"drawing".to_vec())
+        .file_name("vice.txt")
+        .mime_str("text/plain")
+        .unwrap();
+    let r = ada
+        .post(app.url(&format!("/ui/files/{doc}")))
+        .multipart(reqwest::multipart::Form::new().part("file", part))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let file: Uuid = r.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    let row_count = |v: &Value| v["data"].as_array().map(|a| a.len()).unwrap_or(0);
+    let (_, before) = api_get(&app, &ada, &format!("/api/tables/{table}/rows")).await;
+    assert_eq!(row_count(&before), 3);
+
+    // --- A row: deleted alone, it leaves the table; restored, it is back in it.
+    assert!(post(&app, &ada, &format!("/ui/nodes/{row}/delete")).await < 300);
+    let (_, page) = api_get(&app, &ada, &format!("/api/tables/{table}/rows")).await;
+    assert_eq!(row_count(&page), 2);
+    assert_eq!(
+        get_text(&app, &ada, &format!("/t/{table}/r/{row}")).await.0,
+        404
+    );
+    let (_, trash) = get_text(&app, &ada, "/trash").await;
+    assert_eq!(entries(&trash).len(), 1, "{:?}", entries(&trash));
+    assert!(
+        entries(&trash)[0].1.starts_with("Row in Tools"),
+        "{:?}",
+        entries(&trash)
+    );
+    assert_eq!(
+        post(&app, &ada, &format!("/ui/nodes/{row}/restore")).await,
+        200
+    );
+    let (_, page) = api_get(&app, &ada, &format!("/api/tables/{table}/rows")).await;
+    assert_eq!(row_count(&page), 3);
+    assert_eq!(
+        get_text(&app, &ada, &format!("/t/{table}/r/{row}")).await.0,
+        200
+    );
+
+    // --- Every other kind, one after the other: gone while deleted, listed once in the
+    // trash, back after the restore together with what was inside.
+    struct Case {
+        what: &'static str,
+        id: Uuid,
+        listed: (&'static str, &'static str),
+        /// Pages that exist exactly while the object is not deleted.
+        pages: Vec<String>,
+        /// (path, text) that the path shows while the object is not deleted.
+        shows: Vec<(String, &'static str)>,
+    }
+    let cases = vec![
+        Case {
+            what: "space",
+            id: space,
+            listed: ("Bench", "Space in Workshop"),
+            pages: vec![
+                format!("/s/{space}"),
+                format!("/d/{inner_doc}"),
+                format!("/c/{inner_channel}"),
+            ],
+            shows: vec![
+                (format!("/s/{space}"), "Bench rules"),
+                (
+                    format!("/ui/messages/{inner_channel}"),
+                    "Who has the small drill",
+                ),
+                (format!("/ui/tree/{root}"), "Bench"),
+            ],
+        },
+        Case {
+            what: "document",
+            id: doc,
+            listed: ("Safety", "Document in Workshop"),
+            pages: vec![
+                format!("/d/{doc}"),
+                format!("/m/{comment}"),
+                format!("/f/{file}"),
+            ],
+            shows: vec![
+                (format!("/ui/messages/{doc}"), "Add a line about gloves"),
+                (format!("/ui/files/{doc}"), "vice.txt"),
+            ],
+        },
+        Case {
+            what: "table",
+            id: table,
+            listed: ("Tools", "Table in Workshop"),
+            pages: vec![
+                format!("/t/{table}"),
+                format!("/t/{table}/r/{}", rows[1]),
+                format!("/api/tables/{table}/rows"),
+            ],
+            shows: vec![(format!("/t/{table}"), "As cards")],
+        },
+        Case {
+            what: "channel",
+            id: channel,
+            listed: ("general", "Channel in Workshop"),
+            pages: vec![format!("/c/{channel}"), format!("/m/{first}")],
+            shows: vec![
+                (format!("/ui/messages/{channel}"), "The saw is back"),
+                (format!("/ui/messages/{channel}"), "And sharpened"),
+                (format!("/ui/messages/{channel}"), "1 reply"),
+                (format!("/ui/messages/{first}"), "Finally"),
+            ],
+        },
+        Case {
+            what: "ticket",
+            id: ticket,
+            listed: ("T-1 Oil the vice", "Ticket in Workshop"),
+            pages: vec![format!("/k/{ticket}"), format!("/m/{ticket_comment}")],
+            shows: vec![(format!("/ui/messages/{ticket}"), "Use the light oil")],
+        },
+        Case {
+            what: "file",
+            id: file,
+            listed: ("vice.txt", "File in Safety"),
+            pages: vec![format!("/f/{file}"), format!("/f/{file}/page")],
+            shows: vec![(format!("/ui/files/{doc}"), "vice.txt")],
+        },
+    ];
+    // A page, or (the permanent link of a message) the way to its page.
+    let alive = |status: reqwest::StatusCode| status == 200 || status == 303;
+    for case in &cases {
+        let what = case.what;
+        for p in &case.pages {
+            assert!(alive(get_text(&app, &ada, p).await.0), "{what}: {p} before");
+        }
+        for (p, text) in &case.shows {
+            assert!(
+                get_text(&app, &ada, p).await.1.contains(text),
+                "{what}: {p} shows {text} before"
+            );
+        }
+        assert!(
+            post(&app, &ada, &format!("/ui/nodes/{}/delete", case.id)).await < 300,
+            "{what}"
+        );
+        for p in &case.pages {
+            assert_eq!(
+                get_text(&app, &ada, p).await.0,
+                404,
+                "{what}: {p} while deleted"
+            );
+        }
+        for (p, text) in &case.shows {
+            // The file list of the document and the tree of the space stay; the entry goes.
+            let (_, body) = get_text(&app, &ada, p).await;
+            assert!(!body.contains(text), "{what}: {p} still shows {text}");
+        }
+        let (_, trash) = get_text(&app, &ada, "/trash").await;
+        assert_eq!(
+            entries(&trash),
+            vec![(case.listed.0.to_string(), case.listed.1.to_string())],
+            "{what}: listed once, without what is inside"
+        );
+        // Not for someone without rights.
+        assert!(
+            get_text(&app, &bob, "/trash")
+                .await
+                .1
+                .contains("Trash is empty")
+        );
+        assert!(
+            post(&app, &bob, &format!("/ui/nodes/{}/restore", case.id)).await >= 400,
+            "{what}"
+        );
+
+        assert_eq!(
+            post(&app, &ada, &format!("/ui/nodes/{}/restore", case.id)).await,
+            200,
+            "{what}"
+        );
+        assert!(
+            get_text(&app, &ada, "/trash")
+                .await
+                .1
+                .contains("Trash is empty"),
+            "{what}"
+        );
+        for p in &case.pages {
+            assert!(
+                alive(get_text(&app, &ada, p).await.0),
+                "{what}: {p} after the restore"
+            );
+        }
+        for (p, text) in &case.shows {
+            assert!(
+                get_text(&app, &ada, p).await.1.contains(text),
+                "{what}: {p} shows {text} again"
+            );
+        }
+    }
+    // The rows of the table are all back, and it can be worked with.
+    let (_, page) = api_get(&app, &ada, &format!("/api/tables/{table}/rows")).await;
+    assert_eq!(row_count(&page), 3);
+    say(&app, &ada, channel, "Written after the restore").await;
+    app.stop().await;
+}
+
 #[tokio::test]
 async fn the_activity_list_names_comments_assignments_and_derived_objects() {
     let app = TestApp::start().await;
