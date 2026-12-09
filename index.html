@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Facets: documents, tables, chat and tickets on one data model</title>
+<meta name="description" content="Facets is a self-hosted team workspace in one Rust binary on PostgreSQL 18. Documents, tables, channels, tickets and files are one kind of object, and the database enforces who may see what.">
+<meta property="og:title" content="Facets: one object, nine facets">
+<meta property="og:description" content="A self-hosted team workspace where documents, tables, chat and tickets share one data model and one permission system, enforced by PostgreSQL row-level security.">
+<meta property="og:image" content="https://bleiglanz.github.io/Facets/e2e/screenshots/25-board-desktop-light.png">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 29 11 16 30 3 11z' fill='%239e1b4f'/%3E%3Cpath d='M16 2 21 11 16 30 11 11z' fill='%23d9477f'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #f2f4f8;
+  --surface: #ffffff;
+  --sunk: #e7ebf2;
+  --ink: #131b2e;
+  --muted: #56617a;
+  --line: #d3dae6;
+  --garnet: #9e1b4f;
+  --garnet-soft: #f6e3ea;
+  --teal: #0b6e6e;
+  --code-bg: #131b2e;
+  --code-ink: #dfe6f3;
+  --code-dim: #8794ad;
+  --code-key: #f08fb3;
+  --code-str: #7fd6cf;
+  --display: "Bricolage Grotesque", "IBM Plex Sans", system-ui, sans-serif;
+  --body: "IBM Plex Sans", system-ui, sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --wrap: 74rem;
+  --gutter: clamp(1.25rem, 4vw, 3rem);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1320;
+    --surface: #151d2e;
+    --sunk: #0a0f1a;
+    --ink: #e9edf5;
+    --muted: #9ca8be;
+    --line: #283349;
+    --garnet: #f27aa6;
+    --garnet-soft: #3a1727;
+    --teal: #58c9c4;
+    --code-bg: #0a0f1a;
+  }
+}
+* { box-sizing: border-box; }
+.deep > *, .turner > *, .run > *, .intro > *, .facts > *, .hero-head > *, footer .wrap > * { min-width: 0; }
+html { scroll-padding-top: 1rem; scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 1.0625rem/1.6 var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+img { display: block; max-width: 100%; height: auto; }
+a { color: inherit; text-decoration-color: var(--garnet); text-decoration-thickness: 2px; text-underline-offset: 0.2em; }
+a:hover { color: var(--garnet); }
+:focus-visible { outline: 3px solid var(--garnet); outline-offset: 3px; border-radius: 4px; }
+code, pre { font-family: var(--mono); }
+p code, li code, td code, dd code { font-size: 0.9em; background: var(--sunk); padding: 0.1em 0.35em; border-radius: 4px; }
+h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.05; letter-spacing: -0.02em; margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(2.6rem, 7.4vw, 6rem); font-weight: 800; letter-spacing: -0.035em; line-height: 0.96; }
+h2 { font-size: clamp(2rem, 4.4vw, 3.4rem); }
+h3 { font-size: 1.45rem; line-height: 1.2; letter-spacing: -0.01em; }
+p { margin: 0 0 1em; max-width: 66ch; }
+.wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gutter); }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 1rem; top: 1rem; background: var(--surface); padding: 0.5rem 1rem; z-index: 10; }
+
+/* top bar */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 1.25rem; padding-bottom: 1.25rem; }
+.brand { display: inline-flex; align-items: center; gap: 0.6rem; font: 700 1.3rem/1 var(--display); text-decoration: none; letter-spacing: -0.02em; }
+.brand svg { width: 1.6rem; height: 1.6rem; }
+.top nav { display: flex; gap: 1.5rem; font-size: 0.95rem; }
+.top nav a { text-decoration: none; color: var(--muted); }
+.top nav a:hover { color: var(--ink); }
+.top nav .src { color: var(--ink); font-weight: 600; }
+@media (max-width: 46rem) { .top nav a:not(.src) { display: none; } }
+
+/* hero */
+.hero { padding-top: clamp(2.5rem, 7vw, 6rem); }
+.hero p.lede { font-size: clamp(1.15rem, 1.9vw, 1.4rem); line-height: 1.45; max-width: 46ch; color: var(--muted); margin: 1.75rem 0 0; }
+.hero p.lede strong { color: var(--ink); font-weight: 500; }
+.hero-head { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 2rem 4rem; align-items: end; }
+@media (max-width: 60rem) { .hero-head { grid-template-columns: 1fr; } }
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-top: 2rem; }
+.btn { display: inline-block; padding: 0.8rem 1.3rem; border-radius: 999px; font-weight: 600; text-decoration: none; border: 2px solid var(--ink); }
+.btn.primary { background: var(--ink); color: var(--bg); }
+.btn.primary:hover { background: var(--garnet); border-color: var(--garnet); color: #fff; }
+.btn:hover { border-color: var(--garnet); }
+
+/* the turner: one object seen through each facet */
+.turner { margin-top: clamp(2.5rem, 6vw, 4.5rem); display: grid; grid-template-columns: 12.5rem minmax(0, 1fr) 19rem; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); overflow: hidden; }
+.turner [role=tablist] { display: flex; flex-direction: column; padding: 0.75rem; gap: 2px; border-right: 1px solid var(--line); }
+.turner [role=tab] { all: unset; cursor: pointer; padding: 0.55rem 0.85rem; border-radius: 9px; font: 500 1rem/1.3 var(--body); color: var(--muted); display: flex; justify-content: space-between; align-items: baseline; }
+.turner [role=tab]:hover { color: var(--ink); background: var(--sunk); }
+.turner [role=tab][aria-selected=true] { background: var(--garnet); color: #fff; }
+@media (prefers-color-scheme: dark) { .turner [role=tab][aria-selected=true] { color: #1a0a12; } }
+.turner [role=tab]:focus-visible { outline: 3px solid var(--garnet); outline-offset: 2px; }
+.turner .shot { background: var(--sunk); padding: clamp(0.75rem, 2vw, 1.5rem); display: flex; align-items: center; min-height: 18rem; }
+.turner .shot img { border-radius: 8px; border: 1px solid var(--line); width: 100%; }
+.turner .record { border-left: 1px solid var(--line); padding: 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
+.record h3 { font-size: 1.25rem; }
+.record p { font-size: 0.95rem; line-height: 1.5; color: var(--muted); margin: 0; }
+.record pre { margin: 0; font-size: 0.8rem; line-height: 1.65; background: var(--code-bg); color: var(--code-ink); padding: 0.9rem 1rem; border-radius: 10px; overflow-x: auto; }
+.record pre .k { color: var(--code-dim); }
+.record pre .v { color: var(--code-str); }
+.record pre .f { color: var(--code-key); font-weight: 500; }
+@media (max-width: 68rem) {
+  .turner { grid-template-columns: 1fr; }
+  .turner [role=tablist] { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+  .turner [role=tab] { white-space: nowrap; }
+  .turner .record { border-left: 0; border-top: 1px solid var(--line); }
+  .turner .shot { min-height: 0; }
+}
+
+/* sections */
+main > section.wrap { padding-top: clamp(4.5rem, 10vw, 8.5rem); }
+.intro { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 2rem 4rem; }
+.intro > div > p:first-child { font-size: 1.2rem; line-height: 1.5; }
+@media (max-width: 60rem) { .intro { grid-template-columns: 1fr; } }
+
+table.versus { width: 100%; border-collapse: collapse; margin-top: 3rem; font-size: 0.98rem; }
+.versus th, .versus td { text-align: left; vertical-align: top; padding: 1rem 1.25rem 1rem 0; border-top: 1px solid var(--line); }
+.versus thead th { border-top: 0; font: 700 1.05rem/1.2 var(--display); padding-bottom: 0.75rem; }
+.versus tbody th { font-weight: 600; width: 22%; }
+.versus td:last-child { color: var(--ink); }
+.versus td:nth-child(2) { color: var(--muted); }
+@media (max-width: 46rem) {
+  .versus thead { display: none; }
+  .versus tr { display: block; border-top: 1px solid var(--line); padding: 1rem 0; }
+  .versus th, .versus td { display: block; border: 0; padding: 0.15rem 0; width: auto; }
+  .versus td:nth-child(2)::before { content: "Elsewhere: "; font-weight: 600; }
+  .versus td:last-child::before { content: "In Facets: "; font-weight: 600; color: var(--garnet); }
+}
+
+.deep { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 1.5rem 4rem; padding: 3rem 0; border-top: 1px solid var(--line); align-items: start; }
+.deep:first-of-type { margin-top: 3rem; }
+.deep h3 { margin-bottom: 0.9rem; }
+.deep p { font-size: 1rem; }
+.deep ul { margin: 0; padding-left: 1.1rem; max-width: 62ch; }
+.deep li { margin-bottom: 0.45rem; }
+@media (max-width: 60rem) { .deep { grid-template-columns: 1fr; } }
+pre.code { margin: 0; background: var(--code-bg); color: var(--code-ink); border-radius: 14px; padding: 1.25rem 1.4rem; font-size: 0.82rem; line-height: 1.7; overflow-x: auto; tab-size: 2; }
+pre.code .c { color: var(--code-dim); }
+pre.code .k { color: var(--code-key); }
+pre.code .s { color: var(--code-str); }
+figure { margin: 0; }
+figcaption { font-size: 0.88rem; color: var(--muted); margin-top: 0.6rem; }
+pre.code + pre.code { margin-top: 1rem; }
+
+ol.life { list-style: none; counter-reset: step; margin: 3rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0; border-top: 1px solid var(--line); }
+ol.life li { counter-increment: step; padding: 1.5rem 1.5rem 1.5rem 0; border-bottom: 1px solid var(--line); }
+ol.life li::before { content: counter(step); display: block; font: 800 2.4rem/1 var(--display); color: var(--garnet); margin-bottom: 0.6rem; }
+ol.life strong { display: block; font: 700 1.1rem/1.25 var(--display); margin-bottom: 0.35rem; }
+ol.life span { font-size: 0.95rem; color: var(--muted); }
+
+.tour { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2.5rem 1.5rem; margin-top: 3rem; }
+.tour figure { grid-column: span 3; }
+.tour figure.wide { grid-column: span 4; }
+.tour figure.narrow { grid-column: span 2; }
+.tour img { border-radius: 12px; border: 1px solid var(--line); width: 100%; }
+.tour figcaption { font-size: 0.98rem; color: var(--ink); max-width: 46ch; }
+.tour figcaption b { font-family: var(--display); font-size: 1.1rem; display: block; margin-bottom: 0.15rem; }
+@media (max-width: 52rem) { .tour figure, .tour figure.wide, .tour figure.narrow { grid-column: 1 / -1; } }
+
+.facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 3rem 4rem; margin-top: 3rem; }
+@media (max-width: 60rem) { .facts { grid-template-columns: 1fr; } }
+dl.stack { margin: 0; display: grid; grid-template-columns: 9.5rem 1fr; }
+dl.stack dt, dl.stack dd { margin: 0; padding: 0.8rem 0; border-top: 1px solid var(--line); }
+dl.stack dt { font-weight: 600; }
+dl.stack dd { color: var(--muted); }
+dl.count { margin: 0; align-content: start; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.75rem 2rem; }
+dl.count div { border-top: 3px solid var(--ink); padding-top: 0.6rem; }
+dl.count dt { font-size: 0.95rem; color: var(--muted); }
+dl.count dd { margin: 0; font: 800 2.6rem/1 var(--display); letter-spacing: -0.03em; }
+
+.run { background: var(--ink); color: var(--bg); border-radius: 22px; padding: clamp(1.75rem, 5vw, 4rem); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 2rem 4rem; align-items: center; }
+.run p { color: inherit; opacity: 0.8; }
+.run pre.code { background: rgba(0, 0, 0, 0.35); }
+.run a { text-decoration-color: currentColor; }
+.run a:hover { color: inherit; opacity: 0.75; }
+@media (prefers-color-scheme: dark) { .run { background: var(--surface); color: var(--ink); border: 1px solid var(--line); } .run pre.code { background: var(--code-bg); } }
+@media (max-width: 60rem) { .run { grid-template-columns: 1fr; } }
+
+.limits ul { margin: 2rem 0 0; padding: 0; list-style: none; columns: 2; column-gap: 4rem; max-width: none; }
+.limits li { break-inside: avoid; padding: 0.9rem 0; border-top: 1px solid var(--line); }
+.limits li b { font-weight: 600; }
+@media (max-width: 52rem) { .limits ul { columns: 1; } }
+
+footer { margin-top: clamp(5rem, 10vw, 9rem); border-top: 1px solid var(--line); padding: 3rem 0 4rem; }
+footer .wrap { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 2rem 4rem; }
+footer h2 { font-size: 1.6rem; margin-bottom: 0.8rem; }
+footer p { font-size: 0.98rem; color: var(--muted); }
+footer address { font-style: normal; font-size: 0.98rem; line-height: 1.9; }
+@media (max-width: 52rem) { footer .wrap { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="wrap top">
+  <a class="brand" href="#top" aria-label="Facets">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 29 11 16 30 3 11z" fill="var(--garnet)"/><path d="M16 2 21 11 16 30 11 11z" fill="var(--bg)" opacity=".45"/><path d="M3 11h26" stroke="var(--bg)" stroke-width="1.2" opacity=".6"/></svg>
+    Facets
+  </a>
+  <nav aria-label="Sections">
+    <a href="#why">Why</a>
+    <a href="#engine">Under the hood</a>
+    <a href="#tour">Tour</a>
+    <a href="#run">Run it</a>
+    <a class="src" href="https://github.com/Bleiglanz/Facets">Source on GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+<div class="wrap hero" id="top">
+  <div class="hero-head">
+    <h1>Your documents, tables, chat and tickets are the same thing.</h1>
+    <div>
+      <p class="lede"><strong>Facets is a self-hosted team workspace built on that idea.</strong> Every page, row, message, ticket and file is one kind of object in PostgreSQL, so sharing, search, linking and live updates are written once and work everywhere.</p>
+      <div class="actions">
+        <a class="btn primary" href="#run">Run it with Compose</a>
+        <a class="btn" href="https://github.com/Bleiglanz/Facets">Read the source</a>
+      </div>
+    </div>
+  </div>
+
+  <div class="turner" id="turner">
+    <div role="tablist" aria-label="Turn the object: choose a facet" aria-orientation="vertical">
+      <button role="tab" id="t-space" aria-controls="turner-panel" aria-selected="false" tabindex="-1" data-f="space">Space</button>
+      <button role="tab" id="t-document" aria-controls="turner-panel" aria-selected="true" tabindex="0" data-f="document">Document</button>
+      <button role="tab" id="t-datatable" aria-controls="turner-panel" aria-selected="false" tabindex="-1" data-f="datatable">Table</button>
+      <button role="tab" id="t-row" aria-controls="turner-panel" aria-selected="false" tabindex="-1" data-f="row">Row</button>
+      <button role="tab" id="t-channel" aria-controls="turner-panel" aria-selected="false" tabindex="-1" data-f="channel">Channel</button>
+      <button role="tab" id="t-message" aria-controls="turner-panel" aria-selected="false" tabindex="-1" data-f="message">Message</button>
+      <button role="tab" id="t-ticket" aria-controls="turner-panel" aria-selected="false" tabindex="-1" data-f="ticket">Ticket</button>
+      <button role="tab" id="t-file" aria-controls="turner-panel" aria-selected="false" tabindex="-1" data-f="file">File</button>
+      <button role="tab" id="t-view" aria-controls="turner-panel" aria-selected="false" tabindex="-1" data-f="view">View</button>
+    </div>
+    <div class="shot">
+      <picture>
+        <source id="turner-dark" media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/03-document-desktop-dark.png">
+        <img id="turner-img" src="e2e/screenshots/03-document-desktop-light.png" width="1440" height="900" alt="A document in Facets, edited by two people">
+      </picture>
+    </div>
+    <div class="record" role="tabpanel" id="turner-panel" aria-labelledby="t-document" aria-live="polite">
+      <h3 id="turner-title">Document</h3>
+      <pre aria-label="The row in the object table"><span class="k">table        </span>object
+<span class="k">id           </span><span class="v">uuidv7()</span>
+<span class="k">facet        </span><span class="f" id="turner-facet">document</span>
+<span class="k">container_id </span><span class="v" id="turner-container">a space</span>
+<span class="k">acl_id       </span><span class="v">inherited or own</span>
+<span class="k">state_id     </span><span class="v" id="turner-state">draft</span>
+<span class="k">deleted_at   </span><span class="v">null</span></pre>
+      <p id="turner-text">Rich text edited by several people at once. The CRDT state and a plain-text projection for search are saved together.</p>
+    </div>
+  </div>
+</div>
+
+<section class="wrap" id="why">
+  <div class="intro">
+    <h2>Why one model instead of five products</h2>
+    <div>
+      <p>A team's work is one graph. A decision is made in a chat, written up in a document, tracked as a ticket and counted in a table. Most tool suites store those in separate systems and then spend years gluing them back together with integrations, sync jobs and a permission model per product.</p>
+      <p>Facets starts from the other end. There is one table of objects. A document, a row and a message differ only in their <em>facet</em>: the extra columns that kind carries. Everything that makes a workspace feel whole is attached to the object, not to the kind.</p>
+      <p>The second decision follows from the first. If all content is one table, access control can be one rule, and that rule can live in the database where no handler can forget it.</p>
+    </div>
+  </div>
+
+  <table class="versus">
+    <thead><tr><th scope="col"><span class="skip">Topic</span></th><th scope="col">Elsewhere</th><th scope="col">In Facets</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Permissions</th><td>Checked in application code, once per feature, and every new endpoint is a chance to miss one.</td><td>Row-level security on the object table. A query cannot return a row its user may not read, whoever wrote the query.</td></tr>
+      <tr><th scope="row">Cross-linking</th><td>Links between tools are URLs that break, or integrations that copy data.</td><td>A mention, an embed, an assignee and "made from this" are edges between two objects, with backlinks for free.</td></tr>
+      <tr><th scope="row">New kinds of content</th><td>A new product, a new schema, a new search index.</td><td>A new facet in the catalog. Sharing, trash, activity, search and live updates already apply.</td></tr>
+      <tr><th scope="row">Aggregates</th><td>Dashboards computed by a service account that sees everything.</td><td>Charts run as the person looking. Two people with different rights get different numbers, and are told so.</td></tr>
+      <tr><th scope="row">Operations</th><td>A queue, a cache, a search cluster, a sync server.</td><td>One binary and PostgreSQL 18. Backup is one dump and one directory.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section class="wrap" id="engine">
+  <h2>Under the hood</h2>
+
+  <div class="deep">
+    <div>
+      <h3>The object table</h3>
+      <p>Nine kinds of thing share this table. The facet says which extra columns exist, and a catalog (<code>facet_def</code>, <code>column_def</code>) describes them, including the tables users create at run time. The same code therefore renders a row form, a ticket page and a grid.</p>
+      <p>Containers form a strict tree. The effective access list is materialised on every object, so a rights check is an integer comparison and never a walk up the tree.</p>
+    </div>
+    <figure>
+<pre class="code"><span class="k">create table</span> object (
+  id           uuid <span class="k">primary key default</span> uuidv7(),
+  facet_id     int    <span class="k">not null references</span> facet_def,   <span class="c">-- immutable</span>
+  container_id uuid   <span class="k">references</span> object,               <span class="c">-- null only for roots; strict tree</span>
+  acl_id       bigint <span class="k">not null references</span> acl,         <span class="c">-- effective, materialized</span>
+  workflow_id  int,
+  state_id     int,
+  created_by   uuid   <span class="k">not null</span>,
+  created_at   timestamptz <span class="k">not null default</span> now(),
+  deleted_at   timestamptz,
+  <span class="k">foreign key</span> (workflow_id, state_id) <span class="k">references</span> workflow_state,
+  <span class="k">check</span> ((workflow_id <span class="k">is null</span>) = (state_id <span class="k">is null</span>))
+);</pre>
+      <figcaption>From <code>sql/01_core.sql</code>.</figcaption>
+    </figure>
+  </div>
+
+  <div class="deep">
+    <div>
+      <h3>The database is the security boundary</h3>
+      <p>The server connects as a role that is subject to row-level security and cannot write the object table. Every request is one transaction that first states who is asking. From that statement on, PostgreSQL filters every query, join, count and aggregate.</p>
+      <p>An object you may not see is not "forbidden". It is absent, so the answer is a 404, in a page, a search result or a chart alike. Structural changes (create, move, delete, restore, share, change state, save rich text) go through 81 SQL functions that check rights themselves.</p>
+      <p>The server never opens an owner connection while serving requests, so there is no code path that bypasses the policy.</p>
+    </div>
+    <figure>
+<pre class="code"><span class="c">-- the whole read rule for every kind of content</span>
+<span class="k">alter table</span> object <span class="k">enable row level security</span>;
+<span class="k">create policy</span> object_select <span class="k">on</span> object <span class="k">for select to</span> app_user
+  <span class="k">using</span> (acl_id = <span class="k">any</span> ((<span class="k">select</span> acls_with(1))::bigint[]));
+
+<span class="c">-- facet tables, edges, the log and rich text follow their object</span>
+<span class="k">create policy</span> edge_select <span class="k">on</span> edge <span class="k">for select to</span> app_user
+  <span class="k">using</span> (<span class="k">exists</span> (<span class="k">select</span> 1 <span class="k">from</span> object o <span class="k">where</span> o.id = src));</pre>
+<pre class="code"><span class="c">-- how every request begins</span>
+<span class="k">begin</span>;
+<span class="k">select</span> set_config(<span class="s">'app.principal'</span>, $1, true);
+<span class="c">-- ... the handler's queries, all filtered ...</span>
+<span class="k">commit</span>;</pre>
+    </figure>
+  </div>
+
+  <div class="deep">
+    <div>
+      <h3>Views are compiled, not interpreted</h3>
+      <p>A saved grid, board, calendar or chart is a small specification stored as an object. Before it runs, the server validates it against the catalog of its source: a column of another table, an operator that does not fit the column's type, or an unknown key is refused.</p>
+      <p>It is then compiled to one SQL statement. Identifiers come only from the catalog, validated and quoted; values are always bound parameters. The statement runs in the caller's transaction, so row-level security applies to the aggregate too, and the result says when hidden rows may make it incomplete.</p>
+      <p>A view embedded in a document is resolved per reader. Someone without rights on the source sees "No access", not somebody else's numbers.</p>
+    </div>
+    <figure>
+<pre class="code"><span class="k">pub struct</span> Spec {
+    <span class="k">pub</span> filters: Vec&lt;Filter&gt;,
+    <span class="k">pub</span> sorts: Vec&lt;(Key, bool)&gt;,
+    <span class="k">pub</span> columns: Vec&lt;i32&gt;,
+    <span class="k">pub</span> group_by: Option&lt;Key&gt;,
+    <span class="k">pub</span> date: Option&lt;i32&gt;,
+    <span class="k">pub</span> chart: Option&lt;Chart&gt;,
+}</pre>
+      <figcaption>From <code>src/model/views.rs</code>. Columns are catalog ids, never names from the request.</figcaption>
+    </figure>
+  </div>
+
+  <div class="deep">
+    <div>
+      <h3>Collaboration without a sync service</h3>
+      <p>Rich text is a CRDT: Yjs in the browser, yrs in the server, speaking the y-sync protocol over a WebSocket. A room is keyed by object and column and lives in the server's memory while someone has it open.</p>
+    </div>
+    <ul>
+      <li>Two seconds after the last change, and on shutdown, the room is saved through one SQL function. It stores the CRDT state, a plain-text projection for search, and the mentions and embeds found in the text, in one transaction.</li>
+      <li>If the save is refused because rights changed, the room reloads from the database instead of holding on to text nobody may write.</li>
+      <li>Read-only users get a read-only connection, and users without access get none.</li>
+      <li>Chat messages and comments are not CRDTs. Their content is a closed set of nodes and marks that the server validates and renders itself.</li>
+    </ul>
+  </div>
+
+  <div class="deep">
+    <div>
+      <h3>Live updates from <code>NOTIFY</code></h3>
+      <p>There is no message broker. The SQL functions announce each change with <code>pg_notify</code> at commit. The server holds one listening connection and fans events out to one server-sent event stream per page.</p>
+      <p>An event reaches a page only if its user may read the object it concerns, and it carries ids, not content. The page then asks for what changed through the ordinary, filtered routes.</p>
+    </div>
+    <div>
+      <p>This design produced the project's most instructive bug. Pages froze after quiet periods, and nothing was slow on the server. The cause was in the browser: it opens at most six HTTP/1.1 connections per host, each page held one for its stream, and pages kept in the back/forward cache held theirs too. At six, every further request waited.</p>
+      <p>The server now keeps three streams per session and tells the oldest to let go. Two regression tests replay real idle gaps for eight minutes and fail on any request slower than a second.</p>
+    </div>
+  </div>
+
+  <div class="deep">
+    <div>
+      <h3>Files you cannot weaponise</h3>
+      <p>Uploads stream to disk under their SHA-256, so identical content is stored once, and the size limit is enforced while bytes arrive, not after.</p>
+    </div>
+    <ul>
+      <li>A file is an object attached to a document, row, message or ticket, and follows that object's rights.</li>
+      <li>Every download carries <code>nosniff</code> and a sandboxing policy.</li>
+      <li>Only content that really is PNG, JPEG, GIF or WebP is shown inline. The type an upload claims is ignored.</li>
+      <li>The application's own pages run under a Content-Security-Policy with no inline scripts and no <code>eval</code>.</li>
+    </ul>
+  </div>
+
+  <h3 style="margin-top:3rem">One request, start to finish</h3>
+  <ol class="life">
+    <li><strong>Authenticate</strong><span>The session cookie is looked up. State-changing requests and WebSockets must come from the configured origin.</span></li>
+    <li><strong>Open a transaction</strong><span>It begins with <code>set_config('app.principal', …)</code>. Nothing runs outside it.</span></li>
+    <li><strong>Query as the user</strong><span>Handlers use plain sqlx queries. Row-level security decides what comes back.</span></li>
+    <li><strong>Change through functions</strong><span>Writes call SQL functions that check rights, log the operation and queue a notification.</span></li>
+    <li><strong>Render HTML</strong><span>maud templates produce the page or the htmx fragment. No client-side state store.</span></li>
+    <li><strong>Commit and notify</strong><span>At commit, PostgreSQL delivers the event and open pages of permitted users refetch.</span></li>
+  </ol>
+</section>
+
+<section class="wrap" id="tour">
+  <h2>What a team actually gets</h2>
+  <div class="tour">
+    <figure class="wide">
+      <picture><source media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/20-channel-thread-desktop-dark.png"><img loading="lazy" src="e2e/screenshots/20-channel-thread-desktop-light.png" width="1440" height="900" alt="A channel with a thread open in a side panel"></picture>
+      <figcaption><b>Channels, threads and direct messages</b>Unread counts in the sidebar, a "New" line at the first unread message, and a composer where Enter sends and Up edits your last message.</figcaption>
+    </figure>
+    <figure class="narrow">
+      <picture><source media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/24-ticket-mobile-dark.png"><img loading="lazy" src="e2e/screenshots/24-ticket-mobile-light.png" width="390" height="844" alt="A ticket on a narrow screen"></picture>
+      <figcaption><b>Every screen, narrow too</b>Light and dark themes are complete, from one set of design tokens.</figcaption>
+    </figure>
+    <figure>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/05-table-desktop-dark.png"><img loading="lazy" src="e2e/screenshots/05-table-desktop-light.png" width="1440" height="900" alt="A table with typed columns"></picture>
+      <figcaption><b>Tables with real types</b>Text, numbers, dates, checkboxes, files and relations to other tables, edited in the grid and live for everyone.</figcaption>
+    </figure>
+    <figure>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/25-board-desktop-dark.png"><img loading="lazy" src="e2e/screenshots/25-board-desktop-light.png" width="1440" height="900" alt="A ticket board grouped by workflow state"></picture>
+      <figcaption><b>Tickets on a board</b>Dragging a card is a workflow transition. One the workflow forbids snaps back.</figcaption>
+    </figure>
+    <figure>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/23-document-embed-desktop-dark.png"><img loading="lazy" src="e2e/screenshots/23-document-embed-desktop-light.png" width="1440" height="900" alt="A document with an embedded chart"></picture>
+      <figcaption><b>Live views inside documents</b>Type <code>@</code> to mention a person, link a page or embed a chart that stays current.</figcaption>
+    </figure>
+    <figure>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/26-calendar-desktop-dark.png"><img loading="lazy" src="e2e/screenshots/26-calendar-desktop-light.png" width="1440" height="900" alt="A calendar view of a table"></picture>
+      <figcaption><b>Grid, board, calendar, chart</b>Saved views on any table or on a space's tickets, as tabs.</figcaption>
+    </figure>
+    <figure>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/29-inbox-desktop-dark.png"><img loading="lazy" src="e2e/screenshots/29-inbox-desktop-light.png" width="1440" height="900" alt="The inbox with mentions and assignments"></picture>
+      <figcaption><b>An inbox</b>Mentions, assignments, replies and state changes, with a badge that rises without a reload.</figcaption>
+    </figure>
+    <figure>
+      <picture><source media="(prefers-color-scheme: dark)" srcset="e2e/screenshots/30-workflow-matrix-desktop-dark.png"><img loading="lazy" src="e2e/screenshots/30-workflow-matrix-desktop-light.png" width="1440" height="900" alt="The workflow editor with its transition matrix"></picture>
+      <figcaption><b>Workflows you can edit</b>States, a transition matrix with the right each move needs, defaults per kind and overrides per space.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="wrap" id="stack">
+  <h2>Small enough to read in a weekend</h2>
+  <div class="facts">
+    <dl class="stack">
+      <dt>Server</dt><dd>Rust, Axum, sqlx with runtime queries, so the build needs no database</dd>
+      <dt>Database</dt><dd>PostgreSQL 18: row-level security, <code>uuidv7()</code>, full-text search, <code>LISTEN</code>/<code>NOTIFY</code></dd>
+      <dt>Pages</dt><dd>maud templates and htmx; no front-end framework, no CSS framework</dd>
+      <dt>Editor</dt><dd>Tiptap (MIT packages only) on Yjs, with yrs on the server</dd>
+      <dt>Grid and views</dt><dd>Tabulator, SortableJS, Chart.js</dd>
+      <dt>Passwords</dt><dd>Argon2id, rate-limited sign-in, server-side sessions</dd>
+      <dt>Deployment</dt><dd>One binary with assets and migrations embedded; Dockerfile, Compose file, systemd unit, Caddy example</dd>
+      <dt>No</dt><dd>ORM, message broker, cache, search cluster or separate sync server</dd>
+    </dl>
+    <dl class="count">
+      <div><dd>1</dd><dt>process to run, plus PostgreSQL</dt></div>
+      <div><dd>7</dd><dt>SQL migrations hold the whole model</dt></div>
+      <div><dd>93</dd><dt>Rust tests, each on a fresh database</dt></div>
+      <div><dd>44</dd><dt>browser tests with two real users</dt></div>
+      <div><dd>15k</dd><dt>lines of Rust</dt></div>
+      <div><dd>8k</dd><dt>lines of TypeScript</dt></div>
+    </dl>
+  </div>
+</section>
+
+<section class="wrap" id="run">
+  <div class="run">
+    <div>
+      <h2>Run it on your own machine</h2>
+      <p style="margin-top:1.25rem">You need Docker with Compose. The first start creates the database roles and the schema; the last command sets the password of the administrator account, <code style="background:none;padding:0">system</code>.</p>
+      <p>Configuration, backup, upgrades and running without Docker are in the <a href="https://github.com/Bleiglanz/Facets#readme">README</a>.</p>
+    </div>
+<pre class="code">git clone https://github.com/Bleiglanz/Facets.git
+cd Facets
+cp .env.example deploy/.env   <span class="c"># set the three passwords</span>
+docker compose -f deploy/compose.yaml up -d --build
+docker compose -f deploy/compose.yaml exec app facets migrate
+docker compose -f deploy/compose.yaml exec app facets set-password system
+<span class="c"># open http://localhost:8080 and sign in as "system"</span></pre>
+  </div>
+</section>
+
+<section class="wrap limits" id="limits">
+  <h2>What it does not do</h2>
+  <ul>
+    <li><b>One process per database.</b> Editing rooms live in memory, so Facets does not scale out. One process serves a team.</li>
+    <li><b>No e-mail.</b> Notifications appear in the inbox only, and the administrator sets passwords.</li>
+    <li><b>No single sign-on.</b> Accounts are local user names and passwords.</li>
+    <li><b>No public links.</b> Every reader needs an account.</li>
+    <li><b>No page history.</b> There is an activity list and a trash, but no snapshots to roll back to.</li>
+    <li><b>English only,</b> and no licence has been chosen for the source yet.</li>
+  </ul>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <h2>A hobby project, not a company</h2>
+      <p>This page is dressed like a start-up's, but nobody is selling anything. Facets is a hobby project by one person, built to find out how far a single data model and database-enforced permissions can carry a team workspace. There is no hosted service, no roadmap and no support. The code was written with heavy use of an AI coding agent against a written specification, which is in the repository.</p>
+      <p>Use it, read it and break it at your own risk.</p>
+    </div>
+    <address>
+      Anton Rechenauer<br>
+      <a href="mailto:antonrechenauer@gmail.com">antonrechenauer@gmail.com</a><br>
+      <a href="https://github.com/Bleiglanz/Facets">github.com/Bleiglanz/Facets</a>
+    </address>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var shots = "e2e/screenshots/";
+  var facets = {
+    space:     { title: "Space",    img: "02-space",          container: "null or a space", state: "none",
+                 alt: "A space with its pages", text: "The container that teams work in. Sharing a space shares everything inside it, unless a child restricts access." },
+    document:  { title: "Document", img: "03-document",       container: "a space", state: "draft",
+                 alt: "A document in Facets, edited by two people", text: "Rich text edited by several people at once. The CRDT state and a plain-text projection for search are saved together." },
+    datatable: { title: "Table",    img: "05-table",          container: "a space", state: "none",
+                 alt: "A table with typed columns", text: "Creating a table creates a real PostgreSQL table for its rows and registers its columns in the catalog." },
+    row:       { title: "Row",      img: "06-row-panel",      container: "a table", state: "from the table's workflow",
+                 alt: "A row opened in the side panel", text: "A row is an object too. It can be shared or restricted on its own, commented on, linked and given a workflow state." },
+    channel:   { title: "Channel",  img: "20-channel-thread", container: "a space", state: "none",
+                 alt: "A channel with a thread", text: "A channel lives in a space and inherits who may read it. A direct conversation is a channel for exactly two people." },
+    message:   { title: "Message",  img: "22-direct-message", container: "a channel, or what it comments on", state: "none",
+                 alt: "A direct conversation", text: "Chat messages, thread replies and comments are one facet. A message never has permissions of its own; it follows its container." },
+    ticket:    { title: "Ticket",   img: "24-ticket",         container: "a space", state: "open",
+                 alt: "A ticket page", text: "A numbered ticket with an assignee, a priority and a workflow. The assignee is an edge to a person, like a mention." },
+    file:      { title: "File",     img: "28-file",           container: "what it is attached to", state: "none",
+                 alt: "A file page with a preview", text: "The bytes live on disk under their SHA-256. The object decides who may download them." },
+    view:      { title: "View",     img: "27-chart",          container: "its source", state: "none",
+                 alt: "A chart view of a table", text: "A saved grid, board, calendar or chart. Its query runs as whoever is looking." }
+  };
+  var root = document.getElementById("turner");
+  var tabs = Array.prototype.slice.call(root.querySelectorAll("[role=tab]"));
+  function show(tab, focus) {
+    var f = facets[tab.dataset.f];
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.tabIndex = on ? 0 : -1;
+    });
+    document.getElementById("turner-panel").setAttribute("aria-labelledby", tab.id);
+    document.getElementById("turner-title").textContent = f.title;
+    document.getElementById("turner-facet").textContent = tab.dataset.f;
+    document.getElementById("turner-container").textContent = f.container;
+    document.getElementById("turner-state").textContent = f.state;
+    document.getElementById("turner-text").textContent = f.text;
+    document.getElementById("turner-dark").srcset = shots + f.img + "-desktop-dark.png";
+    var img = document.getElementById("turner-img");
+    img.src = shots + f.img + "-desktop-light.png";
+    img.alt = f.alt;
+    if (focus) tab.focus();
+  }
+  tabs.forEach(function (tab, i) {
+    tab.addEventListener("click", function () { show(tab, false); });
+    tab.addEventListener("keydown", function (e) {
+      var d = (e.key === "ArrowDown" || e.key === "ArrowRight") ? 1 : (e.key === "ArrowUp" || e.key === "ArrowLeft") ? -1 : 0;
+      if (e.key === "Home") { e.preventDefault(); show(tabs[0], true); }
+      else if (e.key === "End") { e.preventDefault(); show(tabs[tabs.length - 1], true); }
+      else if (d) { e.preventDefault(); show(tabs[(i + d + tabs.length) % tabs.length], true); }
+    });
+  });
+})();
+</script>
+</body>
+</html>

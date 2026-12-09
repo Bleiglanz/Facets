@@ -1,5 +1,7 @@
 # Facets
 
+**Website:** https://bleiglanz.github.io/Facets/
+
 Facets is a self-hosted team workspace. Spaces, documents, tables, channels and tickets
 live in one sidebar tree and share one data model.
 
