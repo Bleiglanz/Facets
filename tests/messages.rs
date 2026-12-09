@@ -172,6 +172,10 @@ async fn content_is_validated_and_text_and_mentions_are_derived_by_the_server() 
         let (s, body) = post(app, &w.bob, w.doc, bad.clone()).await;
         assert_eq!(s, 422, "{bad} -> {body}");
     }
+    // An attribute the editor does not write is refused, not dropped.
+    let styled = json!({"type": "doc", "content": [{"type": "paragraph", "content": [
+        {"type": "text", "text": "x", "marks": [{"type": "bold", "attrs": {"style": "color:red"}}]}]}]});
+    assert_eq!(post(app, &w.bob, w.doc, styled).await.0, 422);
     let long = "x".repeat(20_001);
     assert_eq!(post(app, &w.bob, w.doc, text(&long)).await.0, 422);
 
@@ -181,7 +185,7 @@ async fn content_is_validated_and_text_and_mentions_are_derived_by_the_server() 
         {"type": "paragraph", "content": [
             {"type": "text", "text": "Hi "},
             {"type": "mention", "attrs": {"id": w.cy_id, "label": "the boss", "facet": "user"}},
-            {"type": "text", "text": " <script>alert(1)</script> ", "marks": [{"type": "bold", "attrs": {"style": "color:red"}}]},
+            {"type": "text", "text": " <script>alert(1)</script> ", "marks": [{"type": "bold"}]},
             {"type": "mention", "attrs": {"id": w.doc}},
         ]},
         {"type": "bulletList", "content": [{"type": "listItem", "content": [

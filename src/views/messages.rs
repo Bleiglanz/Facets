@@ -1,101 +1,15 @@
 //! Messages as HTML: the rendered content, one message, a page of messages, and the
 //! section (comments, a channel, a thread) with its composer.
 //!
-//! Message content is rendered here, on the server, from the validated JSON. The browser
-//! never builds message HTML from content.
+//! Message content is rendered on the server (`message_html`), from the validated JSON.
+//! The browser never builds message HTML from content.
 
 use super::{avatar, icon, icon_class, iso};
-use crate::model::content::{self, Block, Inline};
 use crate::model::messages::{Message, Rights};
-use crate::model::refs::Ref;
 use maud::{Markup, html};
-use serde_json::Value;
-use std::collections::HashMap;
 use uuid::Uuid;
 
-pub type Refs = HashMap<Uuid, Ref>;
-
-/// The icon of what a reference points to.
-pub fn ref_icon(facet: &str) -> &'static str {
-    match facet {
-        "user" => "user",
-        "group" => "users",
-        "row" => "rows-3",
-        "message" => "message-square",
-        other => super::facet_icon_name(other),
-    }
-}
-
-/// A mention: a person by name, any other object as a link chip with its current title,
-/// or "No access" when the viewer cannot read the target.
-pub fn mention(id: Uuid, refs: &Refs) -> Markup {
-    match refs.get(&id) {
-        Some(r) if r.is_person() => html! {
-            span class="mention" data-mention=(id) { "@" (r.title) }
-        },
-        Some(r) => html! {
-            a class="ref-chip" href=[r.url.as_deref()] data-ref=(id) {
-                (icon_class(ref_icon(&r.facet), "icon icon--sm"))
-                span { (super::layout::display_title(&r.title)) }
-            }
-        },
-        None => html! {
-            span class="ref-chip ref-chip--none" data-ref=(id) {
-                (icon_class("lock", "icon icon--sm")) span { "No access" }
-            }
-        },
-    }
-}
-
-fn inline(inl: &[Inline], refs: &Refs) -> Markup {
-    html! {
-        @for i in inl {
-            @match i {
-                Inline::Text { text, marks } => {
-                    @let t = html! { (text) };
-                    @let t = if marks.code { html! { code { (t) } } } else { t };
-                    @let t = if marks.strike { html! { s { (t) } } } else { t };
-                    @let t = if marks.italic { html! { em { (t) } } } else { t };
-                    @let t = if marks.bold { html! { strong { (t) } } } else { t };
-                    @match &marks.link {
-                        Some(href) => a href=(href) rel="noopener noreferrer nofollow"
-                            target=[(!href.starts_with('/')).then_some("_blank")] { (t) },
-                        None => (t),
-                    }
-                },
-                Inline::HardBreak => br;,
-                Inline::Mention(id) => (mention(*id, refs)),
-            }
-        }
-    }
-}
-
-fn blocks(list: &[Block], refs: &Refs) -> Markup {
-    html! {
-        @for b in list {
-            @match b {
-                Block::Paragraph(inl) => p { (inline(inl, refs)) },
-                Block::BulletList(items) => ul {
-                    @for it in items { li { (blocks(it, refs)) } }
-                },
-                Block::OrderedList { start, items } => ol start=[(*start != 1).then_some(*start)] {
-                    @for it in items { li { (blocks(it, refs)) } }
-                },
-                Block::Blockquote(inner) => blockquote { (blocks(inner, refs)) },
-                Block::CodeBlock(text) => pre { code { (text) } },
-            }
-        }
-    }
-}
-
-/// The content of a message as HTML. Stored content that does not validate (it cannot have
-/// been written by this server) falls back to the plain text.
-pub fn rich(stored: &Value, body: &str, refs: &Refs) -> Markup {
-    match content::parse(stored) {
-        Ok(c) => blocks(&c.blocks, refs),
-        Err(_) => html! { @for line in body.lines() { p { (line) } } },
-    }
-}
+pub use super::message_html::{Refs, mention, ref_icon, rich};
 
 /// Who looks at a list of messages, and what they may do there.
 #[derive(Debug, Clone, Copy)]

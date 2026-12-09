@@ -7,6 +7,7 @@ pub mod derive;
 pub mod files;
 pub mod inbox;
 pub mod layout;
+pub mod message_html;
 pub mod messages;
 pub mod node;
 pub mod pages;

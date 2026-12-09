@@ -3,3 +3,4 @@
 src/model/content.rs
 src/model/viewspec.rs
 src/model/rowsql.rs
+src/views/message_html.rs
