@@ -1,0 +1,15 @@
+# Daily backup of Facets without Docker.
+#   install -m 0755 deploy/facets-backup.sh /usr/local/sbin/facets-backup.sh
+#   cp deploy/facets-backup.service deploy/facets-backup.timer /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now facets-backup.timer
+# Set PGPORT here when the cluster does not listen on 5432.
+
+[Unit]
+Description=Daily backup of the Facets database and files
+After=postgresql.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/facets-backup.sh
+Nice=10
+IOSchedulingClass=idle

@@ -255,6 +255,13 @@ are never changed once written (a new upload with the same content reuses the st
 bytes), so an incremental copy of the directory, for example with `rsync`, is safe at any
 time. Without Docker, back up the directory named by `FILES_DIR` the same way.
 
+For a host without Docker, `deploy/facets-backup.sh` with `deploy/facets-backup.service` and
+`deploy/facets-backup.timer` does this once a day: it writes `facets-<time>.dump` and
+`facets-files-<time>.tar.gz` to `/var/backups/facets`, checks that the dump can be read, and
+removes archives older than seven days. The header of the service file lists the
+installation steps. These archives are on the same disk as the data; copy them elsewhere,
+or snapshot the disk, to survive the loss of the machine.
+
 ## Upgrading
 
 1. Take a backup.
