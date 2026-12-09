@@ -119,7 +119,7 @@ export function openRelationPicker(
           data-id="${r.id}" data-title="${escapeHtml(r.title)}">${escapeHtml(r.title || "Untitled")}</button>`;
       }
       if (!rows.length) {
-        html += `<div class="relation-popover__status">${file ? (input.value ? "No matching files" : "No files attached to this row yet") : input.value ? "No matching rows" : "No rows to link to"}</div>`;
+        html += `<div class="relation-popover__status">${emptyText(file ? "file" : "relation", input.value)}</div>`;
       }
       list.innerHTML = html;
       const selected = options().findIndex((o) => o.classList.contains("is-selected"));
@@ -172,6 +172,7 @@ export function openRelationPicker(
 // ---------------------------------------------------------------------------
 
 export { formatDate, formatTimestamp, toLocalInput } from "./logic/cells";
+import { emptyText } from "./logic/pickertext";
 
 export function relationChip(v: RelationValue | null, target: string | null, file = false): string {
   if (!v) return "";

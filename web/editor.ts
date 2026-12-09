@@ -19,6 +19,7 @@ import { DocMention, EmbeddedView, openEmbedPicker } from "./docrefs";
 import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover, toast, toastError } from "./ui";
 import { pickFiles, refreshAttachments, uploadFile } from "./files";
 import { clamp, filterBlocks, menuKey } from "./logic/menus";
+import { showBubble } from "./logic/bubble";
 
 import iText from "./icons/pilcrow.svg";
 import iH1 from "./icons/heading-1.svg";
@@ -470,7 +471,7 @@ export function mountEditor(host: HTMLElement): Island {
               SlashCommands,
               BubbleMenu.configure({
                 element: bubble,
-                shouldShow: ({ editor: e, from, to }) => e.isEditable && from !== to && !e.isActive("codeBlock"),
+                shouldShow: ({ editor: e, from, to }) => showBubble({ editable: e.isEditable, from, to, inCode: e.isActive("codeBlock") }),
               }),
             ]
           : []),
