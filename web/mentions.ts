@@ -5,6 +5,7 @@ import { mergeAttributes } from "@tiptap/core";
 import Mention from "@tiptap/extension-mention";
 import type { SuggestionKeyDownProps, SuggestionProps } from "@tiptap/suggestion";
 import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover } from "./ui";
+import { clamp, isPerson, mentionEmptyText, mentionRows, menuKey, orderMentions } from "./logic/menus";
 
 import iUsers from "./icons/users.svg";
 import iDoc from "./icons/file-text.svg";
@@ -35,7 +36,7 @@ const ICONS: Record<string, string> = {
   row: iRow,
 };
 
-export const isPerson = (facet: string | null | undefined) => facet === "user" || facet === "group";
+export { isPerson };
 
 export function refIcon(facet: string): string {
   return ICONS[facet] ?? iDoc;
@@ -47,7 +48,7 @@ export async function searchMentions(query: string): Promise<MentionItem[]> {
   try {
     const res = await fetch("/ui/mention?q=" + encodeURIComponent(query), { credentials: "same-origin", headers: { Accept: "application/json" } });
     if (!res.ok || mine !== lastQuery) return [];
-    return (await res.json()) as MentionItem[];
+    return orderMentions((await res.json()) as MentionItem[]);
   } catch {
     return [];
   }
@@ -62,16 +63,15 @@ export function mentionMenu() {
     if (!el || !props) return;
     const items = props.items;
     if (!items.length) {
-      el.innerHTML = `<div class="slash-menu__empty">${props.query ? "Nobody and nothing matches" : "Type a name or a title"}</div>`;
+      el.innerHTML = `<div class="slash-menu__empty">${mentionEmptyText(props.query)}</div>`;
     } else {
       let html = "";
-      let section = "";
-      items.forEach((it, i) => {
-        const s = isPerson(it.facet) ? "People" : "Link to";
-        if (s !== section) {
-          section = s;
-          html += `<div class="menu-label">${s}</div>`;
+      for (const row of mentionRows(items)) {
+        if ("heading" in row) {
+          html += `<div class="menu-label">${row.heading}</div>`;
+          continue;
         }
+        const { item: it, index: i } = row;
         const lead =
           it.facet === "user"
             ? `<span class="avatar avatar--sm" data-color="${colorIndex(it.id)}" aria-hidden="true">${escapeHtml(initials(it.title))}</span>`
@@ -80,7 +80,7 @@ export function mentionMenu() {
             aria-selected="${i === active}" data-index="${i}">
             ${lead}<span class="slash-item__name">${escapeHtml(it.title || "Untitled")}</span>
             <span class="slash-item__hint">${escapeHtml(it.hint)}</span></button>`;
-      });
+      }
       el.innerHTML = html;
     }
     el.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
@@ -114,33 +114,19 @@ export function mentionMenu() {
     },
     onUpdate(p: SuggestionProps<MentionItem>) {
       props = p;
-      active = Math.min(active, Math.max(0, p.items.length - 1));
+      active = clamp(active, p.items.length);
       if (!el) return;
       render();
     },
     onKeyDown({ event }: SuggestionKeyDownProps): boolean {
       if (!el) return false;
-      const n = props?.items.length ?? 0;
-      if (event.key === "ArrowDown") {
-        active = n ? (active + 1) % n : 0;
+      const action = menuKey(event.key, active, props?.items.length ?? 0);
+      if (action.do === "move") {
+        active = action.active;
         render();
-        return true;
-      }
-      if (event.key === "ArrowUp") {
-        active = n ? (active - 1 + n) % n : 0;
-        render();
-        return true;
-      }
-      if (event.key === "Enter" || event.key === "Tab") {
-        if (!n) return false;
-        choose(active);
-        return true;
-      }
-      if (event.key === "Escape") {
-        close();
-        return true;
-      }
-      return false;
+      } else if (action.do === "choose") choose(action.index);
+      else if (action.do === "close") close();
+      return action.do !== "pass";
     },
     onExit() {
       close();

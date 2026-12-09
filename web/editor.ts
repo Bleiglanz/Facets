@@ -18,6 +18,7 @@ import { FRAGMENT, schemaExtensions } from "./editor-schema";
 import { DocMention, EmbeddedView, openEmbedPicker } from "./docrefs";
 import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover, toast, toastError } from "./ui";
 import { pickFiles, refreshAttachments, uploadFile } from "./files";
+import { clamp, filterBlocks, menuKey } from "./logic/menus";
 
 import iText from "./icons/pilcrow.svg";
 import iH1 from "./icons/heading-1.svg";
@@ -125,12 +126,6 @@ export async function insertFiles(e: Editor, files: File[], pos?: number) {
 
 const IMAGE_TYPES = "image/png,image/jpeg,image/gif,image/webp";
 
-function filterBlocks(query: string): Block[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return BLOCKS;
-  return BLOCKS.filter((b) => b.name.toLowerCase().includes(q) || b.keywords.includes(q) || b.id.startsWith(q));
-}
-
 // ---------------------------------------------------------------------------
 // Slash menu
 // ---------------------------------------------------------------------------
@@ -206,32 +201,20 @@ function slashMenu() {
     },
     onUpdate(p: SuggestionProps<Block>) {
       props = p;
-      active = Math.min(active, Math.max(0, p.items.length - 1));
+      active = clamp(active, p.items.length);
       render();
     },
     onKeyDown({ event }: SuggestionKeyDownProps): boolean {
-      const n = props?.items.length ?? 0;
-      if (event.key === "ArrowDown") {
-        active = n ? (active + 1) % n : 0;
+      const action = menuKey(event.key, active, props?.items.length ?? 0);
+      if (action.do === "move") {
+        active = action.active;
         render();
-        return true;
-      }
-      if (event.key === "ArrowUp") {
-        active = n ? (active - 1 + n) % n : 0;
-        render();
-        return true;
-      }
-      if (event.key === "Enter" || event.key === "Tab") {
-        if (!n) return false;
-        choose(active);
-        return true;
-      }
-      if (event.key === "Escape") {
+      } else if (action.do === "choose") choose(action.index);
+      else if (action.do === "close") {
         el?.remove();
         el = null;
-        return true;
       }
-      return false;
+      return action.do !== "pass";
     },
     onExit() {
       el?.remove();
@@ -250,7 +233,7 @@ const SlashCommands = Extension.create({
         pluginKey: new PluginKey("slashCommands"),
         char: "/",
         allowedPrefixes: [" "],
-        items: ({ query }) => filterBlocks(query),
+        items: ({ query }) => filterBlocks(BLOCKS, query),
         command: ({ editor, range, props }) => props.run(editor, range),
         allow: ({ state, range }) => {
           // Not inside code blocks.
