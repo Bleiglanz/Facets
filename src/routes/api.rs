@@ -59,40 +59,17 @@ pub struct RowsQuery {
     sorts: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct SortParam {
-    column: tables::Key,
-    #[serde(default)]
-    dir: Option<String>,
-}
-
 pub async fn rows(
     db: Db,
     Path(id): Path<Uuid>,
     Query(q): Query<RowsQuery>,
 ) -> AppResult<Json<Value>> {
     let t = table(&db, id).await?;
-    let filters: Vec<tables::Filter> = match q.filters.as_deref().filter(|f| !f.trim().is_empty()) {
-        Some(f) => serde_json::from_str(f)
-            .map_err(|e| AppError::BadRequest(format!("invalid filters: {e}")))?,
-        None => Vec::new(),
-    };
+    let filters = tables::parse_filters(q.filters.as_deref())?;
     let rq = tables::RowQuery {
         page: q.page.unwrap_or(1),
         size: q.size.unwrap_or(50),
-        sorts: match q.sorts.as_deref().filter(|f| !f.trim().is_empty()) {
-            Some(f) => serde_json::from_str::<Vec<SortParam>>(f)
-                .map_err(|e| AppError::BadRequest(format!("invalid sorts: {e}")))?
-                .into_iter()
-                .take(8)
-                .map(|s| (s.column, s.dir.as_deref() != Some("desc")))
-                .collect(),
-            None => q
-                .sort
-                .map(|c| (c, q.dir.as_deref() != Some("desc")))
-                .into_iter()
-                .collect(),
-        },
+        sorts: tables::parse_sorts(q.sorts.as_deref(), q.sort, q.dir.as_deref())?,
         filters,
         q: q.q,
         cap: None,

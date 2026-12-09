@@ -12,7 +12,6 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use time::macros::format_description;
 use uuid::Uuid;
 
 #[derive(Deserialize, Default)]
@@ -37,14 +36,6 @@ pub struct AdHoc {
     config: Value,
     #[serde(flatten)]
     range: Range,
-}
-
-fn day(s: &Option<String>, what: &str) -> AppResult<time::Date> {
-    let s = s
-        .as_deref()
-        .ok_or_else(|| AppError::BadRequest(format!("a calendar needs \"{what}\"")))?;
-    time::Date::parse(s, format_description!("[year]-[month]-[day]"))
-        .map_err(|_| AppError::BadRequest(format!("\"{what}\" is not a date")))
 }
 
 /// The data of one renderer for a validated specification, with the honesty flag.
@@ -78,12 +69,7 @@ async fn data(
         }
         "board" => views::board(c, table, &spec).await?,
         "calendar" => {
-            let (from, to) = (day(&range.from, "from")?, day(&range.to, "to")?);
-            if to < from || (to - from).whole_days() > 62 {
-                return Err(AppError::BadRequest(
-                    "a calendar shows at most two months".into(),
-                ));
-            }
+            let (from, to) = views::calendar_range(range.from.as_deref(), range.to.as_deref())?;
             views::calendar(c, table, &spec, from, to).await?
         }
         "chart" => views::chart(c, table, &spec).await?,
