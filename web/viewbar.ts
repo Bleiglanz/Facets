@@ -3,17 +3,14 @@
 
 import { navigate } from "./app";
 import { HttpError, clearFieldError, confirmDialog, escapeHtml, fieldError, iconMarkup, openDialogs, request, toast, toastError, withBusy } from "./ui";
+import { changedSinceSaved, saved, track, type Tracked } from "./logic/viewconfig";
 import iX from "./icons/x.svg";
 import iTable from "./icons/table-2.svg";
 import iBoard from "./icons/square-kanban.svg";
 import iCalendar from "./icons/calendar-days.svg";
 import iChart from "./icons/chart-column.svg";
 
-interface State {
-  baseline: string;
-  working: unknown;
-  renderer: string;
-}
+type State = Tracked;
 
 const states = new WeakMap<HTMLElement, State>();
 
@@ -115,13 +112,10 @@ export function initViewBar() {
     const bar = barOf(host);
     if (!bar) return;
     const d = (ev as CustomEvent<{ config: unknown; initial: boolean; renderer: string }>).detail;
-    const json = JSON.stringify(d.config);
-    const st = states.get(bar);
-    if (d.initial || !st) states.set(bar, { baseline: json, working: d.config, renderer: d.renderer });
-    else st.working = d.config;
-    const now = states.get(bar)!;
+    const now = track(states.get(bar), d.config, d.initial, d.renderer);
+    states.set(bar, now);
     const save = saveButton(bar);
-    if (save) save.hidden = JSON.stringify(now.working) === now.baseline;
+    if (save) save.hidden = !changedSinceSaved(now);
   });
 
   document.addEventListener("click", (ev) => {
@@ -142,8 +136,11 @@ export function initViewBar() {
       void withBusy(save, async () => {
         try {
           await request("POST", `/ui/views/${save.dataset.viewSave}`, { config: st.working }, true);
-          st.baseline = JSON.stringify(st.working);
-          save.hidden = true;
+          // What was sent is saved; the view may have changed again meanwhile.
+          const now = states.get(bar) ?? st;
+          const kept = { ...saved({ ...now, working: st.working }), working: now.working };
+          states.set(bar, kept);
+          save.hidden = !changedSinceSaved(kept);
           toast("View saved", { kind: "success" });
         } catch (e) {
           toastError(e);

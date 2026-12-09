@@ -7,9 +7,22 @@ import type Sortable from "sortablejs";
 import type { Chart as ChartJs } from "chart.js";
 import type { Island } from "./app";
 import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
-import { filterChip, filtersFromConfig, filtersToConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { filterChip, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
 import { type RelationValue } from "./relation";
 import { cellText } from "./logic/cells";
+import {
+  AGGREGATES,
+  CHART_TYPES,
+  applyControl,
+  chartKeys as chartKeysOf,
+  complete as completeConfig,
+  dateColumns as dateCols,
+  groupable as groupableKeys,
+  numberColumns as numberCols,
+  viewSpec,
+  type Config,
+  type Key,
+} from "./logic/viewconfig";
 import { HttpError, colorIndex, escapeHtml, iconMarkup, initials, plural, request, toastError } from "./ui";
 
 import iFilter from "./icons/list-filter.svg";
@@ -63,20 +76,6 @@ interface Group {
   label: string;
   category: string | null;
 }
-
-type Key = number | "state" | "created_at" | "created_by";
-
-interface Config {
-  filters?: Record<string, unknown>[];
-  sorts?: { column: Key; dir?: string }[];
-  columns?: number[];
-  group_by?: Key | null;
-  date?: number | null;
-  chart?: { type: string; x?: Key | null; y?: { agg: string; column?: number | null }; series?: Key | null } | null;
-}
-
-const CHART_TYPES: [string, string][] = [["bar", "Bars"], ["line", "Line"], ["pie", "Pie"], ["number", "Number"]];
-const AGGREGATES: [string, string][] = [["count", "Count"], ["sum", "Sum"], ["avg", "Average"], ["min", "Minimum"], ["max", "Maximum"]];
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const ymd = (d: Date) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
@@ -133,15 +132,7 @@ export function mountView(host: HTMLElement): Island {
   const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states)];
   const hasStates = () => !!schema?.states?.length;
 
-  function workingConfig(): Config {
-    const out: Config = {};
-    if (filters.length) out.filters = filtersToConfig(filters);
-    if (config.sorts?.length) out.sorts = config.sorts;
-    if (renderer === "board") out.group_by = config.group_by ?? defaultGroup();
-    if (renderer === "calendar" && config.date != null) out.date = config.date;
-    if (renderer === "chart" && config.chart) out.chart = config.chart;
-    return out;
-  }
+  const workingConfig = (): Config => viewSpec(renderer, config, filters, defaultGroup());
 
   function announce() {
     if (readonly) return;
@@ -150,52 +141,20 @@ export function mountView(host: HTMLElement): Island {
   }
 
   // --- Defaults that depend on the catalog --------------------------------------------
-  function groupable(): { key: Key; name: string }[] {
-    const out: { key: Key; name: string }[] = hasStates() ? [{ key: "state", name: "State" }] : [];
-    for (const c of schema?.columns ?? []) {
-      if (!c.file && !c.primary && (c.kind === "text" || c.kind === "boolean" || c.kind === "relation")) out.push({ key: c.id, name: c.name });
-    }
-    return out;
-  }
-  function defaultGroup(): Key | null {
-    return groupable()[0]?.key ?? null;
-  }
-  const dateColumns = () => (schema?.columns ?? []).filter((c) => c.kind === "date" || c.kind === "timestamp");
-  const numberColumns = () => (schema?.columns ?? []).filter((c) => c.kind === "integer" || c.kind === "numeric");
-  function chartKeys(): { key: Key; name: string }[] {
-    const out: { key: Key; name: string }[] = hasStates() ? [{ key: "state", name: "State" }] : [];
-    for (const c of schema?.columns ?? []) if (c.kind !== "richtext" && !c.file) out.push({ key: c.id, name: c.name });
-    out.push({ key: "created_by", name: "Created by" }, { key: "created_at", name: "Created on" });
-    return out;
-  }
+  const cols = () => schema?.columns ?? [];
+  const groupable = () => groupableKeys(cols(), hasStates());
+  const defaultGroup = (): Key | null => groupable()[0]?.key ?? null;
+  const dateColumns = () => dateCols(cols());
+  const numberColumns = () => numberCols(cols());
+  const chartKeys = () => chartKeysOf(cols(), hasStates());
 
   /** Fills in what a renderer needs and the stored configuration does not say. */
   function complete() {
-    if (renderer === "board") {
-      const ok = groupable().some((g) => g.key === config.group_by);
-      if (!ok) config.group_by = defaultGroup();
-    }
-    if (renderer === "calendar") {
-      if (!dateColumns().some((c) => c.id === config.date)) config.date = dateColumns()[0]?.id ?? null;
-    }
-    if (renderer === "chart") {
-      const keys = chartKeys();
-      const c = config.chart ?? { type: "bar" };
-      if (!CHART_TYPES.some((t) => t[0] === c.type)) c.type = "bar";
-      if (c.type !== "number" && !keys.some((k) => k.key === c.x)) c.x = keys[0]?.key ?? null;
-      if (!c.y || !AGGREGATES.some((a) => a[0] === c.y!.agg)) c.y = { agg: "count" };
-      if (c.y.agg !== "count" && !numberColumns().some((n) => n.id === c.y!.column)) {
-        const first = numberColumns()[0];
-        c.y = first ? { agg: c.y.agg, column: first.id } : { agg: "count" };
-      }
-      if (c.series != null && !keys.some((k) => k.key === c.series)) c.series = null;
-      config.chart = c;
-    }
+    completeConfig(renderer, config, cols(), hasStates());
     filters = filters.filter((f) => filterColumns().some((c) => c.id === f.col));
   }
 
   // --- Toolbar ---------------------------------------------------------------------------
-  const parseKey = (v: string): Key | null => (v === "" ? null : /^\d+$/.test(v) ? Number(v) : (v as Key));
 
   function settings(): string {
     if (readonly) return "";
@@ -826,39 +785,7 @@ export function mountView(host: HTMLElement): Island {
   const onChange = (ev: Event) => {
     const sel = (ev.target as HTMLElement).closest<HTMLSelectElement>("select[data-set]");
     if (!sel) return;
-    const v = sel.value;
-    const c = config.chart;
-    switch (sel.dataset.set) {
-      case "group_by":
-        config.group_by = parseKey(v);
-        break;
-      case "sort": {
-        const [id, dir] = v.split(":");
-        config.sorts = v ? [{ column: Number(id), dir }] : [];
-        break;
-      }
-      case "date":
-        config.date = Number(v);
-        break;
-      case "type":
-        if (c) c.type = v;
-        break;
-      case "x":
-        if (c) {
-          c.x = parseKey(v);
-          if (c.series === c.x) c.series = null;
-        }
-        break;
-      case "agg":
-        if (c) c.y = { agg: v, column: c.y?.column ?? null };
-        break;
-      case "y":
-        if (c) c.y = { agg: c.y?.agg ?? "sum", column: Number(v) };
-        break;
-      case "series":
-        if (c) c.series = parseKey(v);
-        break;
-    }
+    applyControl(config, sel.dataset.set ?? "", sel.value);
     complete();
     changed();
   };

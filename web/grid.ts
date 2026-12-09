@@ -11,8 +11,9 @@ import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
 import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
 import { field, firstLine, formatNumber, fromCell, toRow, typedCell } from "./logic/cells";
 import { Edits } from "./logic/optimistic";
+import { gridSpec } from "./logic/viewconfig";
 import { attachDatePicker, closeDatePicker, toDisplay } from "./datepicker";
-import { filterChip as chipHtml, filtersFromConfig, filtersToConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { filterChip as chipHtml, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
 import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, request, toast, toastError, withBusy } from "./ui";
 
 import iPlus from "./icons/plus.svg";
@@ -351,23 +352,7 @@ export function mountGrid(host: HTMLElement): Island {
   const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states)];
 
   /** The working state as a view configuration; tells the view bar when it changed. */
-  function workingConfig(): Record<string, unknown> {
-    const config: Record<string, unknown> = {};
-    if (filters.length) config.filters = filtersToConfig(filters);
-    if (sorts.length) config.sorts = sorts.map((x) => ({ column: x.col, dir: x.dir }));
-    if (layout.hidden.length && schema) {
-      const order = layout.order;
-      const visible = schema.columns.filter((c) => !layout.hidden.includes(field(c)));
-      visible.sort((a, b) => {
-        if (a.primary !== b.primary) return a.primary ? -1 : 1;
-        const ia = order.indexOf(field(a));
-        const ib = order.indexOf(field(b));
-        return (ia === -1 ? 1e9 : ia) - (ib === -1 ? 1e9 : ib) || a.id - b.id;
-      });
-      config.columns = visible.map((c) => c.id);
-    }
-    return config;
-  }
+  const workingConfig = () => gridSpec(filters, sorts, layout, schema?.columns ?? []);
   function announce() {
     if (readonly) return;
     host.dispatchEvent(new CustomEvent("viewstate", { bubbles: true, detail: { config: workingConfig(), initial: !announced, renderer: "grid" } }));
