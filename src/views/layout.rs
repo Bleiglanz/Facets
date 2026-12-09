@@ -160,9 +160,7 @@ pub fn crumb_label(icon_name: &str, label: &str) -> Markup {
     }
 }
 
-pub fn display_title(t: &str) -> &str {
-    if t.trim().is_empty() { "Untitled" } else { t }
-}
+pub use super::text::display_title;
 
 fn sidebar(user: &CurrentUser, tree: Option<Markup>, current: Option<Uuid>) -> Markup {
     html! {

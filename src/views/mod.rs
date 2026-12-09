@@ -15,9 +15,12 @@ pub mod parts;
 pub mod search;
 pub mod share;
 pub mod table;
+pub mod text;
 pub mod tickets;
 pub mod viewbar;
 pub mod workflows;
+
+pub use text::{absolute_date, color_index, count_label, initials, iso};
 
 use maud::{Markup, PreEscaped, html};
 use time::OffsetDateTime;
@@ -82,24 +85,6 @@ pub fn node_url(facet: &str, id: Uuid) -> String {
     }
 }
 
-/// A stable colour index (0..8) derived from an id; `web/app.ts` computes the same.
-pub fn color_index(id: Uuid) -> u8 {
-    (id.as_bytes().iter().map(|b| *b as u32).sum::<u32>() % 8) as u8
-}
-
-pub fn initials(name: &str) -> String {
-    let parts: Vec<&str> = name
-        .split(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-')
-        .filter(|p| !p.is_empty())
-        .collect();
-    let s: String = match parts.as_slice() {
-        [] => "?".into(),
-        [one] => one.chars().take(2).collect(),
-        [first, .., last] => first.chars().take(1).chain(last.chars().take(1)).collect(),
-    };
-    s.to_uppercase()
-}
-
 pub fn avatar(id: Uuid, name: &str, size: &str) -> Markup {
     let class = match size {
         "sm" => "avatar avatar--sm",
@@ -149,83 +134,10 @@ pub fn skeleton_rows(n: usize) -> Markup {
 
 /// "2 minutes ago", "yesterday", "12 Mar 2026".
 pub fn relative_time(t: OffsetDateTime) -> String {
-    let now = OffsetDateTime::now_utc();
-    let secs = (now - t).whole_seconds();
-    if secs < 45 {
-        return "just now".into();
-    }
-    let mins = secs / 60;
-    if mins < 60 {
-        return if mins <= 1 {
-            "1 minute ago".into()
-        } else {
-            format!("{mins} minutes ago")
-        };
-    }
-    let hours = mins / 60;
-    if hours < 24 {
-        return if hours == 1 {
-            "1 hour ago".into()
-        } else {
-            format!("{hours} hours ago")
-        };
-    }
-    let days = hours / 24;
-    if days == 1 {
-        return "yesterday".into();
-    }
-    if days < 7 {
-        return format!("{days} days ago");
-    }
-    absolute_date(t)
-}
-
-pub fn absolute_date(t: OffsetDateTime) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    format!(
-        "{} {} {}",
-        t.day(),
-        MONTHS[t.month() as usize - 1],
-        t.year()
-    )
-}
-
-pub fn iso(t: OffsetDateTime) -> String {
-    t.format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_default()
+    text::relative_time_at(t, OffsetDateTime::now_utc())
 }
 
 /// A `<time>` element with a relative label; `web/app.ts` keeps it fresh.
 pub fn time_ago(t: OffsetDateTime) -> Markup {
     html! { time datetime=(iso(t)) data-relative title=(absolute_date(t)) { (relative_time(t)) } }
-}
-
-/// A count with its noun: "1 column", "2 columns".
-pub fn count_label(n: usize, one: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {one}s")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn initials_are_short() {
-        assert_eq!(initials("ada"), "AD");
-        assert_eq!(initials("Ada Lovelace"), "AL");
-        assert_eq!(initials("bob.example.x"), "BX");
-        assert_eq!(initials(""), "?");
-    }
-
-    #[test]
-    fn color_index_is_stable() {
-        let id = Uuid::from_u128(1);
-        assert_eq!(color_index(id), 1);
-    }
 }

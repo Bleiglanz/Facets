@@ -102,19 +102,5 @@ pub fn normalize_origin(url: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn origin_is_normalized() {
-        assert_eq!(
-            normalize_origin("https://Facets.example.com/").unwrap(),
-            "https://facets.example.com"
-        );
-        assert_eq!(
-            normalize_origin("http://localhost:8080/x/y").unwrap(),
-            "http://localhost:8080"
-        );
-        assert!(normalize_origin("ftp://x").is_err());
-    }
-}
+#[path = "config_tests.rs"]
+mod tests;

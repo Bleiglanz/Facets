@@ -2,9 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use axum::extract::{FromRequestParts, OptionalFromRequestParts};
-use axum::http::StatusCode;
 use axum::http::request::Parts;
-use axum::response::{IntoResponse, Response};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::ops::{Deref, DerefMut};
@@ -189,53 +187,7 @@ impl<S: Send + Sync> OptionalFromRequestParts<S> for Db {
 // Errors, mapped in one place.
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, thiserror::Error)]
-pub enum AppError {
-    #[error("not signed in")]
-    Unauthorized,
-    #[error("you don't have permission to do that")]
-    Forbidden,
-    #[error("not found")]
-    NotFound,
-    /// A rule was violated; the message is presentable to the user.
-    #[error("{0}")]
-    Rule(String),
-    #[error("{0}")]
-    Conflict(String),
-    #[error("{0}")]
-    BadRequest(String),
-    #[error("too many attempts, try again later")]
-    TooManyRequests,
-    /// An upload is larger than the limit; the message names the limit.
-    #[error("{0}")]
-    TooLarge(String),
-    /// The pool is exhausted or a lock was not available in time; trying again helps.
-    #[error("the server is busy, try again in a moment")]
-    Busy,
-    #[error("internal error")]
-    Internal(#[source] anyhow::Error),
-}
-
-impl AppError {
-    pub fn internal(msg: &str) -> Self {
-        AppError::Internal(anyhow::anyhow!(msg.to_string()))
-    }
-
-    pub fn status(&self) -> StatusCode {
-        match self {
-            AppError::Unauthorized => StatusCode::UNAUTHORIZED,
-            AppError::Forbidden => StatusCode::FORBIDDEN,
-            AppError::NotFound => StatusCode::NOT_FOUND,
-            AppError::Rule(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            AppError::Conflict(_) => StatusCode::CONFLICT,
-            AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            AppError::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
-            AppError::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
-            AppError::Busy => StatusCode::SERVICE_UNAVAILABLE,
-            AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
-        }
-    }
-}
+pub use crate::error::{AppError, AppResult, ErrorMarker, presentable};
 
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
@@ -245,86 +197,21 @@ impl From<sqlx::Error> for AppError {
                 tracing::warn!("no database connection within the acquire timeout");
                 AppError::Busy
             }
-            sqlx::Error::Database(db) => match db.code().as_deref() {
-                Some("42501") => AppError::Forbidden,
-                Some("P0001") => AppError::Rule(presentable(db.message())),
-                Some("P0002") => AppError::NotFound,
-                Some("23505") => AppError::Conflict(conflict_message(db.constraint())),
-                // lock_not_available: `lock_timeout` ran out.
-                Some("55P03") => {
-                    tracing::warn!(message = db.message(), "lock not available");
-                    AppError::Busy
+            sqlx::Error::Database(db) => {
+                match crate::error::from_sqlstate(
+                    db.code().as_deref(),
+                    db.message(),
+                    db.constraint(),
+                ) {
+                    Some(AppError::Busy) => {
+                        tracing::warn!(message = db.message(), "lock not available");
+                        AppError::Busy
+                    }
+                    Some(known) => known,
+                    None => AppError::Internal(e.into()),
                 }
-                // Invalid input (bad uuid, number out of range, bad date) is the caller's fault.
-                Some(c) if c.starts_with("22") => AppError::BadRequest(db.message().to_string()),
-                _ => AppError::Internal(e.into()),
-            },
+            }
             _ => AppError::Internal(e.into()),
         }
-    }
-}
-
-impl From<anyhow::Error> for AppError {
-    fn from(e: anyhow::Error) -> Self {
-        AppError::Internal(e)
-    }
-}
-
-/// Capitalises a database rule message for display.
-pub fn presentable(msg: &str) -> String {
-    let mut c = msg.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => "That is not allowed".into(),
-    }
-}
-
-fn conflict_message(constraint: Option<&str>) -> String {
-    match constraint {
-        Some("column_def_name") => "A column with this name already exists".into(),
-        Some("principal_name_key") => "This name is already taken".into(),
-        _ => "This already exists".into(),
-    }
-}
-
-/// Marker put on error responses so the error-page layer can render a full page for
-/// navigations, while fragments and the API keep the short body.
-#[derive(Clone, Debug)]
-pub struct ErrorMarker {
-    pub status: StatusCode,
-    pub message: String,
-}
-
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        let status = self.status();
-        let message = match &self {
-            AppError::Internal(e) => {
-                tracing::error!(error = ?e, "internal error");
-                "Something went wrong".to_string()
-            }
-            other => {
-                let s = other.to_string();
-                presentable(&s)
-            }
-        };
-        let mut res = (status, message.clone()).into_response();
-        res.extensions_mut().insert(ErrorMarker { status, message });
-        res
-    }
-}
-
-pub type AppResult<T> = Result<T, AppError>;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rule_messages_are_presentable() {
-        assert_eq!(
-            presentable("move would create a cycle"),
-            "Move would create a cycle"
-        );
     }
 }

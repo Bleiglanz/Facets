@@ -2,6 +2,7 @@
 //! Each file carries its own `begin; … commit;` and is sent unchanged over the simple
 //! query protocol.
 
+use crate::migrate_plan as plan;
 use anyhow::{Context, Result, bail};
 use sqlx::{Connection, PgConnection};
 
@@ -80,10 +81,9 @@ async fn apply(conn: &mut PgConnection) -> Result<Vec<String>> {
         .fetch_all(&mut *conn)
         .await?;
     let mut applied = Vec::new();
-    for (name, sql) in files() {
-        if done.iter().any(|d| d == name) {
-            continue;
-        }
+    let names: Vec<&str> = files().iter().map(|(n, _)| *n).collect();
+    let todo = plan::pending(&names, &done);
+    for (name, sql) in files().iter().filter(|(n, _)| todo.contains(n)) {
         tracing::info!(file = name, "applying migration");
         sqlx::raw_sql(sqlx::AssertSqlSafe(*sql))
             .execute(&mut *conn)
@@ -110,9 +110,9 @@ pub async fn pending(pool: &sqlx::PgPool) -> Result<Vec<String>> {
         Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("42P01") => Vec::new(),
         Err(e) => return Err(e.into()),
     };
-    Ok(files()
-        .iter()
-        .map(|(n, _)| n.to_string())
-        .filter(|n| !done.contains(n))
+    let names: Vec<&str> = files().iter().map(|(n, _)| *n).collect();
+    Ok(plan::pending(&names, &done)
+        .into_iter()
+        .map(str::to_string)
         .collect())
 }

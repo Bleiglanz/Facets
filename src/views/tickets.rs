@@ -14,10 +14,7 @@ use maud::{Markup, html};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
-/// "T-123"
-pub fn number(n: i64) -> String {
-    format!("T-{n}")
-}
+pub use super::text::ticket_number as number;
 
 /// "Pages | Tickets" on a space page.
 pub fn space_tabs(space: Uuid, tickets_active: bool, pages: usize, tickets: i64) -> Markup {

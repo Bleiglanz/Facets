@@ -11,3 +11,7 @@ src/auth/rules.rs
 src/auth/ratelimit.rs
 src/model/policy.rs
 src/hub.rs
+src/error.rs
+src/migrate_plan.rs
+src/views/text.rs
+src/config.rs

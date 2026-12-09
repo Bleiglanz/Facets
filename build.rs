@@ -6,10 +6,16 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// The rule for what is a migration and in which order, shared with the application.
+#[allow(dead_code)]
+#[path = "src/migrate_plan.rs"]
+mod plan;
+
 fn main() {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     println!("cargo:rerun-if-changed=sql");
+    println!("cargo:rerun-if-changed=src/migrate_plan.rs");
     println!("cargo:rerun-if-changed=static/dist");
     println!("cargo:rerun-if-changed=web/icons");
 
@@ -36,15 +42,12 @@ fn main() {
     fs::write(out.join("icons.rs"), src).unwrap();
 
     // Migrations: every sql/[0-8]*.sql in name order. 99_smoke.sql is a test, never a migration.
-    let mut migrations: Vec<String> = fs::read_dir(root.join("sql"))
+    let names: Vec<String> = fs::read_dir(root.join("sql"))
         .expect("sql/ directory")
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| {
-            n.ends_with(".sql") && n.chars().next().is_some_and(|c| ('0'..='8').contains(&c))
-        })
         .collect();
-    migrations.sort();
+    let migrations = plan::ordered(&names);
     let mut src = String::from("pub static MIGRATIONS: &[(&str, &str)] = &[\n");
     for name in &migrations {
         let path = root.join("sql").join(name);
