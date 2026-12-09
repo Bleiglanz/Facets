@@ -7,6 +7,7 @@ import { Editor, Extension, type JSONContent } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { Placeholder } from "@tiptap/extensions";
 import { Mentions } from "./mentions";
+import { linkTarget } from "./logic/links";
 
 export interface ComposerOptions {
   placeholder: string;
@@ -97,7 +98,8 @@ export function mountComposer(host: HTMLElement, opts: ComposerOptions): Compose
         underline: false,
         dropcursor: false,
         gapcursor: false,
-        link: { openOnClick: false, autolink: true, defaultProtocol: "https" },
+        // One rule for where a link may lead, also for pasted and typed addresses.
+      link: { openOnClick: false, autolink: true, defaultProtocol: "https", isAllowedUri: (url) => linkTarget(url) !== null },
       }),
       Placeholder.configure({ placeholder: opts.placeholder }),
       Mentions,

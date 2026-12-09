@@ -6,6 +6,7 @@ import StarterKit from "@tiptap/starter-kit";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import Image from "@tiptap/extension-image";
 import { mergeAttributes } from "@tiptap/core";
+import { linkTarget } from "./logic/links";
 
 /** The only image sources a document may show: files of this workspace. */
 export const FILE_SRC = /^\/f\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -33,7 +34,8 @@ export function schemaExtensions(): Extensions {
       undoRedo: false,
       underline: false,
       heading: { levels: [1, 2, 3] },
-      link: { openOnClick: false, autolink: true, defaultProtocol: "https" },
+      // One rule for where a link may lead, also for pasted and typed addresses.
+      link: { openOnClick: false, autolink: true, defaultProtocol: "https", isAllowedUri: (url) => linkTarget(url) !== null },
     }),
     TaskList,
     TaskItem.configure({ nested: true }),

@@ -20,6 +20,9 @@ import { colorIndex, escapeHtml, iconMarkup, initials, positionPopover, toast, t
 import { pickFiles, refreshAttachments, uploadFile } from "./files";
 import { clamp, filterBlocks, menuKey } from "./logic/menus";
 import { showBubble } from "./logic/bubble";
+import { typedLink } from "./logic/links";
+
+const LINK_HINT = "A link starts with http://, https:// or mailto:, or is a path in this workspace";
 
 import iText from "./icons/pilcrow.svg";
 import iH1 from "./icons/heading-1.svg";
@@ -269,7 +272,7 @@ function bubbleElement(): HTMLElement {
       <button type="button" class="bubble-btn" data-mark="link" aria-label="Link" title="Link">${iconMarkup(iLink)}</button>
     </div>
     <form class="bubble-menu__link" hidden>
-      <input class="bubble-input" type="url" placeholder="Paste or type a link" aria-label="Link address">
+      <input class="bubble-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste or type a link" aria-label="Link address">
       <button type="submit" class="bubble-btn" aria-label="Apply link">${iconMarkup(iCheck)}</button>
       <button type="button" class="bubble-btn" data-unlink aria-label="Remove link">${iconMarkup(iX)}</button>
     </form>
@@ -292,7 +295,12 @@ function wireBubble(el: HTMLElement, editor: Editor) {
     const current = [...turnBlocks].reverse().find((b) => b.active?.(editor)) ?? turnBlocks[0];
     el.querySelector("[data-turn-label]")!.textContent = current.name;
   };
+  const clearLinkError = () => {
+    linkInput.removeAttribute("aria-invalid");
+    linkInput.removeAttribute("title");
+  };
   const reset = () => {
+    clearLinkError();
     main.hidden = false;
     linkForm.hidden = true;
     turn.hidden = true;
@@ -313,6 +321,7 @@ function wireBubble(el: HTMLElement, editor: Editor) {
       main.hidden = true;
       linkForm.hidden = false;
       linkInput.value = editor.getAttributes("link").href ?? "";
+      clearLinkError();
       linkInput.focus();
       return;
     }
@@ -347,11 +356,21 @@ function wireBubble(el: HTMLElement, editor: Editor) {
   });
   linkForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
-    const href = linkInput.value.trim();
-    if (href) editor.chain().focus().extendMarkRange("link").setLink({ href }).run();
-    else editor.chain().focus().extendMarkRange("link").unsetLink().run();
+    const text = linkInput.value.trim();
+    if (!text) editor.chain().focus().extendMarkRange("link").unsetLink().run();
+    else {
+      // Only http, https, mailto and paths inside the workspace are links.
+      const href = typedLink(text);
+      if (!href) {
+        linkInput.setAttribute("aria-invalid", "true");
+        linkInput.title = LINK_HINT;
+        return;
+      }
+      editor.chain().focus().extendMarkRange("link").setLink({ href }).run();
+    }
     reset();
   });
+  linkInput.addEventListener("input", clearLinkError);
   linkForm.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       ev.preventDefault();
