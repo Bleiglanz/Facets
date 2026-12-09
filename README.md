@@ -24,6 +24,122 @@ live in one sidebar tree and share one data model.
 It is one Rust binary with the web assets and database migrations built in, plus
 PostgreSQL 18. Row-level security in the database enforces permissions.
 
+## Contents
+
+- [Screenshots](#screenshots)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Quick start with Compose](#quick-start-with-compose)
+- [Running without Docker](#running-without-docker)
+- [Configuration](#configuration)
+- [Single instance](#single-instance)
+- [Backup and restore](#backup-and-restore)
+- [Upgrading](#upgrading)
+- [Development](#development)
+- [Verification](#verification)
+- [Diagnostics](#diagnostics)
+- [Limits](#limits)
+- [Licences](#licences)
+
+## Screenshots
+
+Every screen exists in a light and a dark theme and in a narrow layout. The pictures below
+are taken by the end-to-end tests (`e2e/07-screens.spec.ts`, `e2e/20-screens-part2.spec.ts`);
+all of them are in `e2e/screenshots/`.
+
+| | |
+|---|---|
+| A document, edited together | A table with typed columns |
+| ![Document](e2e/screenshots/03-document-desktop-light.png) | ![Table](e2e/screenshots/05-table-desktop-light.png) |
+| A channel with a thread | A ticket board |
+| ![Channel and thread](e2e/screenshots/20-channel-thread-desktop-light.png) | ![Board](e2e/screenshots/25-board-desktop-light.png) |
+| A chart view | A view embedded in a document |
+| ![Chart](e2e/screenshots/27-chart-desktop-light.png) | ![Embedded view](e2e/screenshots/23-document-embed-desktop-light.png) |
+| The inbox, dark theme | The workflow editor, dark theme |
+| ![Inbox](e2e/screenshots/29-inbox-desktop-dark.png) | ![Workflow editor](e2e/screenshots/30-workflow-matrix-desktop-dark.png) |
+
+## How it works
+
+### One data model
+
+Everything a user can name is an **object**: a space, a document, a table, a row, a
+channel, a message, a ticket, a file or a saved view. Each object has a kind (its *facet*),
+a container, an access list and, where the kind has one, a workflow state. A catalog in the
+database (`facet_def`, `column_def`) describes the columns of every kind, including the
+tables users create, so the same code renders a row form, a ticket page and a grid.
+
+Because all kinds share the object table, the general features work on all of them:
+sharing, the trash, the activity list, search, mentions and links, and live updates.
+
+### Permissions are enforced by the database
+
+The server connects as the role `facets_app`, which is subject to row-level security.
+Every request runs in one transaction that begins by setting the signed-in principal
+(`set_config('app.principal', …)`); from then on PostgreSQL shows that request only the
+rows its user may read. An object the user may not see is simply absent, so the answer is
+"not found", in a page, a search result, a count or a chart alike.
+
+Structural changes (create, move, delete, restore, share, columns, state, saving rich
+text) go through SQL functions that check rights themselves. The application role cannot
+write the object table directly, and the server never connects as the schema owner while
+serving requests. A table or view that hides rows from the reader says that it may be
+incomplete.
+
+### Server-rendered pages with three islands
+
+Pages are rendered on the server with [maud](https://maud.lambda.xyz) and navigated with
+[htmx](https://htmx.org). Three parts of the page are browser programs of their own:
+
+- the rich-text editor ([Tiptap](https://tiptap.dev), MIT packages only);
+- the grid ([Tabulator](https://tabulator.info));
+- boards, calendars and charts ([SortableJS](https://sortablejs.github.io/Sortable/),
+  [Chart.js](https://www.chartjs.org)).
+
+There is no front-end framework and no CSS framework. All colours, sizes and radii come
+from `web/styles/tokens.css`. The bundle is built with esbuild and embedded in the binary
+under content-hashed names.
+
+### Collaboration and live updates
+
+Rich text is a CRDT ([Yjs](https://yjs.dev) in the browser, [yrs](https://docs.rs/yrs) on
+the server), synchronised over a WebSocket. A document's room lives in the memory of the
+server while someone has it open; it is saved two seconds after the last change and on
+shutdown, together with a plain-text projection for search and the mentions and embeds
+found in it.
+
+Everything else updates through one server-sent event stream per page. The database
+announces each change with `NOTIFY`; the server holds one listening connection and passes
+an event on only to the pages whose user may read the object it concerns.
+
+### Views
+
+A saved view is a specification (columns, filters, sorts, grouping, aggregates) stored as
+an object. The server validates it against the catalog of its source and compiles it to
+SQL: identifiers come only from the catalog, values are always bound. The query runs as
+the person looking, so two people with different rights can see different numbers in the
+same chart, and a view embedded in a document shows "No access" to a reader without rights
+on its source.
+
+### Files
+
+Uploads are streamed to `FILES_DIR` under their SHA-256, so identical content is stored
+once, and the size limit is enforced while the upload arrives. A file is an object
+attached to a document, row, message or ticket and follows that object's rights. Downloads
+always carry `X-Content-Type-Options: nosniff` and a sandboxing policy; only content that
+really is PNG, JPEG, GIF or WebP is shown inline, whatever type the upload claimed.
+
+### Security
+
+- Passwords are hashed with Argon2id. Sign-in is rate-limited, and success and failure
+  give one message.
+- Sessions are server-side, in an `HttpOnly`, `SameSite` cookie that is `Secure` under
+  HTTPS. Changing a password ends the other sessions.
+- Every state-changing request and every WebSocket must come from the origin in
+  `PUBLIC_URL`.
+- A strict Content-Security-Policy: no inline scripts, no `eval`, no third-party origins.
+- Message content is a closed set of nodes and marks, validated and rendered by the
+  server.
+
 ## Requirements
 
 - PostgreSQL 18.
@@ -162,11 +278,33 @@ npm run e2e                       Playwright end-to-end tests
 
 The layout of the code:
 
-- `src/` holds the server: Axum, maud templates, htmx and sqlx.
-- `web/` holds the browser code: the shell, the Tiptap editor island and the Tabulator grid
-  island.
-- `sql/` holds the migrations.
-- `implementation.md` is the specification.
+| Path | Content |
+|---|---|
+| `sql/` | The migrations `01`–`07` (schema, row-level security, functions) and the smoke test `99_smoke.sql` |
+| `src/model/` | Queries, one module per kind of object |
+| `src/routes/` | HTTP handlers: pages, htmx fragments under `/ui/`, the JSON API under `/api/` |
+| `src/views/` | maud templates |
+| `src/auth/` | Passwords, sessions, the origin check, security headers, the sign-in rate limit |
+| `src/collab/` | Collaboration rooms, the y-sync protocol, saving rich text |
+| `src/live.rs` | `LISTEN`/`NOTIFY` fanned out to event streams |
+| `src/db.rs` | The pool, the per-request transaction and error mapping |
+| `web/` | TypeScript for the shell and the islands; `web/styles/` holds the CSS and the design tokens |
+| `tests/` | Integration tests; each test gets a fresh database and a real server |
+| `e2e/` | Playwright tests, the screenshots and the record of their review |
+| `deploy/` | Dockerfile, Compose file, database initialisation, systemd unit, Caddy example |
+| `scripts/` | The development database and `verify.sh` |
+| `implementation.md`, `implementation2.md` | The specification |
+
+Rules that hold throughout the code:
+
+- Queries are sqlx runtime queries, so the build needs no database.
+- Never edit an applied migration; add the next numbered file and a check in
+  `sql/99_smoke.sql`.
+- An empty result means "not found or not allowed" and is answered with 404.
+- Permission behaviour is tested with ordinary users, because the master sees everything.
+
+To run one test file: `cargo test --test tickets`, or
+`npx playwright test e2e/14-tickets.spec.ts`.
 
 ## Verification
 
@@ -208,6 +346,19 @@ one for live updates. The server therefore keeps at most three live-update strea
 session; an older page is told to give its stream up and takes it back when it is used
 again.
 
+## Limits
+
+- One server process per database (see [Single instance](#single-instance)).
+- No e-mail: notifications appear in the inbox only, and the administrator sets passwords.
+- No single sign-on; accounts are local user names and passwords.
+- No public links: every reader needs an account.
+- The interface is in English.
+
 ## Licences
 
-The icons are from [Lucide](https://lucide.dev) under the ISC licence (`web/icons/LICENSE`).
+No licence has been chosen for the Facets source code yet; until one is added, the usual
+copyright rules apply.
+
+Third-party parts keep their own licences. The icons are from [Lucide](https://lucide.dev)
+under the ISC licence (`web/icons/LICENSE`). Tiptap, Tabulator, Yjs, SortableJS and
+Chart.js are MIT-licensed; htmx is under the 0BSD licence.
