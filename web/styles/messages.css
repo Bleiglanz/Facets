@@ -123,7 +123,11 @@
   position: absolute;
   top: calc(var(--space-3) * -1);
   right: var(--space-2);
-  display: none;
+  /* Out of sight, not out of the tab order: the keyboard reaches every action, and the
+     toolbar shows as soon as the focus is inside the message. */
+  display: flex;
+  opacity: 0;
+  pointer-events: none;
   gap: 2px;
   padding: 2px;
   border: var(--border-width) solid var(--border);
@@ -134,7 +138,8 @@
 
 .msg:hover > .msg__tools,
 .msg:focus-within > .msg__tools {
-  display: flex;
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .msg.is-editing > .msg__tools {
@@ -146,6 +151,8 @@
     position: static;
     grid-column: 2;
     display: flex;
+    opacity: 1;
+    pointer-events: auto;
     justify-self: start;
     margin-top: var(--space-1);
     border: 0;
