@@ -125,6 +125,10 @@ pub async fn set_default(
 
 async fn dialog_for(db: &Db, space: Uuid, saved: bool) -> AppResult<Markup> {
     let mut c = db.conn().await?;
+    // Overrides are set on places: a space that cannot be navigated to has none.
+    if !nodes::navigable_spaces(&mut c).await?.contains(&space) {
+        return Err(AppError::NotFound);
+    }
     let node = nodes::get_live(&mut c, space, "space")
         .await?
         .ok_or(AppError::NotFound)?;

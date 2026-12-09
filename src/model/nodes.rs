@@ -1,5 +1,6 @@
 //! Navigation nodes: spaces, documents and tables (the `node` view), read through RLS.
 
+use super::policy;
 use crate::db::AppResult;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
@@ -21,15 +22,50 @@ const TREE_COLS: &str = "n.id, n.container_id, n.facet, coalesce(n.title, '') as
           and c.facet in ('space', 'document', 'datatable', 'channel'))) as has_children,
     my_rights(n.id) as rights";
 
-/// Root spaces except the Directory.
+/// The spaces that can be navigated to and picked from (implementation3.md section 1.3):
+/// the one function behind the sidebar tree, the move dialog, the "make a ticket or
+/// document" dialog, the embed picker, search and palette results, and the workflow
+/// overrides. The database gives the spaces the caller can read; `policy::navigable`
+/// decides, the same way for everyone including the master.
+pub async fn navigable_spaces(conn: &mut PgConnection) -> AppResult<Vec<Uuid>> {
+    let rows: Vec<(Uuid, Option<Uuid>, bool, Option<String>)> = sqlx::query_as(
+        "select n.id, n.container_id, n.deleted_at is not null, r.name
+         from node n left join core_ref r on r.object_id = n.id
+         where n.facet = 'space'
+         order by n.created_at, n.id",
+    )
+    .fetch_all(conn)
+    .await?;
+    let spaces: Vec<policy::SpaceInfo> = rows
+        .into_iter()
+        .map(|(id, container, deleted, core_ref)| policy::SpaceInfo {
+            id,
+            container,
+            readable: true,
+            deleted,
+            core_ref,
+        })
+        .collect();
+    Ok(policy::navigable(&spaces))
+}
+
+/// What the listings add to their `where`: a space must be one of the navigable ones
+/// (bound as `$n`, a uuid array); other kinds of object pass.
+pub fn only_navigable(alias: &str, param: usize) -> String {
+    format!("({alias}.facet <> 'space' or {alias}.id = any(${param}))")
+}
+
+/// The navigable root spaces, Home first.
 pub async fn roots(conn: &mut PgConnection) -> AppResult<Vec<TreeNode>> {
+    let spaces = navigable_spaces(conn).await?;
     let sql = format!(
         "select {TREE_COLS} from node n
          where n.container_id is null and n.deleted_at is null and n.facet = 'space'
-           and n.id not in (select object_id from core_ref where name in ('directory', 'direct'))
+           and n.id = any($1)
          order by (n.id = (select object_id from core_ref where name = 'home')) desc, n.created_at, n.id"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(spaces)
         .fetch_all(conn)
         .await?)
 }
@@ -37,28 +73,36 @@ pub async fn roots(conn: &mut PgConnection) -> AppResult<Vec<TreeNode>> {
 /// Readable objects whose container the caller cannot read: they have no place in the tree
 /// below a root, so the sidebar lists them under "Shared with you".
 pub async fn orphans(conn: &mut PgConnection) -> AppResult<Vec<TreeNode>> {
+    let spaces = navigable_spaces(conn).await?;
     let sql = format!(
         "select {TREE_COLS} from node n
          where n.container_id is not null and n.deleted_at is null
            and n.facet in ('space', 'document', 'datatable', 'channel')
            and not exists (select 1 from object o where o.id = n.container_id)
            and not exists (select 1 from channel d where d.object_id = n.id and d.is_direct)
-         order by n.title, n.id"
+           and {}
+         order by n.title, n.id",
+        only_navigable("n", 1)
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(spaces)
         .fetch_all(conn)
         .await?)
 }
 
 pub async fn children(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<TreeNode>> {
+    let spaces = navigable_spaces(conn).await?;
     let sql = format!(
         "select {TREE_COLS} from node n
          where n.container_id = $1 and n.deleted_at is null
            and n.facet in ('space', 'document', 'datatable', 'channel')
-         order by n.created_at, n.id"
+           and {}
+         order by n.created_at, n.id",
+        only_navigable("n", 2)
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(id)
+        .bind(spaces)
         .fetch_all(conn)
         .await?)
 }
@@ -425,18 +469,22 @@ pub struct Place {
     pub writable: bool,
 }
 
-/// Every readable, live space and document: the possible move targets.
+/// Every navigable space and every readable, live document: the possible move targets.
 pub async fn places(conn: &mut PgConnection) -> AppResult<Vec<Place>> {
-    Ok(sqlx::query_as(
+    let spaces = navigable_spaces(conn).await?;
+    let sql = format!(
         "select n.id, n.container_id, n.facet, coalesce(n.title, '') as title,
                 my_rights(n.id) & 4 <> 0 as writable
          from node n
          where n.deleted_at is null and n.facet in ('space', 'document')
-           and n.id not in (select object_id from core_ref where name in ('directory', 'direct'))
+           and {}
          order by n.created_at, n.id",
-    )
-    .fetch_all(conn)
-    .await?)
+        only_navigable("n", 1)
+    );
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(spaces)
+        .fetch_all(conn)
+        .await?)
 }
 
 #[derive(sqlx::FromRow, Clone, Debug)]

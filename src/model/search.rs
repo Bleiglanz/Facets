@@ -77,6 +77,8 @@ pub async fn search(
     if q.is_empty() {
         return Ok(Vec::new());
     }
+    // A space among the results is one that can be navigated to (section 1.3).
+    let spaces = super::nodes::navigable_spaces(conn).await?;
     let mut hits: Vec<Hit> = if kind == "message" {
         Vec::new()
     } else {
@@ -113,7 +115,7 @@ pub async fn search(
                  and n.facet in ('space', 'document', 'datatable', 'channel', 'ticket', 'file')
                  and n.title ilike $2
                  and coalesce(c.is_direct, false) = false
-                 and n.id not in (select object_id from core_ref where name in ('directory', 'direct'))
+                 and (n.facet <> 'space' or n.id = any($7))
              ),
              hits as (
                select id, max(rank) as rank, max(snippet) as snippet
@@ -143,6 +145,7 @@ pub async fn search(
         .bind(limit)
         .bind(ticket_number(q))
         .bind(kind)
+        .bind(&spaces)
         .fetch_all(&mut *conn)
         .await?
     };
@@ -218,6 +221,7 @@ async fn messages(conn: &mut PgConnection, q: &str, limit: i64) -> AppResult<Vec
 
 /// Recently changed objects the caller can open (empty palette query).
 pub async fn recent(conn: &mut PgConnection, limit: i64) -> AppResult<Vec<Hit>> {
+    let spaces = super::nodes::navigable_spaces(conn).await?;
     Ok(sqlx::query_as(
         "select n.id, n.facet,
                 case when k.number is not null then 'T-' || k.number || ' ' || coalesce(n.title, '')
@@ -233,11 +237,12 @@ pub async fn recent(conn: &mut PgConnection, limit: i64) -> AppResult<Vec<Hit>> 
          where n.deleted_at is null
            and n.facet in ('space', 'document', 'datatable', 'channel', 'ticket')
            and coalesce(ch.is_direct, false) = false
-           and n.id not in (select object_id from core_ref where name in ('directory', 'direct'))
+           and (n.facet <> 'space' or n.id = any($2))
          order by r.changed_at desc
          limit $1",
     )
     .bind(limit)
+    .bind(spaces)
     .fetch_all(conn)
     .await?)
 }

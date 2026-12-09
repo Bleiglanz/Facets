@@ -60,14 +60,17 @@ pub async fn list(conn: &mut PgConnection) -> AppResult<Vec<Workflow>> {
     .fetch_all(&mut *conn)
     .await?;
     let kinds = kinds(conn).await?;
+    // Where a workflow is used: in spaces that can be navigated to (section 1.3).
+    let spaces = super::nodes::navigable_spaces(conn).await?;
     let overrides: Vec<(i32, String, String)> = sqlx::query_as(
         "select cw.workflow_id, f.name, coalesce(n.title, '')
          from container_workflow cw
          join facet_def f on f.id = cw.facet_id
          join node n on n.id = cw.container_id
-         where n.deleted_at is null
+         where n.deleted_at is null and (n.facet <> 'space' or n.id = any($1))
          order by n.title",
     )
+    .bind(spaces)
     .fetch_all(&mut *conn)
     .await?;
     let table_names: Vec<(String, String)> = kinds

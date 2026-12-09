@@ -112,18 +112,23 @@ pub async fn embed_sources(db: Db, Query(q): Query<SourceQuery>) -> AppResult<Js
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
+    let mut conn = db.conn().await?;
+    // The spaces offered are the navigable ones (section 1.3).
+    let spaces = crate::model::nodes::navigable_spaces(&mut conn).await?;
     let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
         "select n.id, n.facet, coalesce(n.title, '')
          from node n
          where n.deleted_at is null and n.facet in ('datatable', 'space')
            and coalesce(n.title, '') ilike $1
+           and (n.facet <> 'space' or n.id = any($3))
          order by (n.facet = 'space'), (lower(n.title) = lower($2)) desc,
                   (n.title ilike $2 || '%') desc, lower(n.title), n.id
          limit 12",
     )
     .bind(&pattern)
     .bind(&query)
-    .fetch_all(&mut *db.conn().await?)
+    .bind(spaces)
+    .fetch_all(&mut *conn)
     .await?;
     Ok(Json(Value::Array(
         rows.into_iter()
