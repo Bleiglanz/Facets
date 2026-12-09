@@ -358,8 +358,7 @@ again.
 
 ## Licences
 
-No licence has been chosen for the Facets source code yet; until one is added, the usual
-copyright rules apply.
+Facets is released under the [MIT licence](LICENSE).
 
 Third-party parts keep their own licences. The icons are from [Lucide](https://lucide.dev)
 under the ISC licence (`web/icons/LICENSE`). Tiptap, Tabulator, Yjs, SortableJS and

@@ -7,7 +7,7 @@
     "build:fast": "node web/build.mjs",
     "e2e": "playwright test"
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "dependencies": {
     "@tiptap/core": "^3.35.2",
