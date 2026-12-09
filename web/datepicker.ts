@@ -8,6 +8,9 @@
 
 import { escapeHtml, iconMarkup, positionPopover } from "./ui";
 import iChevron from "./icons/chevron-right.svg";
+import { addMonths, dateOf, hm, monthGrid, moveByKey, parseTime, parseTyped, toDisplay, ymd } from "./logic/dates";
+
+export { parseTyped, toDisplay };
 
 export interface DatePickerOptions {
   /** A date-time (YYYY-MM-DDTHH:MM, local time) instead of a date (YYYY-MM-DD). */
@@ -31,48 +34,6 @@ export interface DatePicker {
   value(): string | null | undefined;
   close(): void;
   destroy(): void;
-}
-
-const p2 = (n: number) => String(n).padStart(2, "0");
-const ymd = (d: Date) => `${String(d.getFullYear()).padStart(4, "0")}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
-
-function validDate(y: number, m: number, d: number): boolean {
-  if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1) return false;
-  const t = new Date(2000, 0, 1);
-  t.setFullYear(y, m - 1, d);
-  return t.getMonth() === m - 1 && t.getDate() === d;
-}
-
-function dateOf(s: string): Date {
-  const t = new Date(2000, 0, 1);
-  t.setFullYear(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, Number(s.slice(8, 10)));
-  return t;
-}
-
-/**
- * The canonical value of typed text: "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM"; null when the text
- * is empty; undefined when it is not a date.
- */
-export function parseTyped(text: string, time: boolean): string | null | undefined {
-  const s = text.trim();
-  if (!s) return null;
-  const m = /^(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})\.(\d{1,2})\.(\d{4}))(?:[T ,]+(\d{1,2}):(\d{2}))?$/.exec(s);
-  if (!m) return undefined;
-  const y = Number(m[1] ?? m[6]);
-  const mo = Number(m[2] ?? m[5]);
-  const d = Number(m[3] ?? m[4]);
-  if (!validDate(y, mo, d)) return undefined;
-  const date = `${String(y).padStart(4, "0")}-${p2(mo)}-${p2(d)}`;
-  if (!time) return m[7] === undefined ? date : undefined;
-  const h = Number(m[7] ?? 0);
-  const mi = Number(m[8] ?? 0);
-  if (h > 23 || mi > 59) return undefined;
-  return `${date}T${p2(h)}:${p2(mi)}`;
-}
-
-/** A canonical value as the text shown in the input. */
-export function toDisplay(value: string | null | undefined): string {
-  return value ? value.slice(0, 16).replace("T", " ") : "";
 }
 
 export const DATE_HINT = "YYYY-MM-DD";
@@ -114,11 +75,6 @@ export function attachDatePicker(input: HTMLInputElement, opts: DatePickerOption
     if (!pop) return;
     const selected = datePart();
     const today = ymd(new Date());
-    const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
-    first.setFullYear(cursor.getFullYear());
-    // Weeks start on Monday.
-    const start = new Date(first);
-    start.setDate(1 - ((first.getDay() + 6) % 7));
     const monday = new Date(2024, 0, 1);
     let head = "";
     for (let i = 0; i < 7; i++) {
@@ -128,18 +84,14 @@ export function attachDatePicker(input: HTMLInputElement, opts: DatePickerOption
       head += `<span class="date-popover__weekday" role="columnheader" aria-label="${escapeHtml(long)}">${escapeHtml(long.slice(0, 2))}</span>`;
     }
     let days = "";
-    const at = ymd(cursor);
-    for (let i = 0; i < 42; i++) {
-      const d = new Date(start);
-      d.setDate(start.getDate() + i);
-      const key = ymd(d);
+    for (const day of monthGrid(cursor, selected, today)) {
       const cls = ["date-popover__day"];
-      if (d.getMonth() !== cursor.getMonth()) cls.push("is-outside");
-      if (key === today) cls.push("is-today");
-      if (key === selected) cls.push("is-selected");
-      const label = d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-      days += `<button type="button" class="${cls.join(" ")}" role="gridcell" data-date="${key}" tabindex="${key === at ? 0 : -1}"
-        aria-selected="${key === selected}" aria-label="${escapeHtml(label)}"${key === today ? ' aria-current="date"' : ""}>${d.getDate()}</button>`;
+      if (day.outside) cls.push("is-outside");
+      if (day.today) cls.push("is-today");
+      if (day.selected) cls.push("is-selected");
+      const label = day.date.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+      days += `<button type="button" class="${cls.join(" ")}" role="gridcell" data-date="${day.key}" tabindex="${day.focus ? 0 : -1}"
+        aria-selected="${day.selected}" aria-label="${escapeHtml(label)}"${day.today ? ' aria-current="date"' : ""}>${day.date.getDate()}</button>`;
     }
     const month = cursor.toLocaleDateString(undefined, { month: "long", year: "numeric" });
     const grid = pop.querySelector<HTMLElement>(".date-popover__grid")!;
@@ -271,31 +223,17 @@ export function attachDatePicker(input: HTMLInputElement, opts: DatePickerOption
       input.value = "";
     } else {
       const now = new Date();
-      setText(ymd(now), `${p2(now.getHours())}:${p2(now.getMinutes())}`);
+      setText(ymd(now), hm(now));
     }
     input.focus({ preventScroll: true });
     finish();
   }
 
-  function moveMonths(n: number) {
-    const day = cursor.getDate();
-    const next = new Date(cursor);
-    next.setDate(1);
-    next.setMonth(next.getMonth() + n);
-    const last = new Date(next.getFullYear(), next.getMonth() + 1, 0).getDate();
-    next.setDate(Math.min(day, last));
-    if (next.getFullYear() < 1 || next.getFullYear() > 9999) return;
-    cursor = next;
-    render();
-  }
+  const gridFocus = () => pop?.querySelector<HTMLElement>('.date-popover__grid [tabindex="0"]')?.focus();
 
-  function moveDays(n: number) {
-    const next = new Date(cursor);
-    next.setDate(next.getDate() + n);
-    if (next.getFullYear() < 1 || next.getFullYear() > 9999) return;
-    cursor = next;
+  function moveMonths(n: number) {
+    cursor = addMonths(cursor, n);
     render();
-    pop?.querySelector<HTMLElement>('.date-popover__grid [tabindex="0"]')?.focus();
   }
 
   function onPopKey(ev: KeyboardEvent) {
@@ -326,27 +264,12 @@ export function attachDatePicker(input: HTMLInputElement, opts: DatePickerOption
       return;
     }
     if (!t.matches("[data-date]")) return;
-    const weekday = (cursor.getDay() + 6) % 7;
-    const moves: Record<string, () => void> = {
-      ArrowLeft: () => moveDays(-1),
-      ArrowRight: () => moveDays(1),
-      ArrowUp: () => moveDays(-7),
-      ArrowDown: () => moveDays(7),
-      Home: () => moveDays(-weekday),
-      End: () => moveDays(6 - weekday),
-      PageUp: () => {
-        moveMonths(ev.shiftKey ? -12 : -1);
-        pop?.querySelector<HTMLElement>('.date-popover__grid [tabindex="0"]')?.focus();
-      },
-      PageDown: () => {
-        moveMonths(ev.shiftKey ? 12 : 1);
-        pop?.querySelector<HTMLElement>('.date-popover__grid [tabindex="0"]')?.focus();
-      },
-    };
-    const move = moves[ev.key];
-    if (move) {
+    const moved = moveByKey(cursor, ev.key, ev.shiftKey);
+    if (moved) {
       ev.preventDefault();
-      move();
+      cursor = moved;
+      render();
+      gridFocus();
     } else if (ev.key === "Enter" || ev.key === " ") {
       ev.preventDefault();
       pick(t.dataset.date!);
@@ -355,10 +278,8 @@ export function attachDatePicker(input: HTMLInputElement, opts: DatePickerOption
   }
 
   function onTimeInput(ev: Event) {
-    const t = (ev.target as HTMLInputElement).value.trim();
-    const m = /^(\d{1,2}):(\d{2})$/.exec(t);
-    const date = datePart() ?? ymd(cursor);
-    if (m && Number(m[1]) < 24 && Number(m[2]) < 60) setText(date, `${p2(Number(m[1]))}:${m[2]}`);
+    const time = parseTime((ev.target as HTMLInputElement).value);
+    if (time) setText(datePart() ?? ymd(cursor), time);
   }
 
   function onOutside(ev: MouseEvent) {
