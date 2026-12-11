@@ -278,7 +278,7 @@ test("check 4: every message toolbar action is reached with Tab and triggered wi
       await expect(a.page.locator(":focus")).toBeVisible();
     }
   }
-  expect(seen).toEqual(["Reply in thread", "Edit message", "Make a ticket from this", "Make a document from this", "Copy link", "Delete message"]);
+  expect(seen).toEqual(["Reply in thread", "Edit message", "Tags", "Make a ticket from this", "Make a document from this", "Copy link", "Delete message"]);
 
   // Enter triggers each of them.
   await tabTo("Reply in thread");

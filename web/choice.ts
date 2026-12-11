@@ -340,7 +340,7 @@ export function openOptionsDialog(column: { id: number; name: string; choices?: 
           <button type="button" class="icon-btn" data-close aria-label="Close">${iconMarkup(iX)}</button>
         </div>
         <div class="dialog__body">
-          <p class="hint">Changes are saved as you make them. An option that rows still hold cannot be removed.</p>
+          <p class="hint dialog__hint">Changes are saved as you make them. An option that rows still hold cannot be removed.</p>
           <div data-options></div>
         </div>
         <div class="dialog__footer"><button type="button" class="btn btn--primary" data-close>Done</button></div>

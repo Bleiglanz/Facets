@@ -7,7 +7,10 @@ import { ADA, addRow, baseURL, closeAll, ensureUsers, homeId, makeTable, session
 test.beforeAll(ensureUsers);
 
 const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+  if (!process.env.SHOTS) return;
+  // A dialog that is still fading in would be photographed half transparent.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((x) => x.finished.catch(() => null))));
+  await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
 };
 
 test("a project is created from the template and its board is used", async ({ browser }) => {

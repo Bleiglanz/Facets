@@ -6,7 +6,10 @@ import { ADA, BOB, addRow, baseURL, closeAll, ensureUsers, gridCell, makeTable, 
 test.beforeAll(ensureUsers);
 
 const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+  if (!process.env.SHOTS) return;
+  // A dialog that is still fading in would be photographed half transparent.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((x) => x.finished.catch(() => null))));
+  await page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
 };
 
 /** Drags an element onto another with the mouse, as a person does; `low` drops below its middle. */

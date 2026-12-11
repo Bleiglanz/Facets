@@ -126,6 +126,10 @@
   margin-top: var(--space-6);
 }
 
+.template-form > .field + div {
+  margin-top: var(--space-4);
+}
+
 .template-page__text {
   margin-top: var(--space-6);
   color: var(--text-muted);

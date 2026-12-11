@@ -294,3 +294,57 @@ controls stand inside the block at the top right, on the elevated surface with i
    leaves room; for an image they stay in the corner.
 
 Opened: 32 embed light. No findings: head and "Open" free, controls on the right under it.
+
+## Part 4: schema v2, tags, templates
+
+The screens that part 4 added or changed are photographed by their own end-to-end tests
+when `SHOTS` names a folder, in the light theme and, with `E2E_DARK=1`, in the dark one:
+
+```
+SHOTS=/tmp/shots/light npx playwright test e2e/24-schema-v2.spec.ts e2e/25-tags.spec.ts e2e/26-templates.spec.ts
+SHOTS=/tmp/shots/dark E2E_DARK=1 npx playwright test e2e/24-schema-v2.spec.ts e2e/25-tags.spec.ts e2e/26-templates.spec.ts
+```
+
+Sixteen screens in each theme: the dialogs for a select column and a relation with several
+targets, the open select cell, the options editor, the relation picker with its chips, the
+row page with a relation list, a board and a chart grouped by a select column, the
+reordered tree, the tag picker, the tag page, a board filtered by a tag, the template
+gallery, the templates page, "Save as template" and a template's own page.
+
+### Pass 1
+
+Opened: template gallery light and dark, tag picker light and dark, tag page dark, "Save as
+template" light, template page dark, templates page light.
+
+1. Template gallery and "Save as template": the page showed through the dialog. The picture
+   was taken while the dialog was still fading in. Not a defect of the screen; the tests now
+   wait for running animations before they take a picture.
+2. Tag picker, "Create": a long name was cut off in the middle of a letter, while the space
+   next to it ended in an ellipsis. Fixed: the name ends in an ellipsis too.
+3. Template page: the "Save" button stood directly under the hint of the description.
+   Fixed: it has the distance of a form field.
+
+### Pass 2
+
+Opened: template gallery dark, tag picker light, open select cell light, options editor
+dark.
+
+4. Options editor: the first option stood directly under the explanation. Fixed: the
+   explanation has the bottom margin of a dialog hint.
+
+No other findings. Gallery: opaque, three cards in a row with the outline of what a copy
+contains, "Use this template" at the foot of each card, the footer with "All templates"
+stays in place while the cards scroll. Select cell: "Empty" with the check mark, the
+options as chips in their colours.
+
+### Pass 3
+
+Opened: options editor light, tag picker light, relation picker light, board grouped by a
+select column dark, template page light, board filtered by a tag light, row page with a
+relation list dark, reordered tree dark.
+
+No findings. Options editor: hint, rows, swatches with the selected one ringed, the refusal
+to remove an option in use as a toast. Relation picker: chips in the chosen order above the
+search, check marks in the list, "Drag the chips to reorder". Board: column heads are the
+options' chips in both themes, cards in the dragged order. Filtered board: the filter line
+names the tag, the card carries its chip. Tree and page list show the same dragged order.

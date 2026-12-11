@@ -65,6 +65,14 @@
   min-width: 0;
 }
 
+/* The name being created is cut with an ellipsis, like the space next to it. */
+.tag-popover__new .chip--tag {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-content: center;
+}
+
 .tag-popover__space {
   overflow: hidden;
   font-size: var(--text-xs);
