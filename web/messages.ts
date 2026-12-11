@@ -7,6 +7,7 @@ import type { JSONContent } from "@tiptap/core";
 import htmx from "htmx.org";
 import type { Island } from "./app";
 import { addScopeSource, onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
+import { addToBatch, batchDelay, batchFetch, goneFrom, retryAfter } from "./logic/batch";
 import { $, $$, confirmDialog, HttpError, errorMessage, toast, toastError, withBusy } from "./ui";
 import type { Composer } from "./composer";
 import { pickFiles, uploadFile } from "./files";
@@ -145,13 +146,23 @@ export function mountMessages(root: HTMLElement): Island {
   const threadRoot = kind === "thread" ? root.parentElement?.querySelector<HTMLElement>("[data-thread-root]") : null;
   if (threadRoot) regroup(threadRoot);
 
+  /** What a message shows that can change: its text with the "edited" mark, its thread line, files, tags and what was made from it. */
+  const PARTS = [".msg__body", ".msg__thread", ".msg__files", ".tag-line", ".msg__made"];
+  const shown = (el: HTMLElement) => PARTS.map((part) => el.querySelector(part)?.innerHTML ?? "").join("|");
+
   /** Puts a rendered message where it belongs: in place of its old self, or by its id. */
   const place = (el: HTMLElement): boolean => {
     const id = el.dataset.id!;
     const old = list.querySelector<HTMLElement>(`.msg[data-id="${CSS.escape(id)}"]`);
     if (old) {
       if (old.classList.contains("is-editing")) return false;
+      // Only what differs is touched: a message that is being used keeps its place.
+      if (shown(old) === shown(el)) return false;
+      // The focus stays on the action it was on.
+      const action = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".msg [data-msg-action]");
+      const focused = action && old.contains(action) ? action.dataset.msgAction : null;
       old.replaceWith(el);
+      if (focused) el.querySelector<HTMLElement>(`[data-msg-action="${focused}"]`)?.focus();
       return false;
     }
     // Ids are time-ordered: insert before the first message with a greater id.
@@ -161,34 +172,55 @@ export function mountMessages(root: HTMLElement): Island {
     return !after;
   };
 
-  const refresh = async (id: string) => {
+  /** A message of this list is gone: out of the list, and its open thread with it. */
+  const removeGone = (id: string) => {
+    const old = list.querySelector<HTMLElement>(`.msg[data-id="${CSS.escape(id)}"]`);
+    if (!old) return;
+    if (editing?.el === old) stopEditing();
+    if (old.dataset.id === firstNew) firstNew = (old.nextElementSibling as HTMLElement | null)?.dataset.id ?? null;
+    old.remove();
+    sync();
+    document.querySelector<HTMLElement>(`#panel-root [data-thread="${CSS.escape(id)}"] [data-close-panel]`)?.click();
+  };
+
+  // Events name messages; what they named within a moment is fetched in one request, a
+  // little later for each reader by chance (see logic/batch.ts).
+  let changedIds: string[] = [];
+  let batchTimer: number | undefined;
+  const flush = async (attempt = 0) => {
+    batchTimer = undefined;
+    const what = batchFetch(container, changedIds);
+    changedIds = [];
+    if (what.how === "nothing") return;
+    if (what.how === "page") return merge();
     let r: { status: number; html: string };
     try {
-      r = await fetchHtml(`/ui/message/${id}`);
+      r = await fetchHtml(what.url);
     } catch {
-      return;
+      r = { status: 0, html: "" };
     }
     if (destroyed) return;
-    if (r.status === 404) {
-      const old = list.querySelector<HTMLElement>(`.msg[data-id="${CSS.escape(id)}"]`);
-      if (old) {
-        if (editing?.el === old) stopEditing();
-        if (old.dataset.id === firstNew) firstNew = (old.nextElementSibling as HTMLElement | null)?.dataset.id ?? null;
-        old.remove();
-        sync();
-        // Its thread, if open, is gone with it.
-        document.querySelector<HTMLElement>(`#panel-root [data-thread="${CSS.escape(id)}"] [data-close-panel]`)?.click();
-      }
+    if (r.status !== 200) {
+      // Not answered: the same messages are asked for again, with whatever comes meanwhile.
+      const wait = retryAfter(attempt, r.status, Math.random());
+      if (wait === null) return;
+      for (const id of what.ids) changedIds = addToBatch(changedIds, id);
+      window.clearTimeout(batchTimer);
+      batchTimer = window.setTimeout(() => void flush(attempt + 1), wait);
       return;
     }
-    if (r.status !== 200) return;
-    const el = parse(r.html)[0];
     // Only messages of this list (a reply to one of them belongs to its thread).
-    if (!el || el.dataset.container !== container) return;
+    const fresh = parse(r.html).filter((el) => el.classList.contains("msg") && el.dataset.container === container);
+    for (const id of goneFrom(what.ids, fresh.map((el) => el.dataset.id || ""))) removeGone(id);
     const wasAtBottom = atBottom();
-    const appended = place(el);
-    if (appended) added(el, el.dataset.author === viewer, wasAtBottom);
+    let arrived: HTMLElement | null = null;
+    for (const el of fresh) if (place(el)) arrived = el;
+    if (arrived) added(arrived, arrived.dataset.author === viewer, wasAtBottom);
     else sync();
+  };
+  const refresh = (id: string) => {
+    changedIds = addToBatch(changedIds, id);
+    if (batchTimer === undefined) batchTimer = window.setTimeout(() => void flush(), batchDelay(Math.random()));
   };
 
   /** A message arrived below the others. */
@@ -226,15 +258,21 @@ export function mountMessages(root: HTMLElement): Island {
   };
 
   const offLive = onLive((e: LiveEvent) => {
-    if (e.container === container) void refresh(e.object);
+    if (e.container === container) refresh(e.object);
     else if (threadRoot && e.object === container) void refreshThreadRoot();
   });
   const offScopes = addScopeSource(() => [container]);
   /** After a gap in the event stream: fetch the newest page again and merge it. */
-  const merge = async () => {
+  const merge = async (attempt = 0) => {
+    // A server too busy to answer is asked again: nothing else would bring what was missed.
+    const again = (status: number) => {
+      const wait = retryAfter(attempt, status, Math.random());
+      if (wait !== null) window.setTimeout(() => !destroyed && void merge(attempt + 1), wait);
+    };
     try {
       const r = await fetchHtml(`/ui/messages/${container}`);
-      if (r.status !== 200 || destroyed) return;
+      if (destroyed) return;
+      if (r.status !== 200) return again(r.status);
       const fresh = parse(r.html).filter((el) => el.classList.contains("msg"));
       const ids = new Set(fresh.map((el) => el.dataset.id));
       const oldest = fresh[0]?.dataset.id || "";
@@ -243,18 +281,14 @@ export function mountMessages(root: HTMLElement): Island {
       for (const m of $$<HTMLElement>(":scope > .msg", list)) {
         if ((m.dataset.id || "") >= oldest && !ids.has(m.dataset.id) && !m.classList.contains("is-editing")) m.remove();
       }
-      // Only what differs is touched: the text, the "edited" mark, the reply count.
-      const shown = (el: HTMLElement) => (el.querySelector(".msg__body")?.innerHTML ?? "") + "|" + (el.querySelector("[data-reply-count]")?.getAttribute("data-reply-count") ?? "") + "|" + $$(".msg__files [data-file]", el).map((f) => f.dataset.file).join(",");
       let arrived: HTMLElement | null = null;
       for (const el of fresh) {
-        const old = list.querySelector<HTMLElement>(`.msg[data-id="${CSS.escape(el.dataset.id || "")}"]`);
-        if (old && shown(old) === shown(el)) continue;
         if (place(el)) arrived = el;
       }
       if (arrived) added(arrived, arrived.dataset.author === viewer, wasAtBottom);
       else sync();
     } catch {
-      /* the next event or reload brings it */
+      again(0);
     }
   };
   const offResync = onResync(() => void merge());
@@ -392,7 +426,12 @@ export function mountMessages(root: HTMLElement): Island {
             toastError(e);
           }
         }
-        if (!destroyed) await refresh(id);
+        // The writer's own message, with its files: fetched now, not with the next batch.
+        if (!destroyed) {
+          changedIds = addToBatch(changedIds, id);
+          window.clearTimeout(batchTimer);
+          await flush();
+        }
       }
       return true;
     } catch (e) {
@@ -569,6 +608,7 @@ export function mountMessages(root: HTMLElement): Island {
     el: root,
     destroy() {
       destroyed = true;
+      window.clearTimeout(batchTimer);
       offLive();
       offScopes();
       offResync();

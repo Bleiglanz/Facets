@@ -146,6 +146,32 @@ pub async fn page_at(
     Ok((rows, more))
 }
 
+/// The live, readable messages among `ids` that lie in `container`, oldest first.
+pub async fn some(
+    conn: &mut PgConnection,
+    container: Uuid,
+    ids: &[Uuid],
+) -> AppResult<Vec<Message>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "select {COLS}
+         from object o
+         join message m on m.object_id = o.id
+         left join principal p on p.object_id = o.created_by
+         where o.id = any($2) and o.container_id = $1 and o.deleted_at is null
+         order by o.id"
+    );
+    let mut found: Vec<Message> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(container)
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await?;
+    with_files(conn, &mut found).await?;
+    Ok(found)
+}
+
 /// One live message, or None when it is deleted, unknown or unreadable.
 pub async fn one(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Message>> {
     let sql = format!(

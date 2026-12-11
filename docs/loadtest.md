@@ -128,6 +128,77 @@ the next event for the same thing.
 | At 500 users or fewer, message visibility p95 exceeds 1 s | 8.26 s at 100 users, 10.03 s at 250, 10.13 s at 500 | **Item 6 (refetch storms) is built** |
 | Posting into the large channel pushes page p95 above 1 s | page p95 5.64 s at 100 users; the large channel is one of two causes, see above | (already decided by the line above) |
 
+## After items 5 and 6
+
+Both items were built, and the steps that decided them were run again on the same machine
+and the same seeded database (which by then also held the messages of the first run). The
+simulated page was changed with the application: it sends the id of the last event when its
+stream comes back, collects the messages its events name for 150 ms plus up to 200 ms and
+asks for them in one request, fetches the newest page on `resync`, and tries a fetch again
+that the server did not answer (after one, two and four seconds).
+
+### The large-channel step (item 6)
+
+| | Requests/s | Errors | Page p95 | Event arrival p95 | Message visible p95 | Pool wait p95 | Message fetches | of them failed | Message fetch p50 / p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 users, before | 128 | 8.49 % | 5.64 s | 4.80 s | 8.26 s | 5.00 s | 31,516 | 3,074 | 2.13 s / 5.01 s |
+| 100 users, after | 115 | 1.31 % | 4.91 s | 4.12 s | 8.12 s | 4.28 s | 28,570 | 380 | 1.28 s / 4.30 s |
+| 250 users, before | 254 | 74.92 % | 6.21 s | 5.09 s | 10.03 s | 5.02 s | | | |
+| 250 users, after | 225 | 66.32 % | 6.04 s | 5.08 s | 10.32 s | 5.01 s | 51,649 | 37,051 | 5.00 s / 5.01 s |
+| 50 users, after | 60 | 0.00 % | 1.13 s | 278 ms | 662 ms | 122 ms | 15,515 | 0 | 3.4 ms / 134 ms |
+
+**Item 6 does not lift the limit this test found.** At 100 users fewer requests fail and a
+message fetch is answered sooner, but a message still takes 8 s at the 95th percentile to
+be visible, and the machine is saturated as before. The reasons:
+
+- The large channel receives one message per second. Collecting for 150 to 350 ms merges
+  the events of a burst; messages that are a second apart are still one request per reader
+  and message. The number of fetches fell by a tenth, not by a factor. Collecting helps
+  where several things happen at once (a bulk edit, several people answering in the same
+  moment); the end-to-end test shows five messages posted together arriving through one
+  request.
+- The jitter spreads the 100 requests of one message over 200 ms. That flattens the peak
+  and does not reduce the work.
+- The shared rendering saves the server's processor, which was at 14 % of one core before.
+  The time goes into the database: the rights of each request are still checked there, as
+  the rule demands.
+- The other half of the load, charts that aggregate 100,000 rows under row level security,
+  is untouched by part 4.
+
+There is no measurement of 50 users from before the change, so the last line of the table
+has nothing to be compared with. It shows where this machine is not saturated: with 50
+users every request is answered, and a message is visible within 662 ms at the 95th
+percentile. The limit of this machine with this scenario lies between 50 and 100 users,
+and what sets it is database time for charts and for message fetches, one per reader and
+message.
+
+### The fault run (item 5)
+
+| | Terminations | Events expected | Never arrived | Streams told to fetch again | Fetches after that, failed |
+|---|---:|---:|---:|---:|---:|
+| 250 users, before | 10 | 55,250 | 9,250 | (did not exist) | |
+| 250 users, after, without retries | 10 | 52,500 | 9,206 | 2,250 | 3,802 of 4,500 |
+| 50 users, after | 10 | 15,000 | **0** | 500 | 0 of 1,000 |
+
+With 50 users the listening connection was terminated ten times and no event was lost:
+each time every stream was told to fetch again (500 notices for 50 streams), every fetch
+was answered, and the messages posted while the server was not listening were on the
+pages a few seconds later (event arrival p95 1.82 s, message visible p95 3.29 s in that
+run, against 278 ms and 662 ms without terminations).
+
+With 250 users the mechanism worked in the same way, 2,250 notices for 250 streams, but
+the machine was saturated and refused 3,802 of the 4,500 fetches that followed, so 9,206
+messages still did not reach their pages. Catching up cannot deliver what the server is
+too busy to answer. That run was made before the page tried such a fetch again; the
+retries (one, two and four seconds, in the browser and in the simulated page) were added
+because of it, and the 250-user fault run was not repeated with them, since at 250 users
+two requests in three fail whatever is asked.
+
+In the 250-user run the streams received nine notices each, not ten (2,250, not 2,500);
+in the 50-user run ten each. Why one termination of the saturated run brought no notice
+was not investigated; the tool may have terminated a connection that was not yet listening
+again.
+
 ## Running it
 
 ```

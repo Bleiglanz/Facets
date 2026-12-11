@@ -16,3 +16,4 @@ src/migrate_plan.rs
 src/views/text.rs
 src/config.rs
 src/model/searchq.rs
+src/render_cache.rs

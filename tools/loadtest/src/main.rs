@@ -462,8 +462,15 @@ fn detail(s: &Step, md: &mut String) {
     let _ = writeln!(
         md,
         "Measured for {:.0} s. Streams open at the end: {} of {}; streams that ended and were reopened: {}; \
-         stream requests refused or failed: {}; sign-ins refused so far: {}.\n",
-        s.secs, s.streams_open, s.users, s.snap.stream_ends, s.snap.stream_errors, s.login_errors
+         stream requests refused or failed: {}; times a stream was told to fetch again: {}; \
+         sign-ins refused so far: {}.\n",
+        s.secs,
+        s.streams_open,
+        s.users,
+        s.snap.stream_ends,
+        s.snap.stream_errors,
+        s.snap.resyncs,
+        s.login_errors
     );
     let _ = writeln!(
         md,

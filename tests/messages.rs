@@ -434,3 +434,116 @@ async fn paging_by_keyset_is_stable_while_messages_arrive() {
     assert_eq!(page.matches("<article class=\"msg\"").count(), 50);
     w.app.stop().await;
 }
+
+#[tokio::test]
+async fn changed_messages_come_in_one_answer_and_each_reader_gets_their_own_controls() {
+    let w = world().await;
+    let app = &w.app;
+    let first = post_ok(app, &w.bob, w.doc, "alpha note").await;
+    let second = post_ok(app, &w.ada, w.doc, "beta note").await;
+    let gone = post_ok(app, &w.bob, w.doc, "gamma note").await;
+    let (s, _) = post(
+        app,
+        &w.bob,
+        w.doc,
+        json!({"type": "doc", "content": [{"type": "paragraph", "content": [
+            {"type": "text", "text": "ask "},
+            {"type": "mention", "attrs": {"id": w.cy_id.to_string()}}]}]}),
+    )
+    .await;
+    assert_eq!(s, 201);
+    let r = w
+        .bob
+        .post(app.url(&format!("/ui/messages/{gone}/delete")))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    let changed = |c: &reqwest::Client, container: Uuid, ids: String| {
+        let req = c.get(app.url(&format!("/ui/messages/{container}/changed?ids={ids}")));
+        async move {
+            let r = req.send().await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+
+    // The named messages, oldest first, whatever the order asked in; the deleted one and
+    // an unknown one are simply not there.
+    let unknown = Uuid::from_u128(7);
+    let ids = format!("{second},{gone},{first},{unknown},{first}");
+    let (s, html) = changed(&w.bob, w.doc, ids.clone()).await;
+    assert_eq!(s, 200, "{html}");
+    assert_eq!(html.matches("<article").count(), 2, "{html}");
+    assert!(html.find("alpha note").unwrap() < html.find("beta note").unwrap());
+    assert!(!html.contains("gamma note"));
+
+    // The text is the same for every reader; the controls are each reader's own.
+    let own = |html: &str, id: Uuid| {
+        let at = html.find(&format!("data-id=\"{id}\"")).unwrap();
+        let end = html[at..].find("</article>").unwrap();
+        html[at..at + end].to_string()
+    };
+    let (_, for_cy) = changed(&w.cy, w.doc, ids.clone()).await;
+    let (_, for_ada) = changed(&w.ada, w.doc, ids.clone()).await;
+    assert!(for_cy.contains("alpha note") && for_ada.contains("alpha note"));
+    assert!(
+        own(&html, first).contains("data-msg-action=\"edit\""),
+        "bob edits his own"
+    );
+    assert!(!own(&for_cy, first).contains("data-msg-action=\"edit\""));
+    assert!(!own(&for_cy, first).contains("data-msg-action=\"delete\""));
+    assert!(!own(&for_ada, first).contains("data-msg-action=\"edit\""));
+    assert!(
+        own(&for_ada, first).contains("data-msg-action=\"delete\""),
+        "the admin deletes"
+    );
+
+    // An edit is seen at once, by everyone: the remembered rendering is not served again.
+    let r = w
+        .bob
+        .post(app.url(&format!("/ui/messages/{first}/edit")))
+        .json(&json!({"content": text("alpha rewritten")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    for c in [&w.bob, &w.cy, &w.ada] {
+        let (_, html) = changed(c, w.doc, first.to_string()).await;
+        assert!(
+            html.contains("alpha rewritten") && !html.contains("alpha note"),
+            "{html}"
+        );
+        assert!(html.contains("(edited)"));
+    }
+    // A mention is rendered for each reader, with the name as it is now.
+    let page =
+        w.cy.get(app.url(&format!("/ui/messages/{}", w.doc)))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+    assert!(page.contains("ask ") && page.contains("@cy"), "{page}");
+
+    // Only messages of the container named; nothing of a place the reader cannot read.
+    let other = create_node(app, &w.ada, home(app).await, "document").await;
+    let elsewhere = post_ok(app, &w.ada, other, "delta note").await;
+    let (s, html) = changed(&w.ada, w.doc, elsewhere.to_string()).await;
+    assert_eq!((s, html.matches("<article").count()), (200, 0));
+    app.create_user("dee", "dee-password-1").await;
+    let dee = app.login("dee", "dee-password-1").await;
+    let (s, html) = changed(&dee, w.doc, ids).await;
+    assert!(s == 404 || !html.contains("alpha"), "{s} {html}");
+    assert!(!html.contains("beta note"));
+
+    // No ids: nothing. Not an id, or too many: refused.
+    let (s, html) = changed(&w.bob, w.doc, String::new()).await;
+    assert_eq!((s, html.as_str()), (200, ""));
+    assert_eq!(changed(&w.bob, w.doc, "nonsense".into()).await.0, 400);
+    let many: Vec<String> = (0..51u128)
+        .map(|n| Uuid::from_u128(n + 100).to_string())
+        .collect();
+    assert_eq!(changed(&w.bob, w.doc, many.join(",")).await.0, 400);
+    assert_eq!(changed(&w.bob, w.doc, many[1..].join(",")).await.0, 200);
+}

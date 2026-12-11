@@ -49,6 +49,8 @@ pub struct Stats {
     pub streams_open: AtomicUsize,
     pub stream_ends: AtomicU64,
     pub stream_errors: AtomicU64,
+    /// Times a stream was told to fetch everything again.
+    pub resyncs: AtomicU64,
     pub login_errors: AtomicU64,
 }
 
@@ -63,6 +65,7 @@ impl Stats {
         *i = Inner::default();
         self.stream_ends.store(0, Ordering::Relaxed);
         self.stream_errors.store(0, Ordering::Relaxed);
+        self.resyncs.store(0, Ordering::Relaxed);
         self.measuring.store(true, Ordering::Relaxed);
     }
 
@@ -149,6 +152,7 @@ impl Stats {
             posts: i.posts.clone(),
             stream_ends: self.stream_ends.load(Ordering::Relaxed),
             stream_errors: self.stream_errors.load(Ordering::Relaxed),
+            resyncs: self.resyncs.load(Ordering::Relaxed),
         }
     }
 }
@@ -161,6 +165,7 @@ pub struct Snapshot {
     pub posts: Vec<(Uuid, Instant)>,
     pub stream_ends: u64,
     pub stream_errors: u64,
+    pub resyncs: u64,
 }
 
 /// What one user's stream saw of the large channel: when it was connected, and which
@@ -192,8 +197,9 @@ impl StreamLog {
         }
     }
 
-    pub fn received(&self, id: Uuid) {
-        self.inner.lock().unwrap().received.insert(id);
+    /// Notes that the stream's page has the message; true when it did not have it yet.
+    pub fn received(&self, id: Uuid) -> bool {
+        self.inner.lock().unwrap().received.insert(id)
     }
 
     /// Of `posts`, how many this stream should have received (it was connected from a

@@ -192,6 +192,7 @@ pub fn router(state: AppState) -> Router {
             "/ui/messages/{id}",
             get(routes::messages::list).post(routes::messages::post),
         )
+        .route("/ui/messages/{id}/changed", get(routes::messages::changed))
         .route("/ui/messages/{id}/edit", post(routes::messages::edit))
         .route("/ui/messages/{id}/delete", post(routes::messages::delete))
         .route("/f/{id}", get(routes::files::download))

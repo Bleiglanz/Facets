@@ -115,6 +115,20 @@ Everything else updates through one server-sent event stream per page. The datab
 announces each change with `NOTIFY`; the server holds one listening connection and passes
 an event on only to the pages whose user may read the object it concerns.
 
+A page that loses its stream catches up. Every event carries an id: a token of this start
+of the server and a running number. The server keeps the last 10,000 events in memory; a
+stream that comes back with the id it saw last is sent what it missed and may read, up to
+500 events. When the server cannot know what was missed (it was restarted, the events are
+no longer kept, or its listening connection to PostgreSQL was interrupted) it sends
+`resync` instead, and the page fetches what it shows again.
+
+A message list does not answer each event with a request of its own. It collects the
+messages its events name for 150 ms, plus up to 200 ms that differ from reader to reader,
+and asks for them in one request (`/ui/messages/{container}/changed`). The rendered text
+of a message is kept in memory by message and edit time and shared by all readers; the
+controls around it, and the text of a message that mentions someone, are rendered for
+each reader.
+
 ### Views
 
 A saved view is a specification (columns, filters, sorts, grouping, aggregates) stored as

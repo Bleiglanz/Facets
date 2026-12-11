@@ -6,6 +6,7 @@ use crate::stats::{Stats, StreamLog};
 use futures::{SinkExt, StreamExt};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -383,6 +384,32 @@ async fn login(ctx: &Ctx, name: &str) -> Option<String> {
     Some(set.split(';').next()?.to_string())
 }
 
+/// A fetch the page tries again when the server did not answer it: after one, two and
+/// four seconds, as the browser does.
+async fn with_retries(
+    stats: &Stats,
+    class: &'static str,
+    req: impl Fn() -> reqwest::RequestBuilder,
+) -> Option<String> {
+    for attempt in 0..=3u32 {
+        if let Some(body) = timed(stats, class, req()).await {
+            return Some(body);
+        }
+        if attempt < 3 {
+            tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+        }
+    }
+    None
+}
+
+/// The ids of the messages in a page of message HTML.
+fn message_ids(html: &str) -> Vec<Uuid> {
+    html.split("data-id=\"")
+        .skip(1)
+        .filter_map(|rest| rest.get(..36)?.parse().ok())
+        .collect()
+}
+
 /// The user's event stream: reopened whenever it ends, until the run stops. On an event
 /// it does what the page does: fetch the message, or the row.
 async fn stream(
@@ -401,9 +428,20 @@ async fn stream(
     }
     let query: Vec<(&str, String)> = scopes.iter().map(|s| ("scope", s.to_string())).collect();
     let log = &ctx.logs[idx];
+    // What the page does since part 4: it says which event it saw last when it comes
+    // back, collects the messages its events name for a moment (longer by chance, here by
+    // the user's number) and fetches them in one request, and fetches the newest page
+    // when the server says it cannot know what was missed.
+    let mut last_id = String::new();
+    let wait = Duration::from_millis(150 + (idx as u64 * 37) % 200);
+    let pending: Arc<std::sync::Mutex<HashMap<Uuid, Vec<Uuid>>>> = Default::default();
     while !*stop.borrow() {
+        let mut req = http.get(format!("{}/events", ctx.url)).query(&query);
+        if !last_id.is_empty() {
+            req = req.header("Last-Event-ID", last_id.as_str());
+        }
         let res = tokio::select! {
-            r = http.get(format!("{}/events", ctx.url)).query(&query).send() => r,
+            r = req.send() => r,
             _ = stop.changed() => return,
         };
         let res = match res {
@@ -429,6 +467,32 @@ async fn stream(
             buf.push_str(&String::from_utf8_lossy(&chunk));
             while let Some(end) = buf.find("\n\n") {
                 let event: String = buf.drain(..end + 2).collect();
+                if let Some(id) = event.lines().find_map(|l| l.strip_prefix("id:")) {
+                    last_id = id.trim().to_string();
+                }
+                let name = event.lines().find_map(|l| l.strip_prefix("event:"));
+                if name.map(str::trim) == Some("resync") {
+                    ctx.stats.resyncs.fetch_add(1, Ordering::Relaxed);
+                    for container in [d.large_channel, channel] {
+                        let (ctx, http) = (ctx.clone(), http.clone());
+                        tokio::spawn(async move {
+                            let url = format!("{}/ui/messages/{container}", ctx.url);
+                            let got = with_retries(&ctx.stats, "message page after resync", || {
+                                http.get(&url)
+                            })
+                            .await;
+                            // Only what the page did not have yet arrives by this.
+                            for id in got.as_deref().map(message_ids).unwrap_or_default() {
+                                if container == ctx.data.large_channel && ctx.logs[idx].received(id)
+                                {
+                                    ctx.stats.arrived(id);
+                                    ctx.stats.visible(id);
+                                }
+                            }
+                        });
+                    }
+                    continue;
+                }
                 let Some(data) = event.lines().find_map(|l| l.strip_prefix("data:")) else {
                     continue;
                 };
@@ -443,18 +507,39 @@ async fn stream(
                 ctx.stats.arrived(object);
                 if container == d.large_channel || container == channel {
                     if container == d.large_channel {
-                        log.received(object);
+                        let _ = log.received(object);
                     }
-                    let (ctx, http) = (ctx.clone(), http.clone());
+                    let first = {
+                        let mut p = pending.lock().unwrap();
+                        let list = p.entry(container).or_default();
+                        if !list.contains(&object) {
+                            list.push(object);
+                        }
+                        list.len() == 1
+                    };
+                    if !first {
+                        continue;
+                    }
+                    let (ctx, http, pending) = (ctx.clone(), http.clone(), pending.clone());
                     tokio::spawn(async move {
-                        let got = timed(
-                            &ctx.stats,
-                            "message refetch",
-                            http.get(format!("{}/ui/message/{object}", ctx.url)),
-                        )
-                        .await;
+                        tokio::time::sleep(wait).await;
+                        let ids = pending
+                            .lock()
+                            .unwrap()
+                            .remove(&container)
+                            .unwrap_or_default();
+                        let list: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+                        let url = format!(
+                            "{}/ui/messages/{container}/changed?ids={}",
+                            ctx.url,
+                            list.join(",")
+                        );
+                        let got =
+                            with_retries(&ctx.stats, "message refetch", || http.get(&url)).await;
                         if got.is_some() {
-                            ctx.stats.visible(object);
+                            for id in ids {
+                                ctx.stats.visible(id);
+                            }
                         }
                     });
                 } else if watches_table && container == d.table {
