@@ -14,6 +14,8 @@ FROM docker.io/library/rust:1-slim-trixie AS server
 WORKDIR /src
 COPY Cargo.toml Cargo.lock build.rs ./
 COPY src ./src
+# A workspace member (the load-test tool); not built here, but the manifest names it.
+COPY tools ./tools
 COPY sql ./sql
 COPY web/icons ./web/icons
 COPY --from=web /src/static/dist ./static/dist
