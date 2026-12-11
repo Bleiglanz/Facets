@@ -59,16 +59,32 @@ fn headline(text: &str) -> String {
     )
 }
 
+/// How many candidates of each lookup a search within a tag asks for.
+const TAGGED_CANDIDATES: i64 = 1000;
+
+/// The condition "`obj` carries the live tag `tag`" (both are SQL of our own writing).
+fn carries(obj: &str, tag: &str) -> String {
+    format!(
+        "exists (select 1 from edge te join tag tg on tg.object_id = te.dst
+                 where te.src = {obj} and te.dst = {tag} and te.kind = 'tag' and tg.live)"
+    )
+}
+
 /// What matches the input, best first: a ticket of that number, titles (the title itself,
 /// its start, a part of it, a word close to it), then text by rank. `kind` narrows it to
 /// one type (see [`TYPES`]). The candidates come from `search_titles` and `search_text`
 /// (sql/04_search.sql), which apply the caller's read right; everything shown is then read
 /// through row level security.
+///
+/// `tag` narrows the results to what carries that tag. The candidate functions do not know
+/// tags, so more candidates are asked for ([`TAGGED_CANDIDATES`]) and the tag is applied
+/// to them.
 pub async fn search(
     conn: &mut PgConnection,
     q: &str,
     kind: &str,
     limit: i64,
+    tag: Option<Uuid>,
 ) -> AppResult<Vec<Hit>> {
     let Some(q) = searchq::parse(q) else {
         return Ok(Vec::new());
@@ -76,7 +92,11 @@ pub async fn search(
     let (title_facets, text_facets) = searchq::facets(kind, &q);
     // More candidates than wanted: direct conversations and spaces that are not
     // navigable are left out below.
-    let wanted = limit * 2;
+    let wanted = if tag.is_some() {
+        TAGGED_CANDIDATES
+    } else {
+        limit * 2
+    };
     let titles: Vec<(Uuid, f32)> = if title_facets.is_empty() {
         Vec::new()
     } else {
@@ -142,8 +162,11 @@ pub async fn search(
              where n.deleted_at is null
                and coalesce(ch.is_direct, false) = false
                and (n.facet <> 'space' or n.id = any($5))
+               and not in_templates(n.id)
+               and ($7::uuid is null or {tagged})
              order by h.ord
              limit $6",
+            tagged = carries("n.id", "$7"),
             doc = headline("d.body"),
             ticket = headline("k.description"),
         );
@@ -154,11 +177,12 @@ pub async fn search(
             .bind(&in_text)
             .bind(&spaces)
             .bind(limit)
+            .bind(tag)
             .fetch_all(&mut *conn)
             .await?
     };
     if searchq::with_messages(kind, &q) {
-        hits.extend(messages(conn, &q.text, limit).await?);
+        hits.extend(messages(conn, &q.text, limit, tag).await?);
         // Titles first, then text by rank; the sort is stable, so equal scores keep their order.
         hits.sort_by(|a, b| b.score.total_cmp(&a.score));
         hits.truncate(limit as usize);
@@ -167,7 +191,12 @@ pub async fn search(
 }
 
 /// Messages whose text matches, with the page they were posted on.
-async fn messages(conn: &mut PgConnection, q: &str, limit: i64) -> AppResult<Vec<Hit>> {
+async fn messages(
+    conn: &mut PgConnection,
+    q: &str,
+    limit: i64,
+    tag: Option<Uuid>,
+) -> AppResult<Vec<Hit>> {
     type Row = (
         Uuid,
         Option<String>,
@@ -190,11 +219,20 @@ async fn messages(conn: &mut PgConnection, q: &str, limit: i64) -> AppResult<Vec
            on ch.object_id = case when pf.name = 'message' then po.container_id else o.container_id end
          left join principal p on p.object_id = o.created_by
          where o.deleted_at is null and po.deleted_at is null
-         order by f.rank desc, o.created_at desc",
+           and ($3::uuid is null or {tagged})
+         order by f.rank desc, o.created_at desc
+         limit $4",
         snippet = headline("m.body"),
+        tagged = carries("m.object_id", "$3"),
     );
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(q)
+        .bind(if tag.is_some() {
+            TAGGED_CANDIDATES
+        } else {
+            limit
+        })
+        .bind(tag)
         .bind(limit)
         .fetch_all(&mut *conn)
         .await?;
@@ -225,8 +263,10 @@ async fn messages(conn: &mut PgConnection, q: &str, limit: i64) -> AppResult<Vec
 /// Recently changed objects the caller can open (empty palette query).
 pub async fn recent(conn: &mut PgConnection, limit: i64) -> AppResult<Vec<Hit>> {
     let spaces = super::nodes::navigable_spaces(conn).await?;
+    // The blueprints of templates are left out, after the newest have been picked.
     Ok(sqlx::query_as(
-        "select n.id, n.facet,
+        "select * from (
+         select n.id, n.facet,
                 case when k.number is not null then 'T-' || k.number || ' ' || coalesce(n.title, '')
                      else coalesce(n.title, '') end as title,
                 null::text as snippet, c.title as container_title, n.updated_at as changed_at
@@ -239,6 +279,9 @@ pub async fn recent(conn: &mut PgConnection, limit: i64) -> AppResult<Vec<Hit>> 
            and coalesce(ch.is_direct, false) = false
            and (n.facet <> 'space' or n.id = any($2))
          order by n.updated_at desc, n.id
+         limit $1 + 100) r
+         where not in_templates(r.id)
+         order by r.changed_at desc, r.id
          limit $1",
     )
     .bind(limit)

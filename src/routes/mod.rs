@@ -15,6 +15,8 @@ pub mod pages;
 pub mod refs;
 pub mod search;
 pub mod sharing;
+pub mod tags;
+pub mod templates;
 pub mod tickets;
 pub mod views;
 pub mod workflows;

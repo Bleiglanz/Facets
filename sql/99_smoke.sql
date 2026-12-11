@@ -1545,6 +1545,348 @@ begin
   assert (select count(*) from search_text('Rechnung', array['document'], 50)) = 0, 'no principal, nothing found';
 end $$;
 
+-- 50. Tags: a facet of its own and edges of kind 'tag'; names unique within a space; a
+-- tag the caller cannot read is refused when added and kept when there already.
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  home uuid := (select home from ctx);
+  ts   uuid := space_create('Tag space', home);
+  hs   uuid := space_create('Tag hidden', home);
+begin
+  perform acl_override(ts);
+  perform acl_set_inherits(ts, false);
+  perform acl_grant(ts, pg_temp.g('alice'), 15);
+  perform acl_grant(ts, pg_temp.g('bob'), 7);
+  perform acl_override(hs);
+  perform acl_set_inherits(hs, false);
+  perform acl_grant(hs, pg_temp.g('alice'), 7);
+  perform pg_temp.put('t_space', ts);
+  perform pg_temp.put('t_hidden', hs);
+  perform pg_temp.put('t_doc', document_create(ts, 'Tagged', 'x'));
+  perform pg_temp.put('t_doc2', document_create(ts, 'Tagged too', 'x'));
+end $$;
+
+set local role app_user;
+select set_config('app.principal', pg_temp.g('alice')::text, true);
+do $$
+declare
+  t1 uuid := tag_create(pg_temp.g('t_space'), ' Urgent ', 'red');
+  th uuid := tag_create(pg_temp.g('t_hidden'), 'Secret');
+begin
+  perform pg_temp.put('t_urgent', t1);
+  perform pg_temp.put('t_secret', th);
+  assert (select name = 'Urgent' and color = 'red' from tag where object_id = t1), 'the name is trimmed';
+  assert (select title from object where id = t1) = 'Urgent', 'the name is the title';
+  assert tag_create(pg_temp.g('t_space'), 'urgent') = t1, 'the same name in another case is the same tag';
+  perform tags_set(pg_temp.g('t_doc'), array[th, t1, th]);
+  assert (select array_agg(dst order by position) from edge
+          where src = pg_temp.g('t_doc') and kind = 'tag') = array[th, t1], 'in the order given, once each';
+  assert exists (select 1 from op where object_id = pg_temp.g('t_doc') and kind = 'set'
+                   and column_id is null and new -> 'tags' = to_jsonb(array[th, t1])), 'one log entry';
+  begin
+    perform tags_set(t1, array[th]);
+    assert false, 'a tag was tagged';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform tag_create(pg_temp.g('t_doc'), 'x');
+    assert false, 'a tag was created outside a space';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform tag_create(pg_temp.g('t_space'), 'with # sign');
+    assert false, 'a name with a number sign was accepted';
+  exception when check_violation then null;
+  end;
+end $$;
+
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  t2 uuid;
+begin
+  assert (select array_agg(object_id) from tag
+          where object_id in (pg_temp.g('t_urgent'), pg_temp.g('t_secret'))) = array[pg_temp.g('t_urgent')],
+    'a tag of a space the caller cannot read is hidden';
+  begin
+    perform tag_create(pg_temp.g('t_hidden'), 'Mine');
+    assert false, 'a tag was created in a space the caller cannot write';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform tags_set(pg_temp.g('t_doc2'), array[pg_temp.g('t_secret')]);
+    assert false, 'a hidden tag was added';
+  exception when raise_exception then null;
+  end;
+  t2 := tag_create(pg_temp.g('t_space'), 'Later', 'blue');
+  perform pg_temp.put('t_later', t2);
+  -- Bob's list has only what he was shown; the hidden tag survives his edit.
+  perform tags_set(pg_temp.g('t_doc'), array[t2]);
+  begin
+    update tag set name = 'URGENT' where object_id = t2;
+    assert false, 'two tags of one name in a space';
+  exception when unique_violation then null;
+  end;
+  begin
+    update tag set space = pg_temp.g('t_hidden') where object_id = t2;
+    assert false, 'the space of a tag was changed directly';
+  exception when insufficient_privilege then null;
+  end;
+  update tag set name = 'Someday', color = 'teal' where object_id = t2;
+  assert (select title from object where id = t2) = 'Someday', 'renaming is a direct update';
+end $$;
+
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  t3 uuid;
+begin
+  assert (select array_agg(dst order by position) from edge
+          where src = pg_temp.g('t_doc') and kind = 'tag') = array[pg_temp.g('t_later'), pg_temp.g('t_secret')],
+    'the tag the editor could not read was kept, the one they removed is gone';
+  begin
+    perform object_move(pg_temp.g('t_later'), pg_temp.g('t_hidden'));
+    assert false, 'a tag was moved';
+  exception when raise_exception then null;
+  end;
+  -- In the trash the name is free; the tag comes back only while it still is.
+  perform object_delete(pg_temp.g('t_urgent'));
+  assert not (select live from tag where object_id = pg_temp.g('t_urgent')), 'a deleted tag is not live';
+  t3 := tag_create(pg_temp.g('t_space'), 'urgent');
+  assert t3 <> pg_temp.g('t_urgent'), 'the name of a deleted tag is free';
+  begin
+    perform object_restore(pg_temp.g('t_urgent'));
+    assert false, 'a tag came back beside another of its name';
+  exception when raise_exception then null;
+  end;
+  perform object_delete(t3);
+  perform object_restore(pg_temp.g('t_urgent'));
+  assert (select live from tag where object_id = pg_temp.g('t_urgent')), 'a restored tag is live';
+  begin
+    insert into edge (src, dst, kind, src_column)
+    values (pg_temp.g('t_doc'), pg_temp.g('t_urgent'), 'tag',
+            (select id from column_def where facet_id = facet('document') limit 1));
+    assert false, 'a tag edge with a source column';
+  exception when check_violation then null;
+  end;
+end $$;
+
+-- 51. Templates: object_copy copies a space with its tables, columns, options, rows,
+-- relations and views, with every id in a view's configuration replaced; the copy is
+-- independent; template_save and template_use; rights on both ends.
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  home uuid := (select home from ctx);
+  cs   uuid := space_create('Copy source', home);
+  ro   uuid := space_create('Copy read-only', home);
+begin
+  perform acl_override(cs);
+  perform acl_set_inherits(cs, false);
+  perform acl_grant(cs, pg_temp.g('alice'), 15);
+  perform acl_grant(cs, pg_temp.g('bob'), 1);
+  perform acl_override(ro);
+  perform acl_set_inherits(ro, false);
+  perform acl_grant(ro, pg_temp.g('alice'), 1);
+  perform acl_grant(ro, pg_temp.g('bob'), 7);
+  perform pg_temp.put('c_src', cs);
+  perform pg_temp.put('c_ro', ro);
+  assert exists (select 1 from core_ref where name = 'templates'), 'the templates space';
+end $$;
+
+set local role app_user;
+select set_config('app.principal', pg_temp.g('alice')::text, true);
+do $$
+declare
+  cs   uuid := pg_temp.g('c_src');
+  co   uuid := datatable_create(cs, 'Companies');
+  ct   uuid := datatable_create(cs, 'Contacts');
+  f_ct int  := (select row_facet from datatable where object_id = ct);
+  c_name int; c_comp int; c_stage int; ch_new int; ch_won int;
+  r_co uuid; r_ct uuid; d uuid; hid uuid; v uuid; cp uuid; n_ct uuid; n_co uuid; nf int;
+  cfg  jsonb; n_comp int; n_stage int; n_won int; n_row uuid; n_corow uuid; tpl uuid; used uuid;
+begin
+  perform datatable_add_column(co, 'Name', 'text');
+  c_name  := datatable_add_column(ct, 'Name', 'text');
+  c_comp  := datatable_add_column(ct, 'Company', 'relation', co);
+  c_stage := facet_add_column(f_ct, 'Stage', 'choice');
+  ch_new  := choice_add(c_stage, 'New', 'blue');
+  ch_won  := choice_add(c_stage, 'Won', 'green');
+  r_co := row_create(co, '{"Name": "Acme"}');
+  r_ct := row_create(ct, jsonb_build_object('Name', 'Ada', 'Company', r_co, 'Stage', ch_won));
+  d    := document_create(cs, 'Wiki', 'Start here.');
+  perform document_create(d, 'Sub page', 'Below.');
+  hid  := document_create(cs, 'Private', 'Not for the copy of others.');
+  perform acl_override(hid);
+  perform acl_set_inherits(hid, false);
+  perform channel_create(cs, 'general');
+  perform ticket_create(cs, 'A ticket');
+  v := view_create(ct, 'By stage', ct, f_ct, 'board', jsonb_build_object(
+    'group_by', c_stage, 'columns', jsonb_build_array(c_name, c_comp), 'date', 'created_at',
+    'sorts', jsonb_build_array(jsonb_build_object('column', c_name, 'dir', 'asc')),
+    'filters', jsonb_build_array(
+      jsonb_build_object('column', c_stage, 'op', 'is', 'value', ch_won),
+      jsonb_build_object('column', c_comp, 'op', 'has_any', 'value', jsonb_build_array(r_co)),
+      jsonb_build_object('column', 'tags', 'op', 'has_any', 'value', jsonb_build_array(r_co))),
+    'chart', jsonb_build_object('type', 'bar', 'x', c_stage, 'series', null,
+                                'y', jsonb_build_object('agg', 'count', 'column', null))));
+  perform pg_temp.put('c_table', ct);
+  perform pg_temp.put('c_doc', d);
+
+  -- Not into a container the caller only reads.
+  begin
+    perform object_copy(cs, pg_temp.g('c_ro'), true);
+    assert false, 'copied into a read-only container';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform object_copy(r_ct, cs, true);
+    assert false, 'a row was copied';
+  exception when raise_exception then null;
+  end;
+
+  cp := object_copy(cs, (select home from ctx), true, 'The copy');
+  perform pg_temp.put('c_copy', cp);
+  assert (select title from object where id = cp) = 'The copy', 'the given title';
+  assert (select array_agg(f.name || ':' || o.title order by f.name, o.title)
+          from object o join facet_def f on f.id = o.facet_id where o.container_id = cp)
+         = array['channel:general', 'datatable:Companies', 'datatable:Contacts',
+                 'document:Private', 'document:Wiki'], 'tables, documents, channel; no ticket';
+  assert exists (select 1 from object o join object p on p.id = o.container_id
+                 where p.container_id = cp and o.title = 'Sub page'), 'pages below a page';
+  select o.id, dt.row_facet into n_ct, nf
+  from object o join datatable dt on dt.object_id = o.id
+  where o.container_id = cp and o.title = 'Contacts';
+  select o.id into n_co from object o where o.container_id = cp and o.title = 'Companies';
+  assert nf <> f_ct, 'a row facet of its own';
+  select id into n_comp from column_def where facet_id = nf and name = 'Company';
+  select id into n_stage from column_def where facet_id = nf and name = 'Stage';
+  assert (select target_facet from column_def where id = n_comp)
+         = (select row_facet from datatable where object_id = n_co), 'the relation leads to the copied table';
+  assert (select role from column_def where facet_id = nf and name = 'Name') = 'title', 'the title column';
+  assert (select array_agg(label || ':' || color order by position) from column_choice
+          where column_id = n_stage) = array['New:blue', 'Won:green'], 'the options';
+  select id into n_won from column_choice where column_id = n_stage and label = 'Won';
+  select id into n_row from object where container_id = n_ct and title = 'Ada';
+  select id into n_corow from object where container_id = n_co and title = 'Acme';
+  assert n_row is not null and n_corow is not null and n_row <> r_ct, 'the rows';
+  execute format('select %I from %I where object_id = $1', 'c_' || n_stage,
+                 (select pg_table from facet_def where id = nf)) into n_stage using n_row;
+  assert n_stage = n_won, 'the option of the copied row is the copied option';
+  select id into n_stage from column_def where facet_id = nf and name = 'Stage';
+  assert (select array_agg(dst) from edge where src = n_row and kind = 'relation'
+            and src_column = n_comp) = array[n_corow], 'the relation points to the copied row';
+  select sv.config into strict cfg
+  from saved_view sv join object o on o.id = sv.object_id
+  where o.container_id = n_ct and sv.source = n_ct and sv.source_facet = nf;
+  assert cfg = jsonb_build_object(
+    'group_by', n_stage,
+    'columns', jsonb_build_array((select id from column_def where facet_id = nf and name = 'Name'), n_comp),
+    'date', 'created_at',
+    'sorts', jsonb_build_array(jsonb_build_object(
+      'column', (select id from column_def where facet_id = nf and name = 'Name'), 'dir', 'asc')),
+    'filters', jsonb_build_array(
+      jsonb_build_object('column', n_stage, 'op', 'is', 'value', n_won),
+      jsonb_build_object('column', n_comp, 'op', 'has_any', 'value', jsonb_build_array(n_corow)),
+      jsonb_build_object('column', 'tags', 'op', 'has_any', 'value', jsonb_build_array(n_corow))),
+    'chart', jsonb_build_object('type', 'bar', 'x', n_stage, 'series', null,
+                                'y', jsonb_build_object('agg', 'count', 'column', null))),
+    'the configuration of the copied view: ' || cfg;
+  -- The copy inherits from its new container and starts in the initial state.
+  assert not exists (select 1 from object o
+                     where object_within(o.id, cp)
+                       and o.acl_id <> (select acl_id from object where id = cp)),
+         'no permissions are copied';
+
+  -- Independent: a change to the source does not reach the copy.
+  update document set title = 'Wiki changed' where object_id = d;
+  perform choice_add(c_stage, 'Lost', 'red');
+  assert not exists (select 1 from object o where o.container_id = cp and o.title = 'Wiki changed');
+  assert (select count(*) from column_choice where column_id = n_stage) = 2;
+
+  -- A template: a copy without rows inside the template object.
+  tpl := template_save(ct, 'Contact list', 'People and their stage');
+  perform pg_temp.put('c_tpl', tpl);
+  assert (select kind = 'datatable' and source is not null from template where object_id = tpl);
+  assert (select o.container_id from template t join object o on o.id = t.source
+          where t.object_id = tpl) = tpl, 'the blueprint lies inside the template';
+  assert not exists (select 1 from template t join object o on o.container_id = t.source
+                     join facet_def f on f.id = o.facet_id
+                     where t.object_id = tpl and not f.is_system), 'no rows in the blueprint';
+  assert can(tpl, 4), 'the creator writes their template';
+  used := template_use(tpl, cs, 'Leads');
+  assert (select title from object where id = used) = 'Leads';
+  assert (select count(*) from column_def cd join datatable dt on dt.row_facet = cd.facet_id
+          where dt.object_id = used) = 3, 'the columns of the template';
+  -- The relation of a table copied alone still leads to the original target table.
+  assert (select cd.target_facet from column_def cd join datatable dt on dt.row_facet = cd.facet_id
+          where dt.object_id = used and cd.name = 'Company')
+         = (select row_facet from datatable where object_id = co);
+  begin
+    perform template_create('document', 'Fake built-in', '', 'project');
+    assert false, 'an ordinary user made a built-in template';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  tpl  uuid := pg_temp.g('c_tpl');
+  cp   uuid;
+  used uuid;
+begin
+  -- Everyone reads a template and uses it where they may write; nobody else changes it.
+  assert exists (select 1 from template where object_id = tpl), 'templates are readable';
+  assert not can(tpl, 4);
+  update template set name = 'Mine now' where object_id = tpl;
+  assert (select name from template where object_id = tpl) = 'Contact list', 'not renamed by another';
+  begin
+    perform object_delete(tpl);
+    assert false, 'another user deleted the template';
+  exception when insufficient_privilege then null;
+  end;
+  used := template_use(tpl, pg_temp.g('c_ro'));
+  assert (select title from object where id = used) = 'Contacts';
+  begin
+    perform template_use(tpl, pg_temp.g('c_src'));
+    assert false, 'used into a container without write';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform template_save(pg_temp.g('c_doc'), 'x');
+    assert false, 'saved as template with read only';
+  exception when insufficient_privilege then null;
+  end;
+  -- A reader copies what they can read: the private page is left out.
+  cp := object_copy(pg_temp.g('c_src'), pg_temp.g('c_ro'), true);
+  assert (select count(*) from object where container_id = cp and title = 'Wiki changed') = 1;
+  assert not exists (select 1 from object where container_id = cp and title = 'Private'),
+         'what the caller cannot read is not copied';
+end $$;
+
+select set_config('app.principal', pg_temp.g('alice')::text, true);
+do $$
+begin
+  update template set name = 'Contacts list' where object_id = pg_temp.g('c_tpl');
+  assert (select title from object where id = pg_temp.g('c_tpl')) = 'Contacts list', 'renamed by its creator';
+  begin
+    update template set kind = 'space' where object_id = pg_temp.g('c_tpl');
+    assert false, 'the kind of a template was changed';
+  exception when insufficient_privilege then null;
+  end;
+  perform object_delete(pg_temp.g('c_tpl'));
+  begin
+    perform template_use(pg_temp.g('c_tpl'), pg_temp.g('c_src'));
+    assert false, 'a deleted template was used';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
 reset role;
 select 'all checks passed' as result;
 rollback;

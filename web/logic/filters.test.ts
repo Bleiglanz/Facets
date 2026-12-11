@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   OPS,
+  TAGS_COLUMN,
   buildFilter,
   chipText,
   choiceLabel,
@@ -35,7 +36,7 @@ const SAMPLE: Record<string, [unknown, unknown]> = {
 
 describe("every operator of every kind", () => {
   it("is covered by this table", () => {
-    expect(Object.keys(OPS).sort()).toEqual(["boolean", "choice", "date", "file", "integer", "numeric", "relation", "richtext", "state", "text", "timestamp"]);
+    expect(Object.keys(OPS).sort()).toEqual(["boolean", "choice", "date", "file", "integer", "numeric", "relation", "richtext", "state", "tags", "text", "timestamp"]);
   });
   for (const kind of Object.keys(SAMPLE)) {
     for (const [op] of OPS[kind]) {
@@ -207,6 +208,32 @@ describe("configuration", () => {
   it("is empty for anything that is not a list", () => {
     for (const raw of [undefined, null, {}, "x", 3]) expect(filtersFromConfig(raw)).toEqual([]);
     expect(filtersFromConfig([null, "x", { column: 1, op: "empty" }])).toHaveLength(1);
+  });
+});
+
+describe("the tags of a row", () => {
+  it("are filtered by any, all and none of a list of tags", () => {
+    expect(OPS.tags.map((o) => o[0])).toEqual(["has_any", "has_all", "has_none"]);
+    expect(valueControl(TAGS_COLUMN, "has_any")).toBe("tags");
+    const tags = [
+      { id: "a", name: "urgent" },
+      { id: "b", name: "later" },
+    ];
+    expect(buildFilter(TAGS_COLUMN, "has_all", { tags })).toEqual({ filter: { col: "tags", op: "has_all", value: ["a", "b"], label: "urgent, later" } });
+    expect(buildFilter(TAGS_COLUMN, "has_none", { tags: [] })).toEqual({ missing: 0 });
+    expect(buildFilter(TAGS_COLUMN, "has_any", {})).toEqual({ missing: 0 });
+  });
+  it("show on the chip by name, or by how many", () => {
+    const columns = [TAGS_COLUMN];
+    expect(chipText({ col: "tags", op: "has_any", value: ["a"], label: "urgent" }, columns)).toEqual({ name: "Tags", op: "has any of", value: "urgent" });
+    expect(chipText({ col: "tags", op: "has_none", value: ["a"] }, columns)!.value).toBe("a tag");
+    expect(chipText({ col: "tags", op: "has_all", value: ["a", "b"] }, columns)!.value).toBe("2 tags");
+    expect(chipText({ col: "tags", op: "has_all" }, columns)!.value).toBe("0 tags");
+  });
+  it("are written in a configuration like any filter", () => {
+    const f: Filter = { col: "tags", op: "has_any", value: ["a"], label: "urgent" };
+    expect(filtersToConfig([f])).toEqual([{ column: "tags", op: "has_any", value: ["a"], label: "urgent" }]);
+    expect(filtersFromConfig(filtersToConfig([f]))).toEqual([f]);
   });
 });
 

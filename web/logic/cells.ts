@@ -38,6 +38,8 @@ export interface CellRow {
   cells?: Record<string, unknown>;
   relations?: Record<string, CellRelation[] | null>;
   meta?: { state?: string | null; category?: string | null; number?: number | null; position?: number | null };
+  /** The tags the reader can see. */
+  tags?: { id: string; name: string; color: string }[] | null;
 }
 
 /** The grid's field name of a column. */
@@ -51,6 +53,7 @@ export function toRow(r: CellRow, columns: CellColumn[]): Record<string, unknown
     __state: r.meta?.state ?? null,
     __category: r.meta?.category ?? null,
     __position: r.meta?.position ?? null,
+    __tags: r.tags ?? [],
   };
   for (const c of columns) {
     out[field(c)] = isList(c) ? (r.relations?.[c.id] ?? []) : (r.cells?.[c.id] ?? null);

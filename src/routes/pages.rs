@@ -3,7 +3,7 @@
 use super::{Hx, frame};
 use crate::auth::CurrentUser;
 use crate::db::{AppError, AppResult, Db};
-use crate::model::{documents, nodes, tables, tickets, views};
+use crate::model::{documents, nodes, tables, tags, tickets, views};
 use crate::views::node as v;
 use crate::views::table as tv;
 use crate::views::tickets as kv;
@@ -23,7 +23,7 @@ pub async fn home(db: Db) -> AppResult<Response> {
 
 #[derive(Deserialize, Default)]
 pub struct SpaceQuery {
-    /// "tickets" for the Tickets tab; anything else shows the pages.
+    /// "tickets" for the Tickets tab, "tags" for the Tags tab; anything else shows the pages.
     #[serde(default)]
     tab: Option<String>,
     /// The view of the Tickets tab: "board" (default) or "grid".
@@ -43,13 +43,33 @@ pub async fn space(
         let node = nodes::get_live(&mut c, id, "space")
             .await?
             .ok_or(AppError::NotFound)?;
+        // The templates space is no place of its own: its page is the gallery.
+        if node.container_id.is_none() {
+            let templates: bool = sqlx::query_scalar(
+                "select exists (select 1 from core_ref where name = 'templates' and object_id = $1)",
+            )
+            .bind(id)
+            .fetch_one(&mut *c)
+            .await?;
+            if templates {
+                return Ok(axum::response::Redirect::to("/templates").into_response());
+            }
+        }
         let crumbs = nodes::path(&mut c, id).await?;
         let children = nodes::space_children(&mut c, id).await?;
         let transitions = nodes::transitions(&mut c, id).await?;
-        let on_tickets = q.tab.as_deref() == Some("tickets");
+        let active = q.tab.as_deref().unwrap_or_default();
+        let on_tickets = active == "tickets";
         let count = tickets::count(&mut c, id).await?;
-        let tabs = kv::space_tabs(id, on_tickets, children.len(), count);
-        let tab = if on_tickets {
+        let space_tags = tags::in_space(&mut c, id).await?;
+        let tabs = kv::space_tabs(id, active, children.len(), count, space_tags.len());
+        let tab = if active == "tags" {
+            Some(crate::views::tags::tags_tab(
+                id,
+                &space_tags,
+                node.can_write(),
+            ))
+        } else if on_tickets {
             let saved = views::of_source(&mut c, id).await?;
             let (view, builtin) = pick(&saved, q.view.as_deref(), "board")?;
             Some(kv::tickets_tab(&vb::Shown {

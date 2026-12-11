@@ -67,6 +67,7 @@ pub fn channel_page(
                                 (icon_class("users", "icon icon--sm"))
                                 (count_label(c.members.max(0) as usize, "member"))
                             }
+                            (super::node::tag_line(node))
                         }
                     }
                 }

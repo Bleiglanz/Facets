@@ -32,6 +32,8 @@ pub fn url_of(facet: &str, id: Uuid) -> Option<String> {
         "channel" => format!("/c/{id}"),
         "ticket" => format!("/k/{id}"),
         "file" => format!("/f/{id}/page"),
+        "tag" => format!("/g/{id}"),
+        "template" => format!("/templates/{id}"),
         // Resolved to the page of its source, with the view selected.
         "view" => format!("/v/{id}"),
         // Resolved to the page it was posted on, at the message.
@@ -287,6 +289,7 @@ pub async fn suggest(conn: &mut PgConnection, q: &str) -> AppResult<Vec<Suggesti
            and n.facet in ('document', 'datatable', 'ticket', 'channel', 'file')
            and coalesce(c.is_direct, false) = false
            and (n.title ilike $1 or ('T-' || k.number) ilike $1)
+           and not in_templates(n.id)
          order by (lower(n.title) = lower($2)) desc, (n.title ilike $2 || '%') desc,
                   n.created_at desc
          limit 8",

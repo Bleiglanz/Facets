@@ -18,7 +18,8 @@ import { Edits } from "./logic/optimistic";
 import { gridSpec } from "./logic/viewconfig";
 import { openNewTicket } from "./tickets";
 import { attachDatePicker, closeDatePicker, toDisplay } from "./datepicker";
-import { filterChip as chipHtml, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { TAGS_COLUMN, filterChip as chipHtml, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { tagChips, type Tag } from "./tags";
 import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, request, toast, toastError, withBusy } from "./ui";
 
 import iPlus from "./icons/plus.svg";
@@ -87,6 +88,7 @@ interface RowData {
   cells: Record<string, unknown>;
   relations: Record<string, RelationValue[] | null>;
   meta?: { state?: string | null; category?: string | null; number?: number | null };
+  tags?: Tag[] | null;
 }
 
 interface Layout {
@@ -356,7 +358,18 @@ export function mountGrid(host: HTMLElement): Island {
   const noun = () => (schema?.tickets ? "ticket" : "row");
   const colById = (id: number) => schema?.columns.find((c) => c.id === id);
   const hasStates = () => !!schema?.states?.length;
-  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states)];
+  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states), TAGS_COLUMN];
+  /** The Tags column stands in the grid while a row of the page carries a tag, or rows are filtered by tags. */
+  let tagsShown = false;
+  function syncTagsColumn() {
+    if (!tab) return;
+    const want = filters.some((f) => f.col === "tags") || (tab.getData() as Record<string, unknown>[]).some((r) => (r.__tags as Tag[] | undefined)?.length);
+    if (want === tagsShown) return;
+    tagsShown = want;
+    const col = tab.getColumn("__tags");
+    if (want) col?.show();
+    else col?.hide();
+  }
 
   /** The working state as a view configuration; tells the view bar when it changed. */
   const workingConfig = () => gridSpec(filters, sorts, layout, schema?.columns ?? []);
@@ -627,6 +640,17 @@ export function mountGrid(host: HTMLElement): Island {
         cellClick: (_e, cell) => openRow(cell.getRow()),
       });
     }
+    // Nor are the tags of a row: chips that lead to the tag pages.
+    defs.push({
+      title: "Tags",
+      field: "__tags",
+      headerSort: false,
+      width: 180,
+      minWidth: 90,
+      visible: tagsShown,
+      cssClass: "grid-col--tags",
+      formatter: (cell) => `<span class="grid-chips">${tagChips(cell.getValue() as Tag[])}</span>`,
+    });
     if (canAdmin()) defs.push(addColumnDef());
     return defs;
   }
@@ -795,7 +819,7 @@ export function mountGrid(host: HTMLElement): Island {
     );
   }
 
-  function openFilter(anchor: HTMLElement, preset?: number) {
+  function openFilter(anchor: HTMLElement, preset?: number | "tags") {
     if (!schema) return;
     openFilterPopover(
       anchor,
@@ -1113,7 +1137,7 @@ export function mountGrid(host: HTMLElement): Island {
       if (row) openRow(row);
       return;
     }
-    if (t.closest("[data-relation-link]") && !(ev.ctrlKey || ev.metaKey)) {
+    if (t.closest("[data-relation-link], .tag-chip") && !(ev.ctrlKey || ev.metaKey)) {
       // Relation chips navigate like any other link (htmx boost handles it).
       return;
     }
@@ -1208,6 +1232,7 @@ export function mountGrid(host: HTMLElement): Island {
     tab.on("columnResized", rememberLayout);
     tab.on("columnMoved", rememberLayout);
     tab.on("pageLoaded", () => renderFooter());
+    tab.on("dataProcessed", syncTagsColumn);
     tab.on("tableBuilt", () => {
       markSort();
       announce();

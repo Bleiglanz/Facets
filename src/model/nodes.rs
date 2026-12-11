@@ -21,10 +21,17 @@ pub struct TreeNode {
 /// Siblings in their manual order, then by title.
 const SIBLING_ORDER: &str = "n.position, lower(n.title), n.id";
 
+// "Has children" asks for the first child in the order of the index on (container_id,
+// id). Without that order PostgreSQL expects an average container (thousands of objects
+// once a large table exists), reads the whole of `object` for every sibling to find one,
+// and never finds it for a page that has none (found by the load test of part 4: 3 s for
+// a space of 250 pages beside a table of 100,000 rows, 20 ms with the order).
 const TREE_COLS: &str = "n.id, n.container_id, n.facet, coalesce(n.title, '') as title,
     (n.facet <> 'datatable' and exists (
-        select 1 from node c where c.container_id = n.id and c.deleted_at is null
-          and c.facet in ('space', 'document', 'datatable', 'channel'))) as has_children,
+        select 1 from (
+          select c.id from node c where c.container_id = n.id and c.deleted_at is null
+            and c.facet in ('space', 'document', 'datatable', 'channel')
+          order by c.container_id, c.id limit 1) first_child)) as has_children,
     my_rights(n.id) as rights, n.position";
 
 /// The spaces that can be navigated to and picked from (implementation3.md section 1.3):
@@ -144,6 +151,8 @@ pub struct Node {
     pub changed_at: Option<OffsetDateTime>,
     pub changed_by: Option<String>,
     pub rights: i32,
+    /// The tags the caller can read, for the tag line under the title.
+    pub tags: sqlx::types::Json<Vec<crate::model::tags::Tag>>,
 }
 
 impl Node {
@@ -160,18 +169,19 @@ impl Node {
 
 /// A navigation node with what its page shows. None when unknown or unreadable.
 pub async fn get(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Node>> {
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select n.id, n.container_id, n.facet, coalesce(n.title, '') as title, n.created_at,
                 n.created_by, cp.name as creator, n.deleted_at,
                 ws.name as state, ws.category as state_category,
                 n.updated_at as changed_at, up.name as changed_by,
-                my_rights(n.id) as rights
+                my_rights(n.id) as rights, {tags} as tags
          from node n
          left join workflow_state ws on ws.workflow_id = n.workflow_id and ws.id = n.state_id
          left join principal cp on cp.object_id = n.created_by
          left join principal up on up.object_id = n.updated_by
          where n.id = $1",
-    )
+        tags = crate::model::rowsql::tags_expr("n.id"),
+    )))
     .bind(id)
     .fetch_optional(conn)
     .await?)
@@ -494,6 +504,7 @@ pub async fn places(conn: &mut PgConnection) -> AppResult<Vec<Place>> {
          from node n
          where n.deleted_at is null and n.facet in ('space', 'document')
            and {}
+           and not in_templates(n.id)
          order by {SIBLING_ORDER}",
         only_navigable("n", 1)
     );

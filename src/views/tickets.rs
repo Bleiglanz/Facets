@@ -17,14 +17,19 @@ use uuid::Uuid;
 pub use super::text::ticket_number as number;
 
 /// "Pages | Tickets" on a space page.
-pub fn space_tabs(space: Uuid, tickets_active: bool, pages: usize, tickets: i64) -> Markup {
+/// The tabs of a space page. `active` is "tickets", "tags" or anything else for the pages.
+pub fn space_tabs(space: Uuid, active: &str, pages: usize, tickets: i64, tags: usize) -> Markup {
+    let on = |tab: &str| (active == tab).then_some("page");
     html! {
         nav class="tabs" aria-label="Sections of this space" {
-            a class="tab" href={"/s/" (space)} aria-current=[(!tickets_active).then_some("page")] {
+            a class="tab" href={"/s/" (space)} aria-current=[(!matches!(active, "tickets" | "tags")).then_some("page")] {
                 (icon("file-text")) "Pages" span class="tab__count" { (pages) }
             }
-            a class="tab" href={"/s/" (space) "?tab=tickets"} aria-current=[tickets_active.then_some("page")] {
+            a class="tab" href={"/s/" (space) "?tab=tickets"} aria-current=[on("tickets")] {
                 (icon("ticket")) "Tickets" span class="tab__count" data-ticket-count=(space) { (tickets) }
+            }
+            a class="tab" href={"/s/" (space) "?tab=tags"} aria-current=[on("tags")] {
+                (icon("tags")) "Tags" span class="tab__count" { (tags) }
             }
         }
     }

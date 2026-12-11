@@ -63,6 +63,13 @@ impl AppState {
 
     pub async fn start_background(&self) -> Result<()> {
         self.live.start(self.pool.clone(), self.shutdown.clone());
+        // The templates that ship with the application, once. A failure is no reason not
+        // to start: it is logged, and the next start tries again.
+        match crate::model::templates::install_builtin(&self.pool).await {
+            Ok(n) if n > 0 => tracing::info!(templates = n, "built-in templates installed"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "installing the built-in templates failed"),
+        }
         crate::diag::start_watchdog(self.shutdown.clone());
         let st = self.clone();
         tokio::spawn(async move {
@@ -213,6 +220,29 @@ pub fn router(state: AppState) -> Router {
         .route("/v/{id}", get(routes::refs::view))
         .route("/ui/message/{id}", get(routes::messages::one))
         .route("/ui/message/{id}/source", get(routes::messages::source))
+        .route("/g/{id}", get(routes::tags::page))
+        .route("/ui/tags", post(routes::tags::create))
+        .route("/ui/tags/options", get(routes::tags::options))
+        .route("/ui/tags/line/{obj}", get(routes::tags::line))
+        .route("/ui/tags/of/{obj}", post(routes::tags::set))
+        .route("/ui/tags/{id}/edit", get(routes::tags::edit_dialog))
+        .route("/ui/tags/{id}", post(routes::tags::update))
+        .route("/templates", get(routes::templates::page))
+        .route("/templates/{id}", get(routes::templates::template))
+        .route("/ui/templates", get(routes::templates::gallery))
+        .route(
+            "/ui/templates/save/{id}",
+            get(routes::templates::save_dialog).post(routes::templates::save),
+        )
+        .route(
+            "/ui/templates/{id}/use",
+            post(routes::templates::use_template),
+        )
+        .route("/ui/templates/{id}", post(routes::templates::update))
+        .route(
+            "/ui/nodes/{id}/duplicate",
+            post(routes::templates::duplicate),
+        )
         .route("/ui/palette", get(routes::search::palette))
         .route("/search", get(routes::search::page))
         .route("/admin/users", get(routes::admin::users))

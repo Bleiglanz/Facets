@@ -69,6 +69,15 @@ pub fn meta_line(node: &Node) -> Markup {
     }
 }
 
+/// The tag line of a node's page, under its title.
+pub fn tag_line(node: &Node) -> Markup {
+    super::tags::line(
+        node.id,
+        &node.tags,
+        crate::model::tags::may_tag(&node.facet, node.rights, false),
+    )
+}
+
 /// The page title field: editable for writers, saved by a debounced request.
 pub fn title_field(node: &Node, placeholder: &str) -> Markup {
     let editable = node.can_write() && !(node.facet == "datatable" && !node.can_admin());
@@ -104,6 +113,7 @@ pub fn space_page(
                     span { (count) " " @if count == 1 { "page" } @else { "pages" } }
                     @if let Some(t) = node.changed_at { span class="dot" {} span { "Edited " (time_ago(t)) } }
                 }
+                (tag_line(node))
                 @if node.can_write() {
                     div class="page-actions" {
                         @for (facet, label, ic) in super::parts::creatable("space") {
@@ -116,6 +126,7 @@ pub fn space_page(
                         button type="button" class="btn btn--secondary btn--sm" data-new-ticket=(node.id) {
                             (icon("ticket")) "New ticket"
                         }
+                        (super::parts::from_template(node.id, "btn btn--secondary btn--sm"))
                     }
                 }
             }
@@ -192,6 +203,7 @@ pub fn document_page(
             header class="doc-header" {
                 (title_field(node, "Untitled"))
                 (meta_line(node))
+                (tag_line(node))
             }
             (editor_host(node.id, body_column, node.can_write(), body_text, "Type \"/\" for commands"))
             (below)

@@ -2,6 +2,7 @@
 // every message; this module groups them by day and author, loads older pages, patches
 // live changes in place, and runs the composer and the message actions.
 
+import { openTagPicker } from "./tags";
 import type { JSONContent } from "@tiptap/core";
 import htmx from "htmx.org";
 import type { Island } from "./app";
@@ -551,6 +552,10 @@ export function mountMessages(root: HTMLElement): Island {
         break;
       case "thread":
         openThread(msg.dataset.id!);
+        break;
+      case "tags":
+        // The answer replaces the tag line below the message's text.
+        openTagPicker(action, { object: msg.dataset.id!, onClose: () => action.focus() });
         break;
       case "ticket":
       case "document":

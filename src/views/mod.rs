@@ -15,6 +15,8 @@ pub mod parts;
 pub mod search;
 pub mod share;
 pub mod table;
+pub mod tags;
+pub mod templates;
 pub mod text;
 pub mod tickets;
 pub mod viewbar;
@@ -56,6 +58,8 @@ pub fn facet_icon_name(facet: &str) -> &'static str {
         "file" => "file",
         "view" => "layout-grid",
         "message" => "message-square",
+        "tag" => "tag",
+        "template" => "layout-template",
         _ => "list",
     }
 }
@@ -71,6 +75,8 @@ pub fn facet_label(facet: &str) -> &'static str {
         "file" => "File",
         "view" => "View",
         "message" => "Message",
+        "tag" => "Tag",
+        "template" => "Template",
         _ => "Row",
     }
 }

@@ -40,6 +40,7 @@ PostgreSQL 18. Row-level security in the database enforces permissions.
 - [Upgrading](#upgrading)
 - [Development](#development)
 - [Verification](#verification)
+- [Load test](#load-test)
 - [Diagnostics](#diagnostics)
 - [Limits](#limits)
 - [Licences](#licences)
@@ -142,6 +143,39 @@ really is PNG, JPEG, GIF or WebP is shown inline, whatever type the upload claim
 - A strict Content-Security-Policy: no inline scripts, no `eval`, no third-party origins.
 - Message content is a closed set of nodes and marks, validated and rendered by the
   server.
+
+### Tags
+
+A tag is an object of its own in a space, with a name that is unique within the space and
+one of eight colours. It can be put on everything: spaces, documents, tables, rows,
+tickets, channels, files and, by their author, messages. The link is an edge of kind `tag`
+(`sql/05_tags.sql`), not a column, so no table needs a tag column. `tags_set` replaces the
+tags of an object and keeps the ones the caller cannot see; a tag of a space someone cannot
+read stays invisible to them everywhere.
+
+The tag button under a title opens a picker that also creates a tag. A tag's page
+(`/g/<id>`) lists what carries it by kind, the Tags tab of a space lists its tags with
+their use, `#name` in the palette finds a tag, the search page narrows its results by one,
+and every grid, board, calendar and chart filters by tags ("has any of", "has all of",
+"has none of"). A deleted tag disappears from everything and comes back with its uses when
+it is restored from the trash.
+
+### Templates and copies
+
+`object_copy` (`sql/06_templates.sql`) makes a deep copy of a document (with the pages below
+it), a table (columns, options and saved views, with every id in a view's configuration
+replaced by the one of the copy; rows only when asked) or a space (recursively, with its
+channels but without messages and tickets). Relations between copied rows point to the
+copies, permissions are not copied, and what the caller cannot read is left out. "Duplicate"
+in the "⋯" menu is this function with the rows included.
+
+A template is a named blueprint kept in a hidden space that everyone can read. "Save as
+template" copies a document, a table (without rows) or a space into it; "From template…" in
+the "+" menus and on a space's page opens the gallery and copies the chosen blueprint to
+where the menu belongs. Whoever saved a template can rename it, edit its blueprint like any
+other page, and delete it. Five templates ship with the application (Project, CRM, Meeting
+notes, Decision record, Inventory); they are JSON in the binary (`src/builtin/templates.json`)
+and are installed at the first start through the same public functions.
 
 ### Search
 
@@ -389,10 +423,25 @@ It prints `VERIFY OK` as its last line only when every step passed. A run takes 
 minutes: the two quiet-period tests replay a browser session with real idle gaps (five
 rounds of about 100 seconds each).
 
+## Load test
+
+```sh
+scripts/dev-db.sh        # PostgreSQL 18 for development
+scripts/loadtest.sh      # seeds its own database, runs 100 to 2,000 users and a fault run
+```
+
+`tools/loadtest` creates the data set through the application, simulates users who hold an
+event stream and open pages, post, edit cells, open a dashboard, type in a shared document
+and search, and writes the numbers to `target/loadtest/results.md`. A full run takes about
+50 minutes; `LOAD_STEPS=100 LOAD_SECS=60 scripts/loadtest.sh` is a short one. It is not part
+of `scripts/verify.sh` and never fails a build. The measurements of this version, the first
+limit and its cause are in [docs/loadtest.md](docs/loadtest.md).
+
 ## Diagnostics
 
 Every request is logged with its duration (`ms`) and the time it waited for a database
-connection (`pool_wait_ms`). The server also logs:
+connection (`pool_wait_ms`); the response carries that wait as `Server-Timing: pool;dur=…`.
+The server also logs:
 
 - the pool gauges (size, idle, waiting) when a wait for a connection exceeds 200 ms;
 - a snapshot of `pg_stat_activity` when a request runs longer than a second;

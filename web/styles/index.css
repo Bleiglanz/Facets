@@ -8,5 +8,7 @@
 @import "./files.css";
 @import "./tickets.css";
 @import "./views.css";
+@import "./tags.css";
+@import "./templates.css";
 @import "tabulator-tables/dist/css/tabulator.min.css";
 @import "./grid.css";

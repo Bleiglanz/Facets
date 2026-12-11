@@ -5,6 +5,7 @@ import htmx from "htmx.org";
 import { $, $$, closeDialogs, closeMenu, conflictField, fieldError, initDialogs, initMenus, openDialogs, request, setBusy, submitControls, toast, toastError, withBusy } from "./ui";
 import { applyTitle, initTree, itemsFor, markCurrent, onTreeChanged, refreshContainer, reloadRoot, revealCurrent, startRename, treeScopes } from "./tree";
 import { initShare } from "./share";
+import { initTags } from "./tags";
 import { applyUnread, initUnread } from "./unread";
 import { initSession } from "./session";
 import { initFiles } from "./files";
@@ -486,6 +487,7 @@ function init() {
   });
   initRowFormEvents();
   initShare();
+  initTags();
 
   if (isMac) for (const k of $$("[data-mod-key]")) k.textContent = "⌘K";
 

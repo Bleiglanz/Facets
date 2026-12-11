@@ -34,6 +34,9 @@ pub struct Message {
     /// read it.
     #[sqlx(skip)]
     pub made: Vec<crate::model::refs::Ref>,
+    /// The tags the caller can read.
+    #[sqlx(skip)]
+    pub tags: Vec<crate::model::tags::Tag>,
 }
 
 /// Loads the attachments of a page of messages in one query.
@@ -54,7 +57,9 @@ async fn with_files(conn: &mut PgConnection, messages: &mut [Message]) -> AppRes
         let targets: Vec<Uuid> = made.iter().map(|m| m.1).collect();
         crate::model::refs::resolve(conn, &targets).await?
     };
+    let mut tags = crate::model::tags::of_many(conn, &ids).await?;
     for m in messages {
+        m.tags = tags.remove(&m.id).unwrap_or_default();
         m.files = files.remove(&m.id).unwrap_or_default();
         m.made = made
             .iter()

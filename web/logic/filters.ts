@@ -3,9 +3,9 @@
 
 import { parseTyped } from "./dates";
 
-/** A column of the catalog, or the pseudo-column "state". */
+/** A column of the catalog, or one of the pseudo-columns "state" and "tags". */
 export interface FilterColumn {
-  id: number | "state";
+  id: number | "state" | "tags";
   name: string;
   kind: string;
   file?: boolean;
@@ -23,7 +23,7 @@ export const choiceValue = (c: FilterChoice): string | number => (typeof c === "
 export const choiceLabel = (c: FilterChoice): string => (typeof c === "string" ? c : c.label);
 
 export interface Filter {
-  col: number | "state";
+  col: number | "state" | "tags";
   op: string;
   value?: unknown;
   value2?: unknown;
@@ -44,7 +44,11 @@ export const OPS: Record<string, [string, string][]> = {
   file: [["is_empty", "is empty"]],
   choice: [["is", "is"], ["is_not", "is not"], ["is_empty", "is empty"]],
   state: [["is", "is"], ["is_not", "is not"]],
+  tags: [["has_any", "has any of"], ["has_all", "has all of"], ["has_none", "has none of"]],
 };
+
+/** The pseudo-column for the tags a row carries. */
+export const TAGS_COLUMN: FilterColumn = { id: "tags", name: "Tags", kind: "tags" };
 
 /** The pseudo-column for the workflow state, when the source has one. */
 export function stateColumn(states: { name: string }[] | undefined): FilterColumn[] {
@@ -93,13 +97,14 @@ export function typedValue(c: FilterColumn, v: unknown): unknown {
 }
 
 /** Which fields the popover shows for a column and an operator. */
-export type ValueControl = "none" | "boolean" | "choice" | "relation" | "between" | "single";
+export type ValueControl = "none" | "boolean" | "choice" | "relation" | "tags" | "between" | "single";
 
 export function valueControl(c: FilterColumn, op: string): ValueControl {
   if (op === "empty" || op === "is_empty") return "none";
   if (c.kind === "boolean") return "boolean";
   if (c.kind === "state" || c.kind === "choice") return "choice";
   if (c.kind === "relation") return "relation";
+  if (c.kind === "tags") return "tags";
   return op === "between" ? "between" : "single";
 }
 
@@ -108,6 +113,8 @@ export interface FilterFields {
   value2?: unknown;
   /** The rows picked for a relation filter. */
   relation?: { id: string; title?: string | null }[] | null;
+  /** The tags picked for a tag filter. */
+  tags?: { id: string; name: string }[] | null;
 }
 
 /**
@@ -128,6 +135,11 @@ export function buildFilter(c: FilterColumn, op: string, fields: FilterFields): 
     if (!rows.length) return { missing: 0 };
     f.value = rows.map((r) => r.id);
     f.label = rows.map((r) => r.title || "Untitled").join(", ");
+  } else if (c.kind === "tags") {
+    const tags = fields.tags ?? [];
+    if (!tags.length) return { missing: 0 };
+    f.value = tags.map((t) => t.id);
+    f.label = tags.map((t) => t.name).join(", ");
   } else {
     f.value = typedValue(c, fields.value);
     if (f.value == null) return { missing: 0 };
@@ -150,6 +162,9 @@ export function chipText(f: Filter, columns: FilterColumn[]): { name: string; op
     if (c.kind === "relation" || c.kind === "file") {
       const n = Array.isArray(f.value) ? f.value.length : f.value ? 1 : 0;
       value = f.label ?? (n === 1 ? "a row" : `${n} rows`);
+    } else if (c.kind === "tags") {
+      const n = Array.isArray(f.value) ? f.value.length : 0;
+      value = f.label ?? (n === 1 ? "a tag" : `${n} tags`);
     } else if (c.kind === "choice") {
       const o = c.choices?.find((x) => String(choiceValue(x)) === String(f.value));
       value = o ? choiceLabel(o) : "a removed option";

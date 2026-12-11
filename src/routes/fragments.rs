@@ -167,12 +167,18 @@ pub async fn delete(db: Db, Path(id): Path<Uuid>) -> AppResult<Response> {
             .fetch_optional(&mut *c)
             .await?
             .flatten();
+    let facet = nodes::visible_facet(&mut c, id)
+        .await
+        .map(|(f, _)| f)
+        .unwrap_or_default();
     nodes::delete(&mut c, id).await?;
     let container_url = match container {
         Some(cid) => nodes::get(&mut c, cid)
             .await?
             .map(|n| match n.facet.as_str() {
                 "datatable" => format!("/t/{cid}"),
+                // A template lies in the templates space, which is no place to go to.
+                "space" if facet == "template" => "/templates".into(),
                 f => node_url(f, cid),
             }),
         None => None,

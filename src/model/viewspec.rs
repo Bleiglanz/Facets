@@ -149,7 +149,7 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
                 "a filter: \"{op}\" is not an operator for {kind} columns"
             )));
         }
-        let is_list = matches!(kind, "relation" | "file");
+        let is_list = matches!(kind, "relation" | "file" | "tags");
         let value = scalar(f.get("value"), is_list, "a filter")?;
         let value2 = scalar(f.get("value2"), false, "a filter")?;
         // The values must be of the column's kind (a number for a number, a date for a date).
@@ -207,6 +207,9 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
             Some("desc") => false,
             Some(_) => return Err(bad("a sort: the direction is \"asc\" or \"desc\"")),
         };
+        if k == Key::Tags {
+            return Err(bad("a sort: tags can be filtered by, not sorted by"));
+        }
         spec.sorts.push((k, asc));
     }
 
@@ -247,6 +250,11 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
         if let Some(Key::Col(id)) = x {
             axis(table.column(id)?, "x")?;
         }
+        if x == Some(Key::Tags) {
+            return Err(bad(
+                "the chart's x: tags can be filtered by, not charted by",
+            ));
+        }
         let (agg, y) = match present(c, "y") {
             None => ("count".to_string(), None),
             Some(y) => {
@@ -277,6 +285,11 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
                 let k = key(table, &s, "the chart's series")?;
                 if let Key::Col(id) = k {
                     axis(table.column(id)?, "series")?;
+                }
+                if k == Key::Tags {
+                    return Err(bad(
+                        "the chart's series: tags can be filtered by, not charted by",
+                    ));
                 }
                 Some(k)
             }
@@ -581,6 +594,7 @@ fn label_expr(table: &Table, k: Key) -> AppResult<(String, String)> {
             "(select p.name from principal p where p.object_id = o.created_by)".into(),
             "1".into(),
         ),
+        Key::Tags => return Err(bad("tags can be filtered by, not charted by")),
         Key::Col(id) => {
             let c = table.column(id)?;
             if c.is_list() {

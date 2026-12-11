@@ -47,6 +47,7 @@ pub fn message(m: &Message, refs: &Refs, viewer: Viewer) -> Markup {
                     }
                 }
                 (super::files::message_files(&m.files))
+                (super::tags::message_line(m.id, &m.tags))
                 @if !m.made.is_empty() {
                     div class="msg__made" data-made {
                         span class="faint" { "Made from this:" }
@@ -76,6 +77,10 @@ pub fn message(m: &Message, refs: &Refs, viewer: Viewer) -> Markup {
                 @if own {
                     button type="button" class="icon-btn icon-btn--xs" data-msg-action="edit"
                         aria-label="Edit message" data-tooltip="Edit" { (icon("pencil")) }
+                }
+                @if own && viewer.rights.can_post() {
+                    button type="button" class="icon-btn icon-btn--xs" data-msg-action="tags"
+                        aria-haspopup="dialog" aria-label="Tags" data-tooltip="Tags" { (icon("tag")) }
                 }
                 button type="button" class="icon-btn icon-btn--xs" data-msg-action="ticket"
                     aria-label="Make a ticket from this" data-tooltip="Make a ticket" { (icon("ticket")) }

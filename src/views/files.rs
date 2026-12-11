@@ -93,6 +93,7 @@ pub fn file_page(
                         "Uploaded by " (f.creator.as_deref().unwrap_or("someone")) " " (time_ago(f.created_at))
                     }
                 }
+                (super::node::tag_line(node))
                 div class="page-actions" {
                     a class="btn btn--primary btn--sm" href={"/f/" (f.id) "?download=1"} hx-boost="false" download=(f.name) {
                         (icon("download")) span class="btn__label" { "Download" }

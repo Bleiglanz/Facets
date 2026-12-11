@@ -57,6 +57,7 @@ pub fn table_page(
                     span data-column-count=(table.id) { (super::count_label(table.columns.len(), "column")) }
                     @if incomplete { (incomplete_chip()) }
                 }
+                (super::node::tag_line(node))
             }
             (super::viewbar::bar(shown, html! {}))
             (super::viewbar::host(shown))
@@ -102,6 +103,7 @@ pub fn row_body(table: &Table, row: &RowData, rights: i32) -> Markup {
                 } @else {
                     h1 class="page-title" { "Untitled" }
                 }
+                (super::tags::line(row.id, &super::tags::from_json(&row.tags), can_write))
             }
             div class="props" {
                 @for c in table.columns.iter().filter(|c| !c.primary && c.kind != "richtext") {

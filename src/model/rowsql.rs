@@ -138,10 +138,13 @@ pub enum Key {
     State,
     CreatedAt,
     CreatedBy,
+    /// The tags an object carries (edges of kind 'tag'): filtered by, never sorted or
+    /// grouped by.
+    Tags,
 }
 
 impl Key {
-    /// From JSON: a column id, or "state", "created_at", "created_by".
+    /// From JSON: a column id, or "state", "created_at", "created_by", "tags".
     pub fn from_json(v: &Value) -> Option<Key> {
         match v {
             Value::Number(n) => n.as_i64().and_then(|n| i32::try_from(n).ok()).map(Key::Col),
@@ -149,6 +152,7 @@ impl Key {
                 "state" => Some(Key::State),
                 "created_at" => Some(Key::CreatedAt),
                 "created_by" => Some(Key::CreatedBy),
+                "tags" => Some(Key::Tags),
                 other => other.parse().ok().map(Key::Col),
             },
             _ => None,
@@ -161,6 +165,7 @@ impl Key {
             Key::State => json!("state"),
             Key::CreatedAt => json!("created_at"),
             Key::CreatedBy => json!("created_by"),
+            Key::Tags => json!("tags"),
         }
     }
 
@@ -171,6 +176,7 @@ impl Key {
             Key::State => "state",
             Key::CreatedAt => "timestamp",
             Key::CreatedBy => "person",
+            Key::Tags => "tags",
         })
     }
 }
@@ -193,6 +199,7 @@ pub fn ops_of(kind: &str) -> &'static [&'static str] {
         "choice" => &["is", "is_not", "is_empty"],
         "relation" | "file" => &["contains_any", "contains_all", "is_empty"],
         "person" => &["is"],
+        "tags" => &["has_any", "has_all", "has_none"],
         "state" => &["is", "is_not"],
         _ => &[],
     }
@@ -332,7 +339,7 @@ pub(crate) fn value_text(kind: &str, v: &Value) -> AppResult<Option<String>> {
             }
         }
         // A list of targets, as PostgreSQL reads a uuid[]: never null, at least "{}".
-        ("relation" | "file", v) => Some(uuid_array(&id_list(v)?)),
+        ("relation" | "file" | "tags", v) => Some(uuid_array(&id_list(v)?)),
         _ => return Err(bad()),
     })
 }
@@ -443,8 +450,31 @@ fn key_expr(table: &Table, key: Key) -> AppResult<String> {
         Key::State => "ws.name".into(),
         Key::CreatedAt => "o.created_at".into(),
         Key::CreatedBy => "o.created_by".into(),
+        Key::Tags => {
+            return Err(AppError::BadRequest(
+                "tags can be filtered by, not sorted or grouped by".into(),
+            ));
+        }
     })
 }
+
+/// The tags of the object `{obj}` (an SQL expression of the caller's own writing, never
+/// input) that the caller can read, as `[{id, name, color}]` in their order. The row level
+/// security of `tag` leaves out the ones of spaces the caller does not read; `live` leaves
+/// out the ones in the trash.
+pub(crate) fn tags_expr(obj: &'static str) -> String {
+    format!(
+        "coalesce((
+    select jsonb_agg(jsonb_build_object('id', tg.object_id, 'name', tg.name, 'color', tg.color)
+                     order by te.position, tg.object_id)
+    from edge te join tag tg on tg.object_id = te.dst
+    where te.src = {obj} and te.kind = 'tag' and tg.live), '[]'::jsonb)"
+    )
+}
+
+/// The live tags among `$p` that the row `r` carries.
+const TAGS_OF_ROW: &str = "from edge te join tag tg on tg.object_id = te.dst
+    where te.src = r.object_id and te.kind = 'tag' and tg.live";
 
 fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String> {
     let mut conds = vec!["o.deleted_at is null".to_string()];
@@ -454,6 +484,27 @@ fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String>
     }
     for f in &q.filters {
         let kind = f.col.kind(table)?.to_string();
+        if f.col == Key::Tags {
+            let p = sql.bind(
+                match &f.value {
+                    Some(v) => value_text("tags", v)?,
+                    None => None,
+                }
+                .or_else(|| Some("{}".into())),
+            );
+            let hit = format!("{TAGS_OF_ROW} and te.dst = any ({p}::uuid[])");
+            conds.push(match f.op.as_str() {
+                "has_any" => format!("exists (select 1 {hit})"),
+                "has_none" => format!("not exists (select 1 {hit})"),
+                "has_all" => format!("(select count(*) {hit}) = cardinality({p}::uuid[])"),
+                op => {
+                    return Err(AppError::BadRequest(format!(
+                        "filter {op} is not available for tags"
+                    )));
+                }
+            });
+            continue;
+        }
         let col = key_expr(table, f.col)?;
         let ty = cast(&kind);
         let val = |v: &Option<Value>| -> AppResult<Option<String>> {
@@ -576,6 +627,8 @@ pub struct RowData {
     pub id: Uuid,
     pub cells: Value,
     pub relations: Value,
+    /// The tags the caller can read: `[{id, name, color}]`.
+    pub tags: Value,
     /// What is not a column: the workflow state, and the number of a ticket.
     pub meta: Value,
 }
@@ -648,6 +701,7 @@ pub(crate) fn order_by(table: &Table, sorts: &[(Key, bool)], manual: bool) -> Ap
             Key::CreatedBy => {
                 "(select p.name from principal p where p.object_id = o.created_by)".to_string()
             }
+            Key::Tags => key_expr(table, Key::Tags)?,
             Key::Col(col) => {
                 let c = table.column(*col)?;
                 if c.is_list() {
@@ -721,7 +775,7 @@ pub(crate) fn rows_sql(table: &Table, q: &RowQuery, p: Paging) -> AppResult<Sql>
     let limit = sql.bind(Some(p.size.to_string()));
     let offset = sql.bind(Some(p.offset.to_string()));
     sql.text = format!(
-        "select r.object_id as id, {cells} as cells, {rels} as relations, {meta} as meta
+        "select r.object_id as id, {cells} as cells, {rels} as relations, {tags} as tags, {meta} as meta
          from {t} r join object o on o.id = r.object_id {STATE_JOIN}
          where {wh}
          order by {order}
@@ -733,6 +787,7 @@ pub(crate) fn rows_sql(table: &Table, q: &RowQuery, p: Paging) -> AppResult<Sql>
         },
         cells = cells_expr(table, "r")?,
         rels = relation_exprs(table, "r")?,
+        tags = tags_expr("r.object_id"),
     );
     Ok(sql)
 }
@@ -750,12 +805,13 @@ pub(crate) fn row_sql(table: &Table, id: Uuid) -> AppResult<Sql> {
         None => String::new(),
     };
     sql.text = format!(
-        "select r.object_id as id, {cells} as cells, {rels} as relations, {meta} as meta
+        "select r.object_id as id, {cells} as cells, {rels} as relations, {tags} as tags, {meta} as meta
          from {t} r join object o on o.id = r.object_id {STATE_JOIN}
          where r.object_id = {p}::uuid and o.deleted_at is null{scoped}",
         meta = meta_expr(table),
         cells = cells_expr(table, "r")?,
         rels = relation_exprs(table, "r")?,
+        tags = tags_expr("r.object_id"),
     );
     Ok(sql)
 }

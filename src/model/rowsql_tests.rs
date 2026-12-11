@@ -1254,6 +1254,7 @@ fn column_names_and_row_titles() {
         id: Uuid::nil(),
         cells,
         relations: json!({}),
+        tags: json!([]),
         meta: json!({}),
     };
     assert_eq!(row_title(&t, &row(json!({"1": "Acme", "2": 3}))), "Acme");

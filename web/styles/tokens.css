@@ -151,6 +151,8 @@
   --tree-row: 28px;
   --dialog-width: 480px;
   --dialog-width-wide: 560px;
+  --dialog-width-gallery: 880px;
+  --template-card-min: 240px;
   --palette-width: 620px;
   --menu-min-width: 200px;
   --popover-width: 300px;

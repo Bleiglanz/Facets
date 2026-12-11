@@ -45,7 +45,7 @@ fn sample(kind: &str) -> Value {
         "date" => json!("2026-02-28"),
         "timestamp" => json!("2026-02-28T10:00:00Z"),
         "person" => json!(UUID_A),
-        "relation" | "file" => json!([UUID_A]),
+        "relation" | "file" | "tags" => json!([UUID_A]),
         "choice" => json!(31),
         _ => json!("open"),
     }
@@ -67,10 +67,14 @@ fn keys() -> Vec<(Value, &'static str)> {
         (json!("state"), "state"),
         (json!("created_at"), "timestamp"),
         (json!("created_by"), "person"),
+        (json!("tags"), "tags"),
     ]
 }
 
-const ALL_OPS: [&str; 12] = [
+const ALL_OPS: [&str; 15] = [
+    "has_any",
+    "has_all",
+    "has_none",
     "contains",
     "equals",
     "empty",
@@ -86,13 +90,83 @@ const ALL_OPS: [&str; 12] = [
 ];
 
 #[test]
+fn tags_are_filtered_by_any_all_and_none_of_a_list() {
+    const UUID_B: &str = "0190a0b0-0000-7000-8000-00000000000b";
+    let t = table();
+    let where_of = |op: &str, value: Value| {
+        let s = spec(json!({"filters": [{"column": "tags", "op": op, "value": value}]}));
+        where_sql(&t, &s.query()).unwrap()
+    };
+    // The live tags of the row among those named; the list is one bound value.
+    const HIT: &str = "from edge te join tag tg on tg.object_id = te.dst
+    where te.src = r.object_id and te.kind = 'tag' and tg.live and te.dst = any ($1::uuid[])";
+    let (sql, params) = where_of("has_any", json!([UUID_A, UUID_B]));
+    assert_eq!(
+        sql,
+        format!("o.deleted_at is null and exists (select 1 {HIT})")
+    );
+    assert_eq!(params, vec![Some(format!("{{{UUID_A},{UUID_B}}}"))]);
+    let (sql, _) = where_of("has_none", json!([UUID_A]));
+    assert_eq!(
+        sql,
+        format!("o.deleted_at is null and not exists (select 1 {HIT})")
+    );
+    let (sql, params) = where_of("has_all", json!([UUID_A, UUID_B, UUID_A]));
+    assert_eq!(
+        sql,
+        format!("o.deleted_at is null and (select count(*) {HIT}) = cardinality($1::uuid[])")
+    );
+    // Named twice counts once, or "all of" could never hold.
+    assert_eq!(params, vec![Some(format!("{{{UUID_A},{UUID_B}}}"))]);
+    // One id is a list of one; no value is the empty list (nothing has any of nothing).
+    let (_, params) = where_of("has_any", json!(UUID_A));
+    assert_eq!(params, vec![Some(format!("{{{UUID_A}}}"))]);
+    let (_, params) = where_of("has_any", json!(null));
+    assert_eq!(params, vec![Some("{}".to_string())]);
+    // The configuration reads back as it was written.
+    let s = spec(
+        json!({"filters": [{"column": "tags", "op": "has_all", "value": [UUID_A], "label": "urgent"}]}),
+    );
+    assert_eq!(
+        s.to_json()["filters"],
+        json!([{"column": "tags", "op": "has_all", "value": [UUID_A], "label": "urgent"}])
+    );
+
+    // Values that are not ids, and operators of other kinds.
+    for value in [json!("urgent"), json!(["urgent"]), json!(7), json!(true)] {
+        let m = err(json!({"filters": [{"column": "tags", "op": "has_any", "value": value}]}));
+        assert!(
+            m.contains("list of ids") || m.contains("does not fit"),
+            "{value}: {m}"
+        );
+    }
+    assert!(
+        err(json!({"filters": [{"column": "tags", "op": "contains_any", "value": [UUID_A]}]}))
+            .contains("is not an operator for tags")
+    );
+    // Tags are filtered by, and nothing else.
+    assert!(err(json!({"sorts": [{"column": "tags"}]})).contains("not sorted by"));
+    assert!(err(json!({"group_by": "tags"})).contains("group by"));
+    assert!(err(json!({"columns": ["tags"]})).contains("a column of the source"));
+    assert!(err(json!({"date": "tags"})).contains("a column of the source"));
+    assert!(err(json!({"chart": {"type": "bar", "x": "tags"}})).contains("not charted by"));
+    assert!(
+        err(json!({"chart": {"type": "bar", "x": 1, "series": "tags"}})).contains("not charted by")
+    );
+    assert!(
+        err(json!({"chart": {"type": "bar", "x": 1, "y": {"agg": "sum", "column": "tags"}}}))
+            .contains("a column of the source")
+    );
+}
+
+#[test]
 fn every_operator_is_accepted_for_its_kinds_and_refused_for_the_others() {
     let t = table();
     let (mut accepted, mut refused) = (0, 0);
     for (column, kind) in keys() {
         for op in ALL_OPS {
             // A second value is a single one, also where the first is a list.
-            let second = if matches!(kind, "relation" | "file") {
+            let second = if matches!(kind, "relation" | "file" | "tags") {
                 json!(null)
             } else {
                 sample(kind)
@@ -118,7 +192,7 @@ fn every_operator_is_accepted_for_its_kinds_and_refused_for_the_others() {
             }
         }
     }
-    assert_eq!((accepted, refused), (42, 126));
+    assert_eq!((accepted, refused), (45, 180));
     // Operators that do not exist, and a missing one.
     for op in [
         json!("like"),
@@ -326,6 +400,7 @@ fn row(cells: Value, relations: Value, meta: Value) -> RowData {
         id: Uuid::nil(),
         cells,
         relations,
+        tags: json!([]),
         meta,
     }
 }

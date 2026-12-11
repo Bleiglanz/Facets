@@ -102,6 +102,7 @@ pub fn conflict_message(constraint: Option<&str>) -> String {
     match constraint {
         Some("column_def_name") => "A column with this name already exists".into(),
         Some("principal_name_key") => "This name is already taken".into(),
+        Some("tag_name") => "A tag with this name already exists in this space".into(),
         _ => "This already exists".into(),
     }
 }

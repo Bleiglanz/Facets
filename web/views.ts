@@ -7,7 +7,8 @@ import type Sortable from "sortablejs";
 import type { Chart as ChartJs } from "chart.js";
 import type { Island } from "./app";
 import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
-import { filterChip, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { TAGS_COLUMN, filterChip, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { tagChip, type Tag } from "./tags";
 import { type RelationValue } from "./relation";
 import { between, cellText, choiceOf } from "./logic/cells";
 import { choiceChip } from "./choice";
@@ -68,6 +69,7 @@ interface RowData {
   cells: Record<string, unknown>;
   relations: Record<string, RelationValue[] | null>;
   meta?: { state?: string | null; category?: string | null; number?: number | null; position?: number | null; to?: string[] };
+  tags?: Tag[] | null;
 }
 
 interface Group {
@@ -130,7 +132,7 @@ export function mountView(host: HTMLElement): Island {
   const canWrite = () => !readonly && !!schema && (schema.rights & 4) !== 0;
   const noun = () => (schema?.tickets ? "ticket" : "row");
   const col = (id: unknown) => schema?.columns.find((c) => c.id === id);
-  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states)];
+  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states), TAGS_COLUMN];
   const hasStates = () => !!schema?.states?.length;
 
   const workingConfig = (): Config => viewSpec(renderer, config, filters, defaultGroup());
@@ -310,6 +312,7 @@ export function mountView(host: HTMLElement): Island {
       ${schema!.tickets ? `<span class="ticket-card__top"><span class="ticket-card__number">T-${escapeHtml(String(r.meta?.number ?? ""))}</span></span>` : ""}
       <span class="ticket-card__title">${escapeHtml(titleOf(r))}</span>
       ${schema!.tickets ? ticketMeta(r) : rowMeta(r, skip)}
+      ${r.tags?.length ? `<span class="ticket-card__tags">${r.tags.map((t) => tagChip(t, false)).join("")}</span>` : ""}
     </a>`;
   }
 

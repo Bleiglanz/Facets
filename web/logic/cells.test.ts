@@ -33,10 +33,10 @@ describe("toRow", () => {
   const columns = [col("text", 1), col("relation", 2), col("integer", 3)];
   it("takes cells and relations by column kind", () => {
     const row = toRow(
-      { id: "r", cells: { 1: "a", 2: "ignored", 3: 5 }, relations: { 2: [{ id: "x", title: "X" }] }, meta: { number: 4, state: "Open", category: "todo", position: 2.5 } },
+      { id: "r", cells: { 1: "a", 2: "ignored", 3: 5 }, relations: { 2: [{ id: "x", title: "X" }] }, meta: { number: 4, state: "Open", category: "todo", position: 2.5 }, tags: [{ id: "t", name: "T", color: "red" }] },
       columns,
     );
-    expect(row).toEqual({ id: "r", __number: 4, __state: "Open", __category: "todo", __position: 2.5, c1: "a", c2: [{ id: "x", title: "X" }], c3: 5 });
+    expect(row).toEqual({ id: "r", __number: 4, __state: "Open", __category: "todo", __position: 2.5, __tags: [{ id: "t", name: "T", color: "red" }], c1: "a", c2: [{ id: "x", title: "X" }], c3: 5 });
   });
   it("fills what is missing with null, and a relation or file cell with an empty list", () => {
     expect(toRow({ id: "r" }, [...columns, col("file", 4), col("choice", 5)])).toEqual({
@@ -45,6 +45,7 @@ describe("toRow", () => {
       __state: null,
       __category: null,
       __position: null,
+      __tags: [],
       c1: null,
       c2: [],
       c3: null,

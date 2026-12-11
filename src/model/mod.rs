@@ -17,6 +17,8 @@ pub mod search;
 pub mod searchq;
 pub mod sharing;
 pub mod tables;
+pub mod tags;
+pub mod templates;
 pub mod tickets;
 pub mod views;
 pub mod viewspec;

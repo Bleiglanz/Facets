@@ -211,6 +211,7 @@ async fn run_rows(conn: &mut PgConnection, sql: Sql) -> AppResult<Vec<RowData>> 
             id: r.get("id"),
             cells: r.get("cells"),
             relations: r.get("relations"),
+            tags: r.get("tags"),
             meta: r.get("meta"),
         })
         .collect())

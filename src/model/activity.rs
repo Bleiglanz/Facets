@@ -42,6 +42,12 @@ pub async fn list(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Entry>> {
                         join object t on t.id = x.id::uuid)
                      when op.kind = 'set' and c.kind = 'choice' and jsonb_typeof(op.new) = 'number' then
                        (select ch.label from column_choice ch where ch.id = (op.new #>> '{}')::int)
+                     when op.kind = 'set' and op.column_id is null
+                          and jsonb_typeof(op.new -> 'tags') = 'array' then
+                       -- The tags the caller can read; row level security hides the rest.
+                       (select string_agg(tg.name, ', ' order by x.ord)
+                        from jsonb_array_elements_text(op.new -> 'tags') with ordinality x (id, ord)
+                        join tag tg on tg.object_id = x.id::uuid)
                 end as person_name,
                 df.name as made_facet
          from op
@@ -94,6 +100,14 @@ pub fn describe(e: &Entry) -> String {
             }
             (Some(c), Some(who)) => format!("set {c} to {who}"),
             (Some(c), None) => format!("changed {c}"),
+            (None, names) if e.new.as_ref().is_some_and(|n| n.get("tags").is_some()) => match names
+            {
+                Some(names) => format!("set the tags to {names}"),
+                None if nothing(e.new.as_ref().and_then(|n| n.get("tags"))) => {
+                    "removed the tags".into()
+                }
+                None => "changed the tags".into(),
+            },
             (None, _) => "changed a value".into(),
         },
         "derive" => match e.made_facet.as_deref() {
