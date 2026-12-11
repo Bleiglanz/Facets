@@ -406,6 +406,11 @@ create temp table p2 (k text primary key, id uuid);
 grant all on p2 to app_user;
 create function pg_temp.g(p_k text) returns uuid language sql as
   'select id from p2 where k = p_k';
+create function pg_temp.priority(p_label text) returns int language sql as
+  $f$ select ch.id from column_choice ch join column_def c on c.id = ch.column_id
+      where c.facet_id = facet('ticket') and c.pg_name = 'priority' and ch.label = p_label $f$;
+create function pg_temp.assignee_column() returns int language sql as
+  $f$ select id from column_def where facet_id = facet('ticket') and role = 'assignee' $f$;
 create function pg_temp.put(p_k text, p_id uuid) returns void language sql as
   'insert into p2 values (p_k, p_id) on conflict (k) do update set id = excluded.id';
 
@@ -456,7 +461,7 @@ do $$ begin
        = facet('principal'), 'the assignee is a relation to principals';
   assert (select string_agg(column_name, ',' order by ordinal_position)
           from information_schema.columns where table_name = 'node')
-       = 'id,container_id,facet,title,workflow_id,state_id,created_by,created_at,deleted_at',
+       = 'id,container_id,facet,title,workflow_id,state_id,created_by,created_at,deleted_at,updated_at,updated_by,position',
     'the node view must keep its columns';
   assert not exists (select 1 from node where title = 'Direct messages'),
     'the space of direct channels is nobody''s';
@@ -776,11 +781,11 @@ begin
   perform richtext_save(t1, col, '\x0102'::bytea, 'Saved through the function');
   assert (select description from ticket where object_id = t1) = 'Saved through the function',
     'richtext_save must write the description';
-  update ticket set priority = 'high', due = date '2027-01-31' where object_id = t1;
+  update ticket set priority = pg_temp.priority('high'), due = date '2027-01-31' where object_id = t1;
   begin
-    update ticket set priority = 'whenever' where object_id = t1;
+    update ticket set priority = 2147483647 where object_id = t1;
     assert false, 'an unknown priority was accepted';
-  exception when check_violation then null;
+  exception when foreign_key_violation then null;
   end;
   begin
     perform object_set_state(t1, 'on hold');
@@ -799,7 +804,7 @@ begin
   end;
 
   -- Assignment: the relation edge exists and the assignee is told.
-  update ticket set assignee = pg_temp.g('carol') where object_id = t1;
+  perform relation_set(t1, pg_temp.assignee_column(), array[pg_temp.g('carol')]);
   assert exists (select 1 from edge where src = t1 and dst = pg_temp.g('carol') and kind = 'relation'),
     'the assignee edge is missing';
 end $$;
@@ -811,7 +816,7 @@ do $$ begin
   perform object_set_state(pg_temp.g('t1'), 'in progress');
   perform object_set_state(pg_temp.g('t1'), 'on hold');
   assert not exists (select 1 from notification where kind = 'state'), 'the actor was notified';
-  update ticket set assignee = pg_temp.g('carol') where object_id = pg_temp.g('t2');
+  perform relation_set(pg_temp.g('t2'), pg_temp.assignee_column(), array[pg_temp.g('carol')]);
   assert (select count(*) from notification where kind = 'assigned') = 1, 'assigning oneself notifies nobody';
 end $$;
 select set_config('app.principal', pg_temp.g('bob')::text, true);
@@ -1192,8 +1197,8 @@ do $$ begin
   exception when insufficient_privilege then null;
   end;
   begin
-    perform object_insert_plain(facet('message'), pg_temp.g('chan'));
-    assert false, 'object_insert_plain is callable';
+    perform object_create(facet('message'), pg_temp.g('chan'), null, 0);
+    assert false, 'object_create is callable';
   exception when insufficient_privilege then null;
   end;
   begin
@@ -1216,6 +1221,240 @@ do $$ begin
     assert false, 'someone outside the channel learned its member count';
   exception when insufficient_privilege then null;
   end;
+end $$;
+
+-- ===========================================================================
+-- Schema v2: master-row title and order, relations as rows, choices, file columns,
+-- the rights function, partitions, who deleted
+-- ===========================================================================
+
+-- 42. Title, last change and order live on the master row.
+reset role;
+set local role app_user;
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  d uuid := document_create(pg_temp.g('home'), 'First title');
+  t uuid := datatable_create(pg_temp.g('home'), 'Parts');
+  name_col int;
+  r     uuid;
+  other uuid;
+begin
+  perform pg_temp.put('v2doc', d);
+  perform pg_temp.put('v2table', t);
+  assert (select title from object where id = d) = 'First title', 'title not copied on create';
+  update document set title = 'Second title' where object_id = d;
+  assert (select title = 'Second title' and updated_by = pg_temp.g('bob') from object where id = d),
+    'title or updated_by not maintained';
+  assert (select title from node where id = d) = 'Second title', 'node must read the master title';
+  assert (select title from object where id = t) = 'Parts', 'table title';
+
+  name_col := datatable_add_column(t, 'Name', 'text');
+  assert (select role from column_def where id = name_col) = 'title',
+    'the first text column of a table must be its title';
+  perform datatable_add_column(t, 'Code', 'text');
+  r := row_create(t, '{"Name": "Bolt", "Code": "B-1"}');
+  perform pg_temp.put('v2row', r);
+  assert (select title from object where id = r) = 'Bolt', 'row title';
+
+  perform facet_drop_column(name_col);
+  assert (select title from object where id = r) = 'B-1', 'title not promoted after the drop';
+
+  other := row_create(t, '{"Code": "A-0"}');
+  assert (select position from object where id = other) > (select position from object where id = r),
+    'new objects go last';
+  perform object_reorder(other, (select position from object where id = r) - 1);
+  assert (select array_agg(title order by position) from object where container_id = t)
+       = array['A-0', 'B-1'], 'reorder';
+  begin
+    perform object_reorder(pg_temp.g('teamdoc'), 1);
+    assert false, 'reorder without write was accepted';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+-- 43. Relations are rows in "edge": lists, order, single values, target checks.
+do $$
+declare
+  t    uuid := pg_temp.g('v2table');
+  f    int  := (select row_facet from datatable where object_id = pg_temp.g('v2table'));
+  sup  uuid := datatable_create(pg_temp.g('home'), 'Suppliers');
+  r    uuid := pg_temp.g('v2row');
+  s1 uuid; s2 uuid; s3 uuid;
+  many int; one int;
+  arr  uuid[];
+begin
+  perform pg_temp.put('v2sup', sup);
+  perform datatable_add_column(sup, 'Name', 'text');
+  s1 := row_create(sup, '{"Name": "S1"}');
+  s2 := row_create(sup, '{"Name": "S2"}');
+  s3 := row_create(sup, '{"Name": "S3"}');
+  perform pg_temp.put('s1', s1); perform pg_temp.put('s3', s3);
+  many := datatable_add_column(t, 'Suppliers', 'relation', sup, true);
+  one  := datatable_add_column(t, 'Main supplier', 'relation', sup);
+  assert not exists (select 1 from information_schema.columns
+                     where table_name = 'row_' || f and column_name = 'c_' || many),
+    'a relation column must not be a physical column';
+
+  perform relation_set(r, many, array[s2, s1, s2]);
+  assert (select array_agg(dst order by position) from edge where src = r and src_column = many)
+       = array[s2, s1], 'order and duplicates';
+  execute format('select "Suppliers" from %I where object_id = $1', 'v_row_' || f) into arr using r;
+  assert arr = array[s2, s1], 'the view must show the list in order';
+  assert exists (select 1 from op where object_id = r and column_id = many and kind = 'set'
+                 and new = to_jsonb(array[s2, s1])), 'relation change not logged';
+
+  perform relation_set(r, one, array[s3]);
+  begin
+    perform relation_set(r, one, array[s1, s2]);
+    assert false, 'two values in a single relation were accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform relation_set(r, many, array[pg_temp.g('v2doc')]);
+    assert false, 'a target of the wrong kind was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform relation_set(r, many, array[gen_random_uuid()]);
+    assert false, 'an unknown target was accepted';
+  exception when raise_exception then null;
+  end;
+  perform relation_set(r, many, '{}');
+  assert not exists (select 1 from edge where src = r and src_column = many), 'clearing a relation';
+
+  r := row_create(t, jsonb_build_object(
+         'Code', 'C-2', 'Suppliers', jsonb_build_array(s1, s3), 'Main supplier', s2));
+  assert (select count(*) from edge where src = r) = 3, 'relations given to row_create';
+  perform pg_temp.put('v2row2', r);
+end $$;
+
+-- A target the editor cannot read stays in the list when they change it.
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  s4   uuid := row_create(pg_temp.g('v2sup'), '{"Name": "Hidden"}');
+  many int  := (select c.id from column_def c join datatable d on d.row_facet = c.facet_id
+                where d.object_id = pg_temp.g('v2table') and c.name = 'Suppliers');
+begin
+  perform pg_temp.put('s4', s4);
+  perform acl_override(s4);
+  perform acl_set_inherits(s4, false);
+  perform relation_set(pg_temp.g('v2row2'), many, array[pg_temp.g('s1'), s4]);
+end $$;
+set local role app_user;
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$
+declare
+  many int := (select c.id from column_def c join datatable d on d.row_facet = c.facet_id
+               where d.object_id = pg_temp.g('v2table') and c.name = 'Suppliers');
+begin
+  assert my_rights(pg_temp.g('s4')) = 0, 'the hidden supplier must be hidden from bob';
+  perform relation_set(pg_temp.g('v2row2'), many, array[pg_temp.g('s3')]);
+  assert (select array_agg(dst order by position) from edge
+          where src = pg_temp.g('v2row2') and src_column = many)
+       = array[pg_temp.g('s3'), pg_temp.g('s4')], 'a hidden target was dropped by an edit';
+  begin
+    perform relation_set(pg_temp.g('v2row2'), many, array[pg_temp.g('s4')]);
+    -- naming a hidden target that is already there is not an error, and changes nothing
+  end;
+end $$;
+
+-- 44. Choice columns.
+do $$
+declare
+  f   int  := (select row_facet from datatable where object_id = pg_temp.g('v2table'));
+  r   uuid := pg_temp.g('v2row');
+  col int;
+  a   int;
+  b   int;
+begin
+  col := facet_add_column(f, 'Status', 'choice');
+  a := choice_add(col, 'new', 'blue');
+  b := choice_add(col, 'done', 'green');
+  execute format('update %I set %I = $1 where object_id = $2', 'row_' || f, 'c_' || col) using a, r;
+  begin
+    execute format('update %I set %I = $1 where object_id = $2', 'row_' || f, 'c_' || col)
+      using pg_temp.priority('high'), r;
+    assert false, 'a choice of another column was accepted';
+  exception when raise_exception then null;
+  end;
+  begin
+    perform choice_remove(a);
+    assert false, 'a choice in use was removed';
+  exception when raise_exception then null;
+  end;
+  perform choice_remove(b);
+  perform choice_update(a, 'fresh', 'teal', 5);
+  assert (select label = 'fresh' and color = 'teal' from column_choice where id = a), 'choice update';
+  begin
+    perform choice_add((select id from column_def
+                        where facet_id = facet('ticket') and pg_name = 'priority'), 'blocker');
+    assert false, 'a user added a ticket priority';
+  exception when insufficient_privilege then null;
+  end;
+
+  -- 45. A file column holds any number of files, as relations to file objects.
+  col := facet_add_column(f, 'Drawings', 'file');
+  assert (select multi and target_facet = facet('file') from column_def where id = col),
+    'a file column is a list of files';
+  perform relation_set(r, col, array[
+    file_create(r, 'a.png', 'image/png', 3, decode(repeat('ab', 32), 'hex')),
+    file_create(r, 'b.pdf', 'application/pdf', 4, decode(repeat('cd', 32), 'hex'))]);
+  assert (select count(*) from edge where src = r and src_column = col) = 2, 'two files in one cell';
+
+  -- 46. One rights function. The creator administers what they made.
+  assert can(pg_temp.g('v2table'), 8), 'the creator must be able to administer';
+end $$;
+select set_config('app.principal', pg_temp.g('carol')::text, true);
+do $$
+declare
+  col int := (select c.id from column_def c join datatable d on d.row_facet = c.facet_id
+              where d.object_id = pg_temp.g('v2table') and c.name = 'Status');
+begin
+  assert can(pg_temp.g('v2table'), 4) and not can(pg_temp.g('v2table'), 8),
+    'a writer who is not the creator must not administer';
+  begin
+    perform choice_add(col, 'x');
+    assert false, 'a non-owner changed the choices';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+select set_config('app.principal', '', true);
+do $$ begin
+  assert not can(pg_temp.g('v2table'), 1), 'no principal, no rights';
+end $$;
+
+-- 47. Who deleted.
+select set_config('app.principal', pg_temp.g('bob')::text, true);
+do $$ begin
+  perform object_delete(pg_temp.g('v2doc'));
+end $$;
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+do $$ begin
+  assert can(pg_temp.g('s4'), 8), 'the master may do everything';
+  assert (select deleted_by from object where id = pg_temp.g('v2doc')) = pg_temp.g('bob'), 'deleted_by';
+  perform object_restore(pg_temp.g('v2doc'));
+  assert (select deleted_by is null and deleted_at is null from object where id = pg_temp.g('v2doc')),
+    'restore must clear who deleted';
+
+  -- 48. Partitions: this month exists for the log and for messages, and nothing written by
+  -- this script fell into a default partition.
+  assert to_regclass('op_' || to_char(now() at time zone 'utc', 'YYYY_MM')) is not null,
+    'no log partition for this month';
+  assert to_regclass('message_' || to_char(now() at time zone 'utc', 'YYYY_MM')) is not null,
+    'no message partition for this month';
+  assert (select count(*) from message) > 0, 'the script should have posted messages';
+  assert (select count(*) from message_default) = 0, 'messages fell into the default partition';
+  assert (select count(*) from op_default) = 0, 'log rows fell into the default partition';
+  assert uuid_floor(now()) <= uuidv7() and uuidv7() < uuid_floor(now() + interval '1 minute'),
+    'ids must sort by time';
+  perform partitions_ensure(6);
+  perform partitions_ensure(6);
+  assert to_regclass('op_' || to_char((now() + interval '6 months') at time zone 'utc', 'YYYY_MM'))
+         is not null, 'partitions ahead';
 end $$;
 
 reset role;
