@@ -93,6 +93,138 @@ pub fn event_data(change: &Change) -> String {
     serde_json::json!({ "object": change.object, "container": change.container }).to_string()
 }
 
+// ---------------------------------------------------------------------------
+// The log of sent events: catching up after a stream was down
+// ---------------------------------------------------------------------------
+
+/// How many events the hub remembers for streams that reconnect.
+pub const LOG_SIZE: usize = 10_000;
+/// The most events a reconnecting stream is sent again; beyond that it is told to refetch
+/// what it shows, which costs it less.
+pub const REPLAY_MAX: usize = 500;
+
+/// What the hub hands to its subscribers, numbered in the order it was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sent {
+    Change {
+        n: u64,
+        change: Change,
+    },
+    /// The hub cannot know what it missed (its listening connection was interrupted, or a
+    /// subscriber fell behind): the page refetches what it shows.
+    Resync {
+        n: u64,
+    },
+}
+
+/// What a reconnecting stream gets for the events since the last one it saw.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Replay {
+    /// These, in order; none when it missed nothing.
+    Changes(Vec<(u64, Change)>),
+    /// The hub cannot tell what it missed: the id is from another start of the server, older
+    /// than the log, not one of its ids, or from before an interruption; or too much
+    /// happened since.
+    Resync,
+}
+
+/// The last [`LOG_SIZE`] events, numbered from 1. An event's id is the start-up token of
+/// this process and its number, so an id of an earlier start is recognised as foreign.
+pub struct Log {
+    token: u64,
+    next: u64,
+    /// The number of each entry and its change; `None` marks an interruption.
+    entries: VecDeque<(u64, Option<Change>)>,
+    size: usize,
+}
+
+impl Log {
+    pub fn new(token: u64, size: usize) -> Log {
+        Log {
+            token,
+            next: 1,
+            entries: VecDeque::new(),
+            size: size.max(1),
+        }
+    }
+
+    fn add(&mut self, entry: Option<Change>) -> u64 {
+        let n = self.next;
+        self.next += 1;
+        if self.entries.len() == self.size {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((n, entry));
+        n
+    }
+
+    /// Records a change; answers its number.
+    pub fn push(&mut self, change: Change) -> u64 {
+        self.add(Some(change))
+    }
+
+    /// Records that events were missed here; answers the number of the mark.
+    pub fn gap(&mut self) -> u64 {
+        self.add(None)
+    }
+
+    /// The number of the newest entry; 0 before the first.
+    pub fn last(&self) -> u64 {
+        self.next - 1
+    }
+
+    /// The id of entry `n` as the browser gets it.
+    pub fn id(&self, n: u64) -> String {
+        format!("{:x}-{n}", self.token)
+    }
+
+    /// The number in an id of this log; `None` for anything else.
+    fn number(&self, id: &str) -> Option<u64> {
+        let (token, n) = id.trim().split_once('-')?;
+        if u64::from_str_radix(token, 16).ok()? != self.token {
+            return None;
+        }
+        n.parse().ok().filter(|n| *n <= self.last())
+    }
+
+    /// What a subscriber with `scopes` would have received after the event `last_id`.
+    pub fn since(&self, last_id: &str, scopes: &HashSet<Uuid>) -> Replay {
+        let Some(seen) = self.number(last_id) else {
+            return Replay::Resync;
+        };
+        if seen == self.last() {
+            return Replay::Changes(Vec::new());
+        }
+        // The entry after the last one seen must still be in the log.
+        if self.entries.front().is_none_or(|(n, _)| *n > seen + 1) {
+            return Replay::Resync;
+        }
+        let mut out = Vec::new();
+        for (n, entry) in self.entries.iter().filter(|(n, _)| *n > seen) {
+            match entry {
+                None => return Replay::Resync,
+                Some(c) if matches(scopes, c) => {
+                    if out.len() == REPLAY_MAX {
+                        return Replay::Resync;
+                    }
+                    out.push((*n, *c));
+                }
+                Some(_) => {}
+            }
+        }
+        Replay::Changes(out)
+    }
+}
+
+/// The id a stream was opened with: the `last=` of a query string (the browser's own
+/// `Last-Event-ID` header comes first; this is for a stream the page opens anew).
+pub fn parse_last(raw: Option<&str>) -> Option<&str> {
+    raw.unwrap_or_default()
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("last="))
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+}
+
 /// Why a connection is told to end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {

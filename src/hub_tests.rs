@@ -357,3 +357,193 @@ fn the_hub_registers_through_the_same_registry() {
     let mut rx = hub.subscribe();
     assert!(rx.try_recv().is_err());
 }
+
+// ---------------------------------------------------------------------------
+// The log and the replay
+// ---------------------------------------------------------------------------
+
+fn within(object: u128, container: u128) -> Change {
+    change(object, Some(container))
+}
+
+fn watching(ids: &[u128]) -> HashSet<Uuid> {
+    ids.iter().map(|i| Uuid::from_u128(*i)).collect()
+}
+
+#[test]
+fn the_log_numbers_events_from_one_and_ids_carry_the_start_up_token() {
+    let mut log = Log::new(0xabc, 10);
+    assert_eq!(log.last(), 0);
+    assert_eq!(log.id(0), "abc-0");
+    assert_eq!(log.push(within(1, 100)), 1);
+    assert_eq!(log.push(within(2, 100)), 2);
+    assert_eq!(log.gap(), 3);
+    assert_eq!(log.last(), 3);
+    assert_eq!(log.id(3), "abc-3");
+}
+
+#[test]
+fn a_reconnecting_stream_gets_what_its_scopes_would_have_received_since() {
+    let mut log = Log::new(7, 100);
+    log.push(within(1, 100)); // 1
+    log.push(within(2, 200)); // 2: another container
+    log.push(within(3, 100)); // 3
+    log.push(within(100, 900)); // 4: the container itself changed
+    log.push(within(5, 100)); // 5
+    let scopes = watching(&[100]);
+    // From the start: everything in the container, and the container itself, in order.
+    assert_eq!(
+        log.since("7-0", &scopes),
+        Replay::Changes(vec![
+            (1, within(1, 100)),
+            (3, within(3, 100)),
+            (4, within(100, 900)),
+            (5, within(5, 100))
+        ])
+    );
+    // After the third: the two that followed.
+    assert_eq!(
+        log.since("7-3", &scopes),
+        Replay::Changes(vec![(4, within(100, 900)), (5, within(5, 100))])
+    );
+    // Other scopes, other events; the scopes are the ones of the new stream.
+    assert_eq!(
+        log.since("7-0", &watching(&[200])),
+        Replay::Changes(vec![(2, within(2, 200))])
+    );
+    assert_eq!(log.since("7-0", &watching(&[555])), Replay::Changes(vec![]));
+    // Nothing missed.
+    assert_eq!(log.since("7-5", &scopes), Replay::Changes(vec![]));
+    assert_eq!(log.since(" 7-5 ", &scopes), Replay::Changes(vec![]));
+}
+
+#[test]
+fn an_id_the_log_cannot_answer_for_means_resync() {
+    let mut log = Log::new(0x7, 3);
+    let scopes = watching(&[100]);
+    // An empty log answers for its own beginning only.
+    assert_eq!(log.since("7-0", &scopes), Replay::Changes(vec![]));
+    for i in 1..=5 {
+        log.push(within(i, 100));
+    }
+    // The log holds 3, 4 and 5. Whoever saw 2 gets all three; whoever saw 1 missed 2.
+    assert_eq!(
+        log.since("7-2", &scopes),
+        Replay::Changes(vec![
+            (3, within(3, 100)),
+            (4, within(4, 100)),
+            (5, within(5, 100))
+        ])
+    );
+    assert_eq!(log.since("7-1", &scopes), Replay::Resync);
+    assert_eq!(log.since("7-0", &scopes), Replay::Resync);
+    // Another start of the server, an id from the future, and things that are no ids.
+    assert_eq!(log.since("8-4", &scopes), Replay::Resync);
+    assert_eq!(log.since("7-6", &scopes), Replay::Resync);
+    for bad in ["", "7", "7-", "-4", "7-x", "zz-4", "7-4-1", "7--4"] {
+        assert_eq!(log.since(bad, &scopes), Replay::Resync, "{bad:?}");
+    }
+}
+
+#[test]
+fn an_interruption_between_then_and_now_means_resync() {
+    let mut log = Log::new(1, 100);
+    let scopes = watching(&[100]);
+    log.push(within(1, 100)); // 1
+    log.gap(); // 2
+    log.push(within(3, 100)); // 3
+    assert_eq!(log.since("1-0", &scopes), Replay::Resync);
+    assert_eq!(log.since("1-1", &scopes), Replay::Resync);
+    // Whoever saw the mark, or anything after it, is behind the interruption.
+    assert_eq!(
+        log.since("1-2", &scopes),
+        Replay::Changes(vec![(3, within(3, 100))])
+    );
+    assert_eq!(log.since("1-3", &scopes), Replay::Changes(vec![]));
+    // Also for scopes that nothing happened in: nobody knows what was missed.
+    assert_eq!(log.since("1-1", &watching(&[555])), Replay::Resync);
+}
+
+#[test]
+fn more_than_a_stream_should_be_sent_again_means_resync() {
+    let mut log = Log::new(1, LOG_SIZE);
+    let scopes = watching(&[100]);
+    for i in 0..REPLAY_MAX as u128 {
+        log.push(within(i + 1000, 100));
+        log.push(within(i + 1000, 200));
+    }
+    assert!(matches!(log.since("1-0", &scopes), Replay::Changes(v) if v.len() == REPLAY_MAX));
+    log.push(within(9999, 100));
+    assert_eq!(log.since("1-0", &scopes), Replay::Resync);
+    // From a little later it fits again.
+    assert!(matches!(log.since("1-2", &scopes), Replay::Changes(v) if v.len() == REPLAY_MAX));
+}
+
+#[test]
+fn the_log_keeps_its_size() {
+    let mut log = Log::new(1, 0);
+    log.push(within(1, 100));
+    log.push(within(2, 100));
+    // A log of one entry: the newest.
+    assert_eq!(
+        log.since("1-1", &watching(&[100])),
+        Replay::Changes(vec![(2, within(2, 100))])
+    );
+    assert_eq!(log.since("1-0", &watching(&[100])), Replay::Resync);
+}
+
+#[test]
+fn the_last_id_of_a_query_string() {
+    assert_eq!(parse_last(Some("scope=a&last=7-12&scope=b")), Some("7-12"));
+    assert_eq!(parse_last(Some("last=abc-1")), Some("abc-1"));
+    assert_eq!(parse_last(Some("scope=a")), None);
+    assert_eq!(parse_last(Some("last=")), None);
+    assert_eq!(parse_last(None), None);
+    let long = format!("last={}", "1".repeat(65));
+    assert_eq!(parse_last(Some(&long)), None);
+}
+
+#[test]
+fn the_hub_hands_out_each_event_once_either_from_the_log_or_live() {
+    let hub = crate::live::Hub::default();
+    let scopes = watching(&[100]);
+    // A first stream learns where the hub stands.
+    let first = hub.subscribe_since(None, &scopes);
+    assert!(first.replay.is_none());
+    hub.publish(within(1, 100));
+    hub.publish(within(2, 200));
+    hub.publish(within(3, 100));
+    // It comes back having seen nothing since: the two of its scope, then live from there.
+    let mut again = hub.subscribe_since(Some(&first.now), &scopes);
+    let Some(Replay::Changes(missed)) = again.replay else {
+        panic!("no replay")
+    };
+    assert_eq!(
+        missed.iter().map(|(_, c)| *c).collect::<Vec<_>>(),
+        [within(1, 100), within(3, 100)]
+    );
+    assert_eq!(again.now, hub.event_id(3));
+    assert!(again.rx.try_recv().is_err(), "nothing twice");
+    hub.publish(within(4, 100));
+    assert_eq!(
+        again.rx.try_recv(),
+        Ok(Sent::Change {
+            n: 4,
+            change: within(4, 100)
+        })
+    );
+    // An interruption reaches the open streams and marks the log.
+    hub.interrupted();
+    assert_eq!(again.rx.try_recv(), Ok(Sent::Resync { n: 5 }));
+    assert_eq!(
+        hub.subscribe_since(Some(&again.now), &scopes).replay,
+        Some(Replay::Resync)
+    );
+    let after = hub.subscribe_since(Some(&hub.event_id(5)), &scopes);
+    assert_eq!(after.replay, Some(Replay::Changes(vec![])));
+    // An id of another start of the server.
+    assert_eq!(
+        hub.subscribe_since(Some("1-1"), &scopes).replay,
+        Some(Replay::Resync)
+    );
+}

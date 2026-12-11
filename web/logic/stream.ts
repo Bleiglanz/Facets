@@ -19,13 +19,20 @@ export function scopeList(page: string[], dynamic: string[], tree: string[]): st
 /** What identifies a set of scopes: a stream is reopened when it changes. */
 export const scopeKey = (list: string[]): string => [...list].sort().join(",");
 
-/** The address of the stream for a scope key. */
-export const streamUrl = (key: string): string =>
+/** An event id as the server sends it: the start-up token of the server and a number. */
+const EVENT_ID = /^[0-9a-f]{1,16}-[0-9]{1,20}$/;
+
+/**
+ * The address of the stream for a scope key. `last` is the id of the last event the page
+ * saw: the server then sends first what these scopes would have received since.
+ */
+export const streamUrl = (key: string, last = ""): string =>
   "/events?" +
   key
     .split(",")
     .map((s) => "scope=" + s)
-    .join("&");
+    .join("&") +
+  (EVENT_ID.test(last) ? "&last=" + last : "");
 
 /** The waits after the first, second, … failed attempt in a row. */
 export const BACKOFF_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
@@ -57,7 +64,7 @@ export interface Stream {
   key: string;
   /** Failed attempts in a row. */
   failures: number;
-  /** Events may have been missed: refetch when the next stream opens. */
+  /** Events may have been missed: refetch when the next stream opens without catching up. */
   missed: boolean;
 }
 
@@ -66,7 +73,11 @@ export const initial = (): Stream => ({ phase: "idle", key: "", failures: 0, mis
 export type Input =
   /** The set of scopes wanted, as a key. */
   | { type: "scopes"; key: string }
-  | { type: "opened" }
+  /**
+   * A stream is open. `caught`: it was opened with the id of the last event seen, so the
+   * server sends what was missed, or says that it cannot.
+   */
+  | { type: "opened"; caught?: boolean }
   /** The stream reported an error; `closed` when the browser will not retry by itself. */
   | { type: "error"; closed: boolean }
   /** The answer to the check: an HTTP status, 0 when the server was not reached. */
@@ -86,7 +97,7 @@ export type Effect =
   | { do: "wait"; ms: number }
   | { do: "check" }
   | { do: "login" }
-  /** Tell the listeners that a stream is open, and that events may have been missed. */
+  /** Tell the listeners that a stream is open that does not catch up by itself. */
   | { do: "opened" }
   | { do: "resync" }
   | { do: "trouble" }
@@ -109,8 +120,12 @@ export function step(s: Stream, input: Input): [Stream, Effect[]] {
     }
     case "opened": {
       if (!live(s.phase)) return [s, []];
-      const effects: Effect[] = [{ do: "ok" }, { do: "opened" }];
-      if (s.missed) effects.push({ do: "resync" });
+      const effects: Effect[] = [{ do: "ok" }];
+      // A stream that says what it saw last is sent what happened since, also for what
+      // came on screen meanwhile. Without that, what was rendered a moment ago is fetched
+      // again, and after a gap everything on screen may be stale.
+      if (!input.caught) effects.push({ do: "opened" });
+      if (s.missed && !input.caught) effects.push({ do: "resync" });
       return [{ ...s, phase: "open", failures: 0, missed: false }, effects];
     }
     case "error": {
