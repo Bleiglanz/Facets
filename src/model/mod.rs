@@ -14,6 +14,7 @@ pub mod policy;
 pub mod refs;
 pub mod rowsql;
 pub mod search;
+pub mod searchq;
 pub mod sharing;
 pub mod tables;
 pub mod tickets;

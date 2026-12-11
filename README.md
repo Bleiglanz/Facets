@@ -19,9 +19,10 @@ live in one sidebar tree and share one data model.
   state changes, and "Make a ticket from this".
 - **Sharing** works on any space, document, table, row, channel or ticket, for users and
   groups, with the levels view, comment, edit and full access.
-- Also included: workflows with an editor for the administrator, full-text search over
-  documents, tickets and messages, a quick-open palette (`Ctrl/Cmd+K`), an activity list
-  per object, and a trash with restore.
+- Also included: workflows with an editor for the administrator, search over titles and
+  over the text of documents, tickets and messages (German and English word forms, small
+  typing errors, results while typing), a quick-open palette (`Ctrl/Cmd+K`), an activity
+  list per object, and a trash with restore.
 
 It is one Rust binary with the web assets and database migrations built in, plus
 PostgreSQL 18. Row-level security in the database enforces permissions.
@@ -142,9 +143,29 @@ really is PNG, JPEG, GIF or WebP is shown inline, whatever type the upload claim
 - Message content is a closed set of nodes and marks, validated and rendered by the
   server.
 
+### Search
+
+Titles are found by trigrams (`pg_trgm`): a part of a title, its first letters while
+typing, or a word with a wrong letter. Text is found by PostgreSQL full-text search in the
+German and the English analysis at once, because content is mixed: "Rechnung" finds
+"Rechnungen", "invoice" finds "invoices", "Häuser" finds "Haus". Title matches stand
+before text matches. Inputs shorter than three characters match the start of titles only.
+
+The operators behind this are not leakproof, so PostgreSQL will not use an index for them
+through row level security. The two candidate functions `search_titles` and `search_text`
+(`sql/04_search.sql`) therefore run as the schema owner, use the indexes, and apply the
+rule of the read policy themselves; they return ids and a rank only, and everything shown
+is read through row level security as everywhere else.
+
+`cargo test --test search_perf -- --ignored --nocapture` generates 50,000 documents and
+measures palette queries (it takes several minutes and is not part of `scripts/verify.sh`).
+
 ## Requirements
 
-- PostgreSQL 18.
+- PostgreSQL 18 with the `pg_trgm` extension available (it is part of the standard
+  distribution and of the official container image). The migration creates it as the
+  database owner; where that is refused, create it once as a superuser:
+  `create extension pg_trgm schema facets;`.
 - Docker with Compose, or the release binary and a systemd host.
 - Building from source needs Rust (stable, edition 2024) and Node.js 22 or later.
 

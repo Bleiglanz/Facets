@@ -1457,6 +1457,94 @@ do $$ begin
          is not null, 'partitions ahead';
 end $$;
 
+-- ---------------------------------------------------------------------------
+-- 04_search.sql
+-- ---------------------------------------------------------------------------
+
+-- 49. Search: word forms in German and English, titles by trigram, and the candidate
+-- functions under the caller's rights.
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  home uuid := (select home from ctx);
+  priv uuid;
+  d    uuid;
+begin
+  -- A space of its own that only the master reads.
+  priv := space_create('Search private', home);
+  perform acl_override(priv);
+  perform acl_set_inherits(priv, false);
+  perform pg_temp.put('s_open', document_create(home, 'Jahresabschluss', 'Die Rechnungen sind bezahlt. All invoices were paid.'));
+  perform pg_temp.put('s_priv', document_create(priv, 'Jahresplanung', 'Geheime Rechnungen.'));
+  d := document_create(home, 'Jahresbericht', 'Alte Rechnungen.');
+  perform pg_temp.put('s_gone', d);
+  perform object_delete(d);
+
+  -- The text columns hold both analyses, and the old indexes are replaced.
+  assert (select fts @@ to_tsquery('german', 'rechnung') and fts @@ to_tsquery('english', 'invoic')
+          from document where object_id = pg_temp.g('s_open')), 'both languages are in fts';
+  assert (select count(*) from pg_indexes
+          where schemaname = current_schema() and indexname in ('document_fts', 'ticket_fts', 'message_fts')
+            and indexdef like '%(fts)%') = 3, 'the three text indexes are on fts';
+  assert exists (select 1 from pg_indexes where schemaname = current_schema() and indexname = 'object_title_trgm'),
+    'no trigram index on titles';
+  -- Every message partition has the column (it is defined on the parent).
+  assert not exists (
+    select 1 from pg_inherits i
+    where i.inhparent = 'message'::regclass
+      and not exists (select 1 from pg_attribute a
+                      where a.attrelid = i.inhrelid and a.attname = 'fts' and not a.attisdropped)),
+    'a message partition without fts';
+  assert search_query('Häuser') @@ to_tsvector('german', 'Das Haus'), 'umlaut form and base word';
+end $$;
+
+-- The master finds the open and the private document; never the deleted one.
+do $$
+declare
+  kinds text[] := array['document'];
+begin
+  assert (select array_agg(id order by id) from search_text('Rechnung', kinds, 50))
+         = (select array_agg(x order by x) from unnest(array[pg_temp.g('s_open'), pg_temp.g('s_priv')]) x),
+    'text: plural by singular, without the deleted document';
+  assert (select count(*) from search_text('invoice', kinds, 50)) = 1, 'English plural by singular';
+  assert (select count(*) from search_text('Rechnung', array['ticket'], 50)) = 0, 'the kinds asked for only';
+  assert (select array_agg(id order by id) from search_titles('Jahres', kinds, 50))
+         = (select array_agg(x order by x) from unnest(array[pg_temp.g('s_open'), pg_temp.g('s_priv')]) x),
+    'titles: a part of the title, without the deleted document';
+  assert (select id from search_titles('Jahresabschluss', kinds, 1)) = pg_temp.g('s_open'), 'the title itself first';
+  assert (select score from search_titles('Jahresabschluss', kinds, 1)) >= 4, 'an exact title scores 4 or more';
+  assert exists (select 1 from search_titles('Jahresabschluz', kinds, 50) where id = pg_temp.g('s_open')),
+    'one wrong letter';
+  assert (select count(*) from search_titles('ah', kinds, 50)) = 0, 'two characters match the start only';
+  assert (select count(*) from search_titles('Ja', kinds, 50)) = 2, 'two characters at the start';
+  assert (select count(*) from search_titles('%', kinds, 50)) = 0, 'a percent sign is a character';
+  assert (select count(*) from search_titles('', kinds, 50)) = 0, 'nothing for nothing';
+  assert (select count(*) from search_text('', kinds, 50)) = 0, 'nothing for nothing';
+  assert (select count(*) from search_text('a & | ! ( <-> ) :* "', kinds, 50)) = 0, 'query syntax is text';
+end $$;
+
+-- Bob reads Home, not the private space: the functions apply his rights themselves.
+set local role app_user;
+select set_config('app.principal', (select bob from ctx2)::text, true);
+do $$
+declare
+  kinds text[] := array['document'];
+begin
+  assert (select array_agg(id) from search_text('Rechnung', kinds, 50)) = array[pg_temp.g('s_open')],
+    'text search must not return what the caller cannot read';
+  assert (select array_agg(id) from search_titles('Jahres', kinds, 50)) = array[pg_temp.g('s_open')],
+    'title search must not return what the caller cannot read';
+  assert (select count(*) from search_titles('Jahresplanung', kinds, 50)) = 0, 'not by the exact title either';
+  assert (select count(*) from search_titles('Jahresplanumg', kinds, 50)) = 0, 'nor by a close one';
+end $$;
+select set_config('app.principal', '', true);
+do $$
+begin
+  assert (select count(*) from search_titles('Jahres', array['document'], 50)) = 0, 'no principal, nothing found';
+  assert (select count(*) from search_text('Rechnung', array['document'], 50)) = 0, 'no principal, nothing found';
+end $$;
+
 reset role;
 select 'all checks passed' as result;
 rollback;
