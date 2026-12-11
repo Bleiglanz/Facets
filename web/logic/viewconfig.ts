@@ -27,6 +27,8 @@ export interface ViewColumn {
   name: string;
   kind: string;
   file?: boolean;
+  /** A relation or file column whose cells hold several targets. */
+  multi?: boolean;
   primary?: boolean;
 }
 
@@ -36,12 +38,17 @@ export const AGGREGATES: [string, string][] = [["count", "Count"], ["sum", "Sum"
 /** The value of a select as a key: a column id, a named key, or none. */
 export const parseKey = (v: string): Key | null => (v === "" ? null : /^\d+$/.test(v) ? Number(v) : (v as Key));
 
-/** What a board can be grouped by: the state first, then text, checkbox and relation columns. */
+/** A column a card stands in one column of the board for: one value per row. */
+const groups = (c: ViewColumn) => c.kind === "text" || c.kind === "boolean" || c.kind === "choice" || (c.kind === "relation" && !c.multi);
+
+/**
+ * What a board can be grouped by: the state first, then select columns (what a board is
+ * usually for), then text, checkbox and single-relation columns.
+ */
 export function groupable(columns: ViewColumn[], hasStates: boolean): { key: Key; name: string }[] {
   const out: { key: Key; name: string }[] = hasStates ? [{ key: "state", name: "State" }] : [];
-  for (const c of columns) {
-    if (!c.file && !c.primary && (c.kind === "text" || c.kind === "boolean" || c.kind === "relation")) out.push({ key: c.id, name: c.name });
-  }
+  const fit = columns.filter((c) => !c.primary && groups(c));
+  for (const c of [...fit.filter((c) => c.kind === "choice"), ...fit.filter((c) => c.kind !== "choice")]) out.push({ key: c.id, name: c.name });
   return out;
 }
 
@@ -52,7 +59,8 @@ export const numberColumns = (columns: ViewColumn[]) => columns.filter((c) => c.
 /** What a chart can be drawn by. */
 export function chartKeys(columns: ViewColumn[], hasStates: boolean): { key: Key; name: string }[] {
   const out: { key: Key; name: string }[] = hasStates ? [{ key: "state", name: "State" }] : [];
-  for (const c of columns) if (c.kind !== "richtext" && !c.file) out.push({ key: c.id, name: c.name });
+  // One value per row on an axis: no rich text, no files, no relation with several targets.
+  for (const c of columns) if (c.kind !== "richtext" && c.kind !== "file" && !c.file && !c.multi) out.push({ key: c.id, name: c.name });
   out.push({ key: "created_by", name: "Created by" }, { key: "created_at", name: "Created on" });
   return out;
 }

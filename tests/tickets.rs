@@ -278,26 +278,94 @@ async fn fields_come_from_the_catalog_and_the_assignee_is_an_edge() {
     .await;
     assert_eq!(s, 422);
 
-    // Title, priority and due date are cells like any other; the priority is one of four.
+    // The priority is a select column with four options, each with its colour; a new
+    // ticket has "normal".
+    let options = schema["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == priority)
+        .unwrap()["choices"]
+        .clone();
+    assert_eq!(
+        options
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| (o["label"].as_str().unwrap(), o["color"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("low", "gray"),
+            ("normal", "blue"),
+            ("high", "amber"),
+            ("urgent", "red")
+        ]
+    );
+    let option = |label: &str| {
+        options
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["label"] == label)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let (_, fresh) = api_get(app, &w.ada, &one).await;
+    assert_eq!(fresh["cells"][priority.to_string()], option("normal"));
+
+    // Title, priority and due date are cells like any other.
     let (s, row) = api_send(app, &w.ada, Method::PATCH, &one, json!({
-        title.to_string(): "Order twelve chairs", priority.to_string(): "urgent", due.to_string(): "2027-01-15",
+        title.to_string(): "Order twelve chairs", priority.to_string(): option("urgent"), due.to_string(): "2027-01-15",
     })).await;
     assert_eq!(s, 200, "{row}");
     assert_eq!(row["cells"][title.to_string()], "Order twelve chairs");
-    assert_eq!(row["cells"][priority.to_string()], "urgent");
+    assert_eq!(row["cells"][priority.to_string()], option("urgent"));
     assert_eq!(row["meta"]["number"], t["number"]);
-    assert_eq!(
-        api_send(
-            app,
-            &w.ada,
-            Method::PATCH,
-            &one,
-            json!({priority.to_string(): "whenever"})
-        )
-        .await
-        .0,
-        422
+    // Not by its name, and not an option that does not exist.
+    for (bad, status) in [(json!("urgent"), 400), (json!(999_999), 422)] {
+        assert_eq!(
+            api_send(
+                app,
+                &w.ada,
+                Method::PATCH,
+                &one,
+                json!({priority.to_string(): bad})
+            )
+            .await
+            .0,
+            status,
+            "{bad}"
+        );
+    }
+    // The page and the card show it as a chip in the option's colour.
+    let (_, page) = get_text(app, &w.ada, &format!("/k/{id}")).await;
+    assert!(
+        page.contains("data-color=\"red\"") && page.contains("urgent"),
+        "{page}"
     );
+    // Ordinary people do not change the options of the ticket facet either.
+    for (method, url, body) in [
+        (
+            Method::POST,
+            format!("/api/columns/{priority}/choices"),
+            json!({"label": "whenever"}),
+        ),
+        (
+            Method::PATCH,
+            format!("/api/choices/{}", option("low")),
+            json!({"label": "lowest", "color": "gray"}),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/choices/{}", option("low")),
+            json!(null),
+        ),
+    ] {
+        let (s, _) = api_send(app, &w.ada, method.clone(), &url, body).await;
+        // Not a column of a table the caller may change: not found, or refused.
+        assert!(s == 403 || s == 404 || s == 422, "{method} {url}: {s}");
+    }
 
     // The assignee is a person: offered by the lookup, stored as a relation, kept as an edge.
     let (_, people) = api_get(
@@ -317,18 +385,37 @@ async fn fields_come_from_the_catalog_and_the_assignee_is_an_edge() {
     )
     .await;
     assert_eq!(s, 200, "{row}");
-    assert_eq!(row["relations"][assignee.to_string()]["title"], "bob");
-    let mut owner = app.owner().await;
-    let edges: i64 = sqlx::query_scalar(
-        "select count(*) from edge where src = $1 and dst = $2 and src_column = $3",
+    assert_eq!(
+        row["relations"][assignee.to_string()],
+        json!([{"id": w.bob_id, "title": "bob", "access": true}])
+    );
+    // A ticket has one assignee.
+    let (s, body) = api_send(
+        app,
+        &w.ada,
+        Method::PATCH,
+        &one,
+        json!({assignee.to_string(): [w.bob_id, w.ada_id]}),
     )
-    .bind(id)
-    .bind(w.bob_id)
-    .bind(assignee as i32)
-    .fetch_one(&mut owner)
-    .await
-    .unwrap();
-    assert_eq!(edges, 1, "the assignee edge exists");
+    .await;
+    assert_eq!(s, 422, "{body}");
+    assert!(
+        body.to_string().contains("Assignee holds one link"),
+        "{body}"
+    );
+    let mut owner = app.owner().await;
+    let edges: Vec<(Uuid, String)> =
+        sqlx::query_as("select dst, kind from edge where src = $1 and src_column = $2")
+            .bind(id)
+            .bind(assignee as i32)
+            .fetch_all(&mut owner)
+            .await
+            .unwrap();
+    assert_eq!(
+        edges,
+        vec![(w.bob_id, "relation".to_string())],
+        "the assignee is an edge of the ticket, and the only one of that column"
+    );
     // The assignee is told, the one who assigned is not.
     let told: Vec<(Uuid, String)> =
         sqlx::query_as("select principal_id, kind from notification where object_id = $1")
@@ -381,11 +468,38 @@ async fn fields_come_from_the_catalog_and_the_assignee_is_an_edge() {
             &w.bob,
             Method::PATCH,
             &one,
-            json!({priority.to_string(): "low"})
+            json!({priority.to_string(): option("low")})
         )
         .await
         .0,
         403
+    );
+    // Taking the assignee away empties "My tickets" again; setting it back fills it.
+    let (s, row) = api_send(
+        app,
+        &w.ada,
+        Method::PATCH,
+        &one,
+        json!({assignee.to_string(): []}),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(row["relations"][assignee.to_string()], json!([]));
+    let (_, mine) = get_text(app, &w.bob, "/my/tickets").await;
+    assert!(mine.contains("Nothing is assigned to you"), "{mine}");
+    let (s, _) = api_send(
+        app,
+        &w.ada,
+        Method::PATCH,
+        &one,
+        json!({assignee.to_string(): [w.bob_id]}),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let (_, mine) = get_text(app, &w.bob, "/my/tickets").await;
+    assert!(
+        mine.contains("Order twelve chairs") && mine.contains("urgent"),
+        "{mine}"
     );
 
     // Rights: the grid of another space does not list it; a stranger sees nothing at all.

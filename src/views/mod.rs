@@ -105,6 +105,20 @@ pub fn group_avatar(id: Uuid, name: &str) -> Markup {
 }
 
 /// A workflow state badge. `category` is open, active or done.
+/// The colour of an option as a value of `data-color`: one of the known ones, else gray.
+pub fn choice_color(color: &str) -> &'static str {
+    crate::model::rowsql::CHOICE_COLORS
+        .iter()
+        .find(|c| **c == color)
+        .copied()
+        .unwrap_or("gray")
+}
+
+/// An option of a choice column as a chip in its colour.
+pub fn choice_chip(label: &str, color: &str) -> Markup {
+    html! { span class="chip chip--tag" data-color=(choice_color(color)) { (label) } }
+}
+
 pub fn state_badge(name: &str, category: &str) -> Markup {
     html! { span class={"badge badge--" (category)} { (name) } }
 }

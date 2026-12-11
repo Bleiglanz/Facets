@@ -103,10 +103,13 @@ async function seed(browser: Browser) {
     ["Migrate the old wiki", "in progress", ada, "urgent", -1], ["Order the launch banners", "closed", bob, "low", -6],
     ["Collect pilot feedback", null, bob, "normal", 9], ["Review the price list", "on hold", ada, "normal", 6],
   ];
+  // The priority is a select column: a cell holds the id of one of its options.
+  const options: { id: number; label: string }[] = tschema.columns.find((c: { name: string }) => c.name === "Priority").choices;
+  const option = (label: string) => options.find((o) => o.label === label)!.id;
   let firstTicket = "";
   for (const [title, state, who, priority, due] of tickets) {
     const k = await (await post(a.page, "/ui/tickets", { container: space, title })).json();
-    await send(a.page, "PATCH", `/api/tables/${space}/rows/${k.id}`, { [tcol("Assignee")]: who, [tcol("Priority")]: priority, [tcol("Due")]: day(due) });
+    await send(a.page, "PATCH", `/api/tables/${space}/rows/${k.id}`, { [tcol("Assignee")]: who, [tcol("Priority")]: option(priority), [tcol("Due")]: day(due) });
     if (state) {
       await post(a.page, `/ui/nodes/${k.id}/state`, { state: "in progress" });
       if (state !== "in progress") await post(a.page, `/ui/nodes/${k.id}/state`, { state });

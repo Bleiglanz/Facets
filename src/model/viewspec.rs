@@ -89,16 +89,41 @@ fn present(m: &Map<String, Value>, name: &str) -> Option<Value> {
     m.get(name).filter(|v| !v.is_null()).cloned()
 }
 
-/// A scalar a filter can compare with.
-fn scalar(v: Option<&Value>, what: &str) -> AppResult<Option<Value>> {
+/// A scalar a filter can compare with; for a relation or file column, a list of ids.
+fn scalar(v: Option<&Value>, list: bool, what: &str) -> AppResult<Option<Value>> {
     match v {
         None | Some(Value::Null) => Ok(None),
         Some(v @ (Value::String(_) | Value::Number(_) | Value::Bool(_))) => Ok(Some(v.clone())),
+        Some(Value::Array(a)) if list => {
+            // Stored the way it is read: without duplicates, as a list.
+            let ids = tables::id_list(&Value::Array(a.clone()))
+                .map_err(|_| bad(format!("{what}: the value must be a list of ids")))?;
+            Ok(Some(json!(ids)))
+        }
         Some(_) => Err(bad(format!(
             "{what}: the value must be text, a number or true/false"
         ))),
     }
 }
+
+/// What a board can be grouped by: the state, or a text, checkbox or choice column, or a
+/// relation that holds one target.
+fn groupable(table: &Table, k: Key) -> AppResult<bool> {
+    Ok(match k {
+        Key::State => true,
+        Key::Col(id) => {
+            let c = table.column(id)?;
+            match c.kind.as_str() {
+                "text" | "boolean" | "choice" => true,
+                "relation" => !c.multi,
+                _ => false,
+            }
+        }
+        _ => false,
+    })
+}
+
+const GROUP_BY: &str = "group by: the state, or a text, checkbox, select or single-relation column";
 
 /// Validates a specification against the catalog of `table`.
 pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
@@ -124,8 +149,9 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
                 "a filter: \"{op}\" is not an operator for {kind} columns"
             )));
         }
-        let value = scalar(f.get("value"), "a filter")?;
-        let value2 = scalar(f.get("value2"), "a filter")?;
+        let is_list = matches!(kind, "relation" | "file");
+        let value = scalar(f.get("value"), is_list, "a filter")?;
+        let value2 = scalar(f.get("value2"), false, "a filter")?;
         // The values must be of the column's kind (a number for a number, a date for a date).
         let value_kind = if kind == "state" { "text" } else { kind };
         for v in [&value, &value2].into_iter().flatten() {
@@ -135,6 +161,29 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
         if op == "between" && (value.is_none() || value2.is_none()) {
             return Err(bad("a filter: \"between\" needs two values"));
         }
+        // An option that was removed since the filter was saved matches nothing; one of
+        // another column is a mistake.
+        if kind == "choice"
+            && let (Key::Col(id), Some(v)) = (k, &value)
+        {
+            let c = table.column(id)?;
+            let chosen = tables::value_text("choice", v).ok().flatten();
+            if !c.choices.iter().any(|ch| Some(ch.id.to_string()) == chosen) {
+                return Err(bad(format!(
+                    "a filter: the value is not an option of {}",
+                    c.name
+                )));
+            }
+        }
+        // Only the columns of a chart or a grouping are limited to one value; a filter on a
+        // relation takes a list, and a single id is stored as a list of one.
+        let value = match (is_list, value) {
+            (true, Some(v @ Value::String(_))) => Some(json!(
+                tables::id_list(&v)
+                    .map_err(|_| bad("a filter: the value must be a list of ids"))?
+            )),
+            (_, v) => v,
+        };
         let label = match f.get("label") {
             None | Some(Value::Null) => None,
             Some(Value::String(l)) if l.chars().count() <= 200 => Some(l.clone()),
@@ -167,18 +216,8 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
 
     if let Some(g) = present(m, "group_by") {
         let k = key(table, &g, "group by")?;
-        let ok = match k {
-            Key::State => true,
-            Key::Col(id) => {
-                let c = table.column(id)?;
-                matches!(c.kind.as_str(), "text" | "boolean" | "relation") && !c.file
-            }
-            _ => false,
-        };
-        if !ok {
-            return Err(bad(
-                "group by: the state, or a text, checkbox or relation column",
-            ));
+        if !groupable(table, k)? {
+            return Err(bad(GROUP_BY));
         }
         spec.group_by = Some(k);
     }
@@ -205,10 +244,8 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
         if x.is_none() && kind != "number" {
             return Err(bad("the chart needs a column for x"));
         }
-        if let Some(Key::Col(id)) = x
-            && table.column(id)?.kind == "richtext"
-        {
-            return Err(bad("the chart's x cannot be a rich-text column"));
+        if let Some(Key::Col(id)) = x {
+            axis(table.column(id)?, "x")?;
         }
         let (agg, y) = match present(c, "y") {
             None => ("count".to_string(), None),
@@ -238,10 +275,8 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
         let series = match present(c, "series") {
             Some(s) => {
                 let k = key(table, &s, "the chart's series")?;
-                if let Key::Col(id) = k
-                    && table.column(id)?.kind == "richtext"
-                {
-                    return Err(bad("the chart's series cannot be a rich-text column"));
+                if let Key::Col(id) = k {
+                    axis(table.column(id)?, "series")?;
                 }
                 Some(k)
             }
@@ -260,6 +295,21 @@ pub fn validate(table: &Table, raw: &Value) -> AppResult<Spec> {
         });
     }
     Ok(spec)
+}
+
+/// A chart counts each row once, so an axis has one value per row: no rich text, no file
+/// lists, no relation that holds several targets.
+fn axis(c: &tables::Column, what: &str) -> AppResult<()> {
+    match c.kind.as_str() {
+        "richtext" => Err(bad(format!(
+            "the chart's {what} cannot be a rich-text column"
+        ))),
+        "file" => Err(bad(format!("the chart's {what} cannot be a file column"))),
+        "relation" if c.multi => Err(bad(format!(
+            "the chart's {what} cannot be a relation with several values"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 impl Spec {
@@ -331,6 +381,7 @@ impl Spec {
             q: None,
             cap: Some(MANY),
             moves: false,
+            manual: false,
         }
     }
 }
@@ -371,8 +422,14 @@ pub fn starting_config(table: &Table, renderer: &str) -> Value {
         table
             .columns
             .iter()
-            .find(|c| {
-                matches!(c.kind.as_str(), "text" | "boolean" | "relation") && !c.primary && !c.file
+            // A select column is what a board is made for; then the others that can group.
+            .find(|c| c.kind == "choice")
+            .or_else(|| {
+                table.columns.iter().find(|c| {
+                    !c.primary
+                        && (matches!(c.kind.as_str(), "text" | "boolean")
+                            || (c.kind == "relation" && !c.multi))
+                })
             })
             .map(|c| json!(c.id))
     };
@@ -401,6 +458,9 @@ pub struct Group {
     pub label: String,
     /// For states: open, active or done.
     pub category: Option<String>,
+    /// For the options of a choice column: their colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 /// The columns of a board: every value a card can be dragged to.
@@ -415,6 +475,7 @@ pub(crate) fn groups(
         key,
         label,
         category: None,
+        color: None,
     };
     match by {
         Key::State => {
@@ -432,6 +493,7 @@ pub(crate) fn groups(
                             .get("category")
                             .and_then(Value::as_str)
                             .map(str::to_string),
+                        color: None,
                     });
                 }
             }
@@ -447,9 +509,26 @@ pub(crate) fn groups(
                     g.push(plain(Some("false".into()), "No".into()));
                     return Ok(g);
                 }
+                "choice" => {
+                    // Every option is a column of the board, in the options' order.
+                    g.push(plain(None, format!("No {}", c.name.to_lowercase())));
+                    g.extend(c.choices.iter().map(|ch| Group {
+                        key: Some(ch.id.to_string()),
+                        label: ch.label.clone(),
+                        category: None,
+                        color: Some(ch.color.clone()),
+                    }));
+                    return Ok(g);
+                }
                 "relation" => {
                     for r in rows {
-                        let Some(v) = r.relations.get(&field).filter(|v| !v.is_null()) else {
+                        // A single-valued relation: its one target.
+                        let Some(v) = r
+                            .relations
+                            .get(&field)
+                            .and_then(Value::as_array)
+                            .and_then(|a| a.first())
+                        else {
                             continue;
                         };
                         let Some(id) = v.get("id").and_then(Value::as_str) else {
@@ -470,14 +549,10 @@ pub(crate) fn groups(
                     g.sort_by_key(|x| x.label.to_lowercase());
                 }
                 _ => {
-                    for choice in &c.choices {
-                        g.push(plain(Some(choice.clone()), choice.clone()));
-                    }
                     let mut seen: Vec<String> = Vec::new();
                     for r in rows {
                         if let Some(v) = r.cells.get(&field).and_then(Value::as_str)
                             && !v.is_empty()
-                            && !c.choices.iter().any(|x| x == v)
                             && !seen.iter().any(|x| x == v)
                         {
                             seen.push(v.to_string());
@@ -487,14 +562,10 @@ pub(crate) fn groups(
                     g.extend(seen.into_iter().map(|v| plain(Some(v.clone()), v)));
                 }
             }
-            if c.choices.is_empty() {
-                g.insert(0, plain(None, format!("No {}", c.name.to_lowercase())));
-            }
+            g.insert(0, plain(None, format!("No {}", c.name.to_lowercase())));
             Ok(g)
         }
-        _ => Err(bad(
-            "group by: the state, or a text, checkbox or relation column",
-        )),
+        _ => Err(bad(GROUP_BY)),
     }
 }
 
@@ -512,19 +583,21 @@ fn label_expr(table: &Table, k: Key) -> AppResult<(String, String)> {
         ),
         Key::Col(id) => {
             let c = table.column(id)?;
+            if c.is_list() {
+                // The title of the one target. Unreadable targets are one group, without a
+                // name.
+                let e = format!(
+                    "(select coalesce(ot.title, 'No access')
+                      from edge e left join object ot on ot.id = e.dst and ot.deleted_at is null
+                      where e.src = r.object_id and e.src_column = {} and e.kind = 'relation'
+                      order by e.position limit 1)",
+                    c.id
+                );
+                return Ok((e, "1".into()));
+            }
             let col = format!("r.{}", ident(&c.pg_name)?);
             let e = match c.kind.as_str() {
-                "relation" => match (&c.target_table, &c.target_primary) {
-                    // Unreadable targets are one group, without a name.
-                    (Some(tt), Some(p)) => format!(
-                        "case when {col} is null then null else coalesce(
-                                   (select t.{} from {} t join object ot on ot.id = t.object_id
-                                    where t.object_id = {col} and ot.deleted_at is null), 'No access') end",
-                        ident(p)?,
-                        ident(tt)?
-                    ),
-                    _ => format!("{col}::text"),
-                },
+                "choice" => format!("(select ch.label from column_choice ch where ch.id = {col})"),
                 "boolean" => format!("case when coalesce({col}, false) then 'Yes' else 'No' end"),
                 "timestamp" => format!("to_char({col} at time zone 'UTC', 'YYYY-MM-DD')"),
                 "text" => format!("nullif({col}, '')"),
@@ -532,6 +605,10 @@ fn label_expr(table: &Table, k: Key) -> AppResult<(String, String)> {
             };
             let order = match c.kind.as_str() {
                 "integer" | "numeric" => format!("min({col})"),
+                // In the order of the options.
+                "choice" => {
+                    format!("min((select ch.position from column_choice ch where ch.id = {col}))")
+                }
                 _ => "1".into(),
             };
             (e, order)
@@ -651,8 +728,8 @@ pub(crate) fn chart_sql(table: &Table, spec: &Spec) -> AppResult<Option<ChartSql
     };
     Ok(Some(ChartSql {
         text: format!(
-            "select {xe} as x, {se} as s, {agg} as y, {xo} as xo, {so} as so {from}
-         group by 1, 2 order by xo nulls last, x nulls last, so nulls last, s nulls last limit 2000"
+            "{CHART_HEAD}select {xe} as x, {se} as s, {agg} as y, {xo} as xo, {so} as so {from}
+         group by 1, 2 order by xo nulls last, x nulls last, so nulls last, s nulls last limit 2000{CHART_TAIL}"
         ),
         params,
         y_name,
@@ -660,14 +737,33 @@ pub(crate) fn chart_sql(table: &Table, spec: &Spec) -> AppResult<Option<ChartSql
     }))
 }
 
+/// Around a chart's aggregate: `sr` numbers the series in their own order (options by
+/// position, else by name), which the order of the rows, by x first, cannot say.
+pub(crate) const CHART_HEAD: &str = "select a.x, a.s, a.y, \
+     dense_rank() over (order by a.so nulls last, a.s nulls last) as sr from (";
+pub(crate) const CHART_TAIL: &str =
+    ") a order by a.xo nulls last, a.x nulls last, a.so nulls last, a.s nulls last";
+
 /// One `(x, series, y)` row of a chart's aggregate.
 pub(crate) type ChartRow = (Option<String>, Option<String>, Option<f64>);
 
 /// Arranges the aggregate rows as labels and one data list per series, in the order the
 /// rows arrive. Rows without a value are "(empty)".
+#[cfg(test)]
 pub(crate) fn chart_data(chart: &Chart, y_name: &str, rows: Vec<ChartRow>) -> Value {
+    chart_data_in(chart, y_name, rows, Vec::new())
+}
+
+/// As [`chart_data`], with the series in the order given (`sr` of the chart's query);
+/// a series that is not named there follows in the order the rows arrive.
+pub(crate) fn chart_data_in(
+    chart: &Chart,
+    y_name: &str,
+    rows: Vec<ChartRow>,
+    order: Vec<Option<String>>,
+) -> Value {
     let mut labels: Vec<Option<String>> = Vec::new();
-    let mut names: Vec<Option<String>> = Vec::new();
+    let mut names: Vec<Option<String>> = order;
     let mut cells: Vec<(usize, usize, Option<f64>)> = Vec::new();
     for (x, s, y) in rows {
         let xi = labels.iter().position(|l| *l == x).unwrap_or_else(|| {
@@ -706,6 +802,47 @@ pub(crate) fn chart_data(chart: &Chart, y_name: &str, rows: Vec<ChartRow>) -> Va
         "series": series,
         "y": y_name,
     })
+}
+
+/// Adds the option colours of a chart drawn by a choice column: `colors` beside `labels`
+/// when x is one, a `color` in each series when the series is one. A label that is no
+/// option (the empty group) has none.
+pub(crate) fn with_colors(table: &Table, chart: &Chart, mut data: Value) -> Value {
+    let colors_of = |k: Option<Key>| -> Option<Vec<(String, String)>> {
+        let Some(Key::Col(id)) = k else { return None };
+        let c = table.columns.iter().find(|c| c.id == id)?;
+        (c.kind == "choice").then(|| {
+            c.choices
+                .iter()
+                .map(|ch| (ch.label.clone(), ch.color.clone()))
+                .collect()
+        })
+    };
+    let pick = |options: &[(String, String)], label: Option<&str>| -> Value {
+        options
+            .iter()
+            .find(|(l, _)| Some(l.as_str()) == label)
+            .map(|(_, c)| json!(c))
+            .unwrap_or(Value::Null)
+    };
+    if let Some(options) = colors_of(chart.x) {
+        let colors: Vec<Value> = data["labels"]
+            .as_array()
+            .map(|a| a.iter().map(|l| pick(&options, l.as_str())).collect())
+            .unwrap_or_default();
+        data["colors"] = Value::Array(colors);
+    }
+    if let Some(options) = colors_of(chart.series)
+        && let Some(series) = data["series"].as_array_mut()
+    {
+        for s in series {
+            let c = pick(&options, s["name"].as_str());
+            if !c.is_null() {
+                s["color"] = c;
+            }
+        }
+    }
+    data
 }
 
 /// The largest specification accepted, as JSON text.

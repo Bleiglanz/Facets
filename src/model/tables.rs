@@ -54,12 +54,7 @@ pub async fn tickets_of(conn: &mut PgConnection, space: Uuid) -> AppResult<Optio
     let Some((name, container_id, facet_id, pg_table, rights)) = row else {
         return Ok(None);
     };
-    let mut columns = columns(conn, facet_id).await?;
-    for c in &mut columns {
-        if c.pg_name == "priority" {
-            c.choices = PRIORITIES.iter().map(|p| p.to_string()).collect();
-        }
-    }
+    let columns = columns(conn, facet_id).await?;
     Ok(Some(Table {
         id: space,
         name,
@@ -79,12 +74,7 @@ pub async fn tickets_unscoped(conn: &mut PgConnection, space: Uuid) -> AppResult
         sqlx::query_as("select id, pg_table from facet_def where name = 'ticket'")
             .fetch_one(&mut *conn)
             .await?;
-    let mut columns = columns(conn, facet_id).await?;
-    for c in &mut columns {
-        if c.pg_name == "priority" {
-            c.choices = PRIORITIES.iter().map(|p| p.to_string()).collect();
-        }
-    }
+    let columns = columns(conn, facet_id).await?;
     Ok(Table {
         id: space,
         name: String::new(),
@@ -105,8 +95,8 @@ pub async fn source(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Table
     }
 }
 
-/// id, name, pg_name, kind, target facet, target table, target table name, file, people,
-/// the target facet's table and its primary column.
+/// id, name, pg_name, kind, target facet, target table, target table name, multi, people,
+/// title role.
 type ColumnRow = (
     i32,
     String,
@@ -117,19 +107,15 @@ type ColumnRow = (
     Option<String>,
     bool,
     bool,
-    Option<String>,
-    Option<String>,
+    bool,
 );
 
 pub async fn columns(conn: &mut PgConnection, facet_id: i32) -> AppResult<Vec<Column>> {
     let rows: Vec<ColumnRow> = sqlx::query_as(
         "select c.id, c.name, c.pg_name, c.kind, c.target_facet, tf.owner_object, td.name,
-                    coalesce(c.target_facet = facet('file'), false),
+                    c.multi,
                     coalesce(c.target_facet = facet('principal'), false),
-                    tf.pg_table,
-                    (select tc.pg_name from column_def tc
-                     where tc.facet_id = c.target_facet and tc.kind = 'text' and tc.dropped_at is null
-                     order by tc.id limit 1)
+                    coalesce(c.role = 'title', false)
              from column_def c
              left join facet_def tf on tf.id = c.target_facet
              left join datatable td on td.object_id = tf.owner_object
@@ -137,9 +123,17 @@ pub async fn columns(conn: &mut PgConnection, facet_id: i32) -> AppResult<Vec<Co
              order by c.id",
     )
     .bind(facet_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let options: Vec<(i32, i32, String, String)> = sqlx::query_as(
+        "select ch.column_id, ch.id, ch.label, ch.color
+         from column_choice ch join column_def c on c.id = ch.column_id
+         where c.facet_id = $1 and c.dropped_at is null
+         order by ch.position, ch.id",
+    )
+    .bind(facet_id)
     .fetch_all(conn)
     .await?;
-    let primary = rows.iter().find(|r| r.3 == "text").map(|r| r.0);
     Ok(rows
         .into_iter()
         .map(
@@ -151,30 +145,38 @@ pub async fn columns(conn: &mut PgConnection, facet_id: i32) -> AppResult<Vec<Co
                 target_facet,
                 target,
                 target_name,
-                file,
+                multi,
                 people,
-                target_table,
-                target_primary,
-            )| Column {
-                file,
-                people,
-                choices: Vec::new(),
-                primary: Some(id) == primary,
-                id,
-                name,
-                pg_name,
-                kind,
-                target,
-                target_name,
-                target_facet,
-                target_table,
-                target_primary,
+                primary,
+            )| {
+                Column {
+                    file: kind == "file",
+                    people,
+                    multi,
+                    choices: options
+                        .iter()
+                        .filter(|o| o.0 == id)
+                        .map(|(_, id, label, color)| Choice {
+                            id: *id,
+                            label: label.clone(),
+                            color: color.clone(),
+                        })
+                        .collect(),
+                    primary,
+                    id,
+                    name,
+                    pg_name,
+                    kind,
+                    target,
+                    target_name,
+                    target_facet,
+                }
             },
         )
         .collect())
 }
 
-/// The facet table, its primary column and the table id of a row's table.
+/// The table id of a row's table.
 pub async fn table_of_row(conn: &mut PgConnection, row: Uuid) -> AppResult<Option<Uuid>> {
     Ok(sqlx::query_scalar(
         "select f.owner_object from object o join facet_def f on f.id = o.facet_id
@@ -189,25 +191,6 @@ pub async fn table_of_row(conn: &mut PgConnection, row: Uuid) -> AppResult<Optio
 // ---------------------------------------------------------------------------
 // Reading rows
 // ---------------------------------------------------------------------------
-
-/// (pg_table, primary pg_name) of a target facet.
-pub(crate) async fn target_info(
-    conn: &mut PgConnection,
-    facet: i32,
-) -> AppResult<(String, Option<String>)> {
-    let pg_table: String = sqlx::query_scalar("select pg_table from facet_def where id = $1")
-        .bind(facet)
-        .fetch_one(&mut *conn)
-        .await?;
-    let primary: Option<String> = sqlx::query_scalar(
-        "select pg_name from column_def where facet_id = $1 and kind = 'text' and dropped_at is null
-         order by id limit 1",
-    )
-    .bind(facet)
-    .fetch_optional(&mut *conn)
-    .await?;
-    Ok((pg_table, primary))
-}
 
 #[derive(Serialize, Debug)]
 pub struct RowPage {
@@ -258,77 +241,69 @@ pub async fn row(conn: &mut PgConnection, table: &Table, id: Uuid) -> AppResult<
         .next())
 }
 
-/// The title of any row by id (for trash and activity), or None if not readable.
+/// The title of any row by id (for sharing and references), or None if not readable. The
+/// master row carries it.
 pub async fn title_of_row(conn: &mut PgConnection, row: Uuid) -> AppResult<Option<String>> {
-    let Some(table_id) = table_of_row(conn, row).await? else {
-        return Ok(None);
-    };
-    let facet: Option<(i32, String)> = sqlx::query_as(
-        "select f.id, f.pg_table from datatable d join facet_def f on f.id = d.row_facet
-         where d.object_id = $1",
+    Ok(sqlx::query_scalar(
+        "select o.title from object o join facet_def f on f.id = o.facet_id
+         where o.id = $1 and not f.is_system",
     )
-    .bind(table_id)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some((facet, pg_table)) = facet else {
-        return Ok(None);
-    };
-    let primary = target_info(conn, facet).await?.1;
-    let Some(p) = primary else {
-        return Ok(Some(String::new()));
-    };
-    let sql = format!(
-        "select coalesce({}, '') from {} where object_id = $1",
-        ident(&p)?,
-        ident(&pg_table)?
-    );
-    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .persistent(false)
-        .bind(row)
-        .fetch_optional(conn)
-        .await?)
+    .bind(row)
+    .fetch_optional(conn)
+    .await?)
 }
 
 // ---------------------------------------------------------------------------
 // Writing
 // ---------------------------------------------------------------------------
 
-/// Checks a relation value: the target row must be a live, readable row of the target table.
-/// A file column takes only a file that is attached to the row itself.
+/// Checks the targets a relation or file cell gains: each must be a live, readable object
+/// of the target kind. A file column takes only files attached to the row itself, a column
+/// of people only users. Targets the cell holds already are not checked again: one the
+/// caller cannot read was not offered to them and stays (`relation_set` keeps it).
 async fn check_relation(
     conn: &mut PgConnection,
     c: &Column,
-    value: &Option<String>,
+    targets: &[Uuid],
     row: Option<Uuid>,
 ) -> AppResult<()> {
-    let Some(v) = value else { return Ok(()) };
-    let ok: bool = sqlx::query_scalar(
-        "select exists (select 1 from object where id = $1::uuid and facet_id = $2 and deleted_at is null
-                        and (not $3 or container_id = $4)
-                        and (not $5 or exists (select 1 from principal p
-                                               where p.object_id = $1::uuid and p.kind = 'user')))",
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let bad: i64 = sqlx::query_scalar(
+        "select count(*) from unnest($1::uuid[]) t (id)
+         where not exists (select 1 from edge e
+                           where e.src = $4 and e.src_column = $6 and e.kind = 'relation'
+                             and e.dst = t.id)
+           and not exists (
+             select 1 from object o
+             where o.id = t.id and o.facet_id = $2 and o.deleted_at is null
+               and (not $3 or o.container_id = $4)
+               and (not $5 or exists (select 1 from principal p
+                                      where p.object_id = t.id and p.kind = 'user')))",
     )
-    .bind(v)
+    .bind(targets)
     .bind(c.target_facet)
     .bind(c.file)
     .bind(row)
     .bind(c.people)
+    .bind(c.id)
     .fetch_one(conn)
     .await?;
-    if !ok && c.people {
-        return Err(AppError::Rule("Choose a person".into()));
+    if bad == 0 {
+        return Ok(());
     }
-    if !ok {
-        return Err(AppError::Rule(if c.file {
-            "The file is not attached to this row".into()
-        } else {
-            "The linked row does not exist".into()
-        }));
-    }
-    Ok(())
+    Err(AppError::Rule(if c.people {
+        "Choose a person".into()
+    } else if c.file {
+        "The file is not attached to this row".into()
+    } else {
+        "The linked row does not exist".into()
+    }))
 }
 
-/// Updates cells: `{ "<column id>": value }`.
+/// Updates cells: `{ "<column id>": value }`. A relation or file cell takes the list of
+/// its targets and is written by `relation_set`.
 pub async fn update_cells(
     conn: &mut PgConnection,
     table: &Table,
@@ -352,17 +327,28 @@ pub async fn update_cells(
         return Err(AppError::NotFound);
     }
     let update = update_sql(table, row, values)?;
-    for (column, value) in &update.relations {
-        check_relation(conn, table.column(*column)?, value, Some(row)).await?;
+    for (column, targets) in &update.relations {
+        check_relation(conn, table.column(*column)?, targets, Some(row)).await?;
     }
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(update.sql.text)).persistent(false);
-    for p in update.sql.params {
-        query = query.bind(p);
+    if let Some(sql) = update.sql {
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.text)).persistent(false);
+        for p in sql.params {
+            query = query.bind(p);
+        }
+        let n = query.execute(&mut *conn).await?.rows_affected();
+        if n == 0 {
+            // Visible but RLS refused the update: no write right.
+            return Err(AppError::Forbidden);
+        }
     }
-    let n = query.execute(conn).await?.rows_affected();
-    if n == 0 {
-        // Visible but RLS refused the update: no write right.
-        return Err(AppError::Forbidden);
+    for (column, targets) in &update.relations {
+        // Checks the write right itself and answers "permission denied" without it.
+        sqlx::query("select relation_set($1, $2, $3)")
+            .bind(row)
+            .bind(column)
+            .bind(targets)
+            .execute(&mut *conn)
+            .await?;
     }
     Ok(())
 }
@@ -396,8 +382,8 @@ pub async fn create_row(
         return Ok(id);
     }
     let (by_name, relations) = new_row_values(table, values)?;
-    for (column, value) in &relations {
-        check_relation(conn, table.column(*column)?, value, None).await?;
+    for (column, targets) in &relations {
+        check_relation(conn, table.column(*column)?, targets, None).await?;
     }
     Ok(sqlx::query_scalar("select row_create($1, $2)")
         .bind(table.id)
@@ -412,6 +398,7 @@ pub async fn add_column(
     name: &str,
     kind: &str,
     target: Option<Uuid>,
+    multi: bool,
 ) -> AppResult<i32> {
     let name = clean_column_name(name)?;
     if table.is_tickets() {
@@ -421,16 +408,6 @@ pub async fn add_column(
     }
     if !table.can_admin() {
         return Err(AppError::Forbidden);
-    }
-    if kind == "file" {
-        // A relation to the file facet; `facet_add_column` checks the admin right again.
-        return Ok(sqlx::query_scalar(
-            "select facet_add_column($1, $2, 'relation', facet('file'))",
-        )
-        .bind(table.facet_id)
-        .bind(name)
-        .fetch_one(conn)
-        .await?);
     }
     if !KINDS.contains(&kind) {
         return Err(AppError::BadRequest("unknown column kind".into()));
@@ -443,18 +420,153 @@ pub async fn add_column(
             return Err(AppError::Rule("The table to link to does not exist".into()));
         }
     }
-    if !table.can_admin() {
-        return Err(AppError::Forbidden);
-    }
+    // The database checks the admin right again; a file column holds a list by itself.
     Ok(
-        sqlx::query_scalar("select datatable_add_column($1, $2, $3, $4)")
+        sqlx::query_scalar("select datatable_add_column($1, $2, $3, $4, $5)")
             .bind(table.id)
             .bind(name)
             .bind(kind)
             .bind(if kind == "relation" { target } else { None })
+            .bind(kind == "relation" && multi)
             .fetch_one(conn)
             .await?,
     )
+}
+
+// ---------------------------------------------------------------------------
+// The options of a choice column
+// ---------------------------------------------------------------------------
+
+fn clean_choice(label: &str, color: &str) -> AppResult<(String, String)> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(AppError::Rule("The option needs a name".into()));
+    }
+    if label.chars().count() > 80 {
+        return Err(AppError::Rule(
+            "The name is too long (80 characters at most)".into(),
+        ));
+    }
+    if !CHOICE_COLORS.contains(&color) {
+        return Err(AppError::BadRequest("unknown colour".into()));
+    }
+    Ok((label.to_string(), color.to_string()))
+}
+
+/// The choice column of a user table the caller can see.
+async fn choice_column(conn: &mut PgConnection, column: i32) -> AppResult<Table> {
+    let table = table_of_column(conn, column).await?;
+    if table.column(column)?.kind != "choice" {
+        return Err(AppError::BadRequest("not a select column".into()));
+    }
+    Ok(table)
+}
+
+/// The options of a select column, in their order.
+pub async fn choices(conn: &mut PgConnection, column: i32) -> AppResult<Vec<Choice>> {
+    let table = choice_column(conn, column).await?;
+    Ok(table.column(column)?.choices.clone())
+}
+
+pub async fn choice_add(
+    conn: &mut PgConnection,
+    column: i32,
+    label: &str,
+    color: &str,
+) -> AppResult<i32> {
+    let (label, color) = clean_choice(label, color)?;
+    let table = choice_column(conn, column).await?;
+    if table.column(column)?.choices.len() >= 100 {
+        return Err(AppError::Rule(
+            "A select column has 100 options at most".into(),
+        ));
+    }
+    Ok(sqlx::query_scalar("select choice_add($1, $2, $3)")
+        .bind(column)
+        .bind(label)
+        .bind(color)
+        .fetch_one(conn)
+        .await?)
+}
+
+/// The column of an option of a user table the caller can see.
+async fn column_of_choice(conn: &mut PgConnection, choice: i32) -> AppResult<(Table, i32)> {
+    let column: Option<i32> =
+        sqlx::query_scalar("select column_id from column_choice where id = $1")
+            .bind(choice)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(column) = column else {
+        return Err(AppError::NotFound);
+    };
+    Ok((table_of_column(conn, column).await?, column))
+}
+
+/// Renames and recolours an option; its place among the options stays.
+pub async fn choice_update(
+    conn: &mut PgConnection,
+    choice: i32,
+    label: &str,
+    color: &str,
+) -> AppResult<()> {
+    let (label, color) = clean_choice(label, color)?;
+    column_of_choice(conn, choice).await?;
+    sqlx::query(
+        "select choice_update($1, $2, $3, (select position from column_choice where id = $1))",
+    )
+    .bind(choice)
+    .bind(label)
+    .bind(color)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Puts the options of a column into the order given; options left out keep their order
+/// after those named.
+pub async fn choice_order(conn: &mut PgConnection, column: i32, order: &[i32]) -> AppResult<()> {
+    let table = choice_column(conn, column).await?;
+    let c = table.column(column)?;
+    let mut ids: Vec<i32> = Vec::new();
+    for id in order {
+        if !c.choices.iter().any(|ch| ch.id == *id) {
+            return Err(AppError::BadRequest("not an option of this column".into()));
+        }
+        if !ids.contains(id) {
+            ids.push(*id);
+        }
+    }
+    ids.extend(
+        c.choices
+            .iter()
+            .map(|ch| ch.id)
+            .filter(|id| !order.contains(id)),
+    );
+    for (i, id) in ids.iter().enumerate() {
+        let ch = c
+            .choices
+            .iter()
+            .find(|ch| ch.id == *id)
+            .ok_or(AppError::NotFound)?;
+        sqlx::query("select choice_update($1, $2, $3, $4)")
+            .bind(id)
+            .bind(&ch.label)
+            .bind(&ch.color)
+            .bind(i as i32 + 1)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Removes an option. The database refuses one that rows still use, and says how many.
+pub async fn choice_remove(conn: &mut PgConnection, choice: i32) -> AppResult<()> {
+    column_of_choice(conn, choice).await?;
+    sqlx::query("select choice_remove($1)")
+        .bind(choice)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// The table a column belongs to, if the caller can see that table.
@@ -501,7 +613,9 @@ pub async fn drop_column(conn: &mut PgConnection, column: i32) -> AppResult<()> 
     Ok(())
 }
 
-/// Candidate rows for a relation cell: live, readable rows of the target table.
+/// Candidates for a relation or file cell: live, readable objects of the target kind, by
+/// their title. A file column offers the files attached to the row, a column of people
+/// offers users.
 pub async fn lookup(
     conn: &mut PgConnection,
     table: &Table,
@@ -510,34 +624,26 @@ pub async fn lookup(
     row: Option<Uuid>,
 ) -> AppResult<Value> {
     let c = table.column(column)?;
-    if c.kind != "relation" {
+    if !c.is_list() {
         return Err(AppError::BadRequest("not a relation column".into()));
     }
-    let Some(tf) = c.target_facet else {
-        return Ok(json!([]));
-    };
-    let (tt, tp) = target_info(conn, tf).await?;
-    let title = match &tp {
-        Some(p) => format!("coalesce(t.{}, '')", ident(p)?),
-        None => "''".into(),
-    };
-    let sql = format!(
-        "select t.object_id, {title} as title from {} t join object o on o.id = t.object_id
-         where o.deleted_at is null and ($1 = '' or {title} ilike $2)
-           and (not $3 or o.container_id = $4){people}
-         order by lower({title}), o.created_at limit 25",
-        ident(&tt)?,
-        people = if c.people { " and t.kind = 'user'" } else { "" },
-    );
     let q = q.trim();
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .persistent(false)
-        .bind(q)
-        .bind(format!("%{}%", like_escape(q)))
-        .bind(c.file)
-        .bind(row)
-        .fetch_all(conn)
-        .await?;
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "select o.id, o.title from object o
+         where o.facet_id = $1 and o.deleted_at is null and ($2 = '' or o.title ilike $3)
+           and (not $4 or o.container_id = $5)
+           and (not $6 or exists (select 1 from principal p
+                                  where p.object_id = o.id and p.kind = 'user'))
+         order by lower(o.title), o.created_at limit 25",
+    )
+    .bind(c.target_facet)
+    .bind(q)
+    .bind(format!("%{}%", like_escape(q)))
+    .bind(c.file)
+    .bind(row)
+    .bind(c.people)
+    .fetch_all(conn)
+    .await?;
     Ok(Value::Array(
         rows.into_iter()
             .map(|(id, title)| json!({ "id": id, "title": title }))

@@ -6,7 +6,7 @@ const columns: ViewColumn[] = [
   { id: 2, name: "Priority", kind: "text" },
   { id: 3, name: "Done", kind: "boolean" },
   { id: 4, name: "Owner", kind: "relation" },
-  { id: 5, name: "Attachment", kind: "relation", file: true },
+  { id: 5, name: "Attachment", kind: "file", file: true, multi: true },
   { id: 6, name: "Due", kind: "date" },
   { id: 7, name: "Seen", kind: "timestamp" },
   { id: 8, name: "Size", kind: "integer" },
@@ -21,6 +21,15 @@ describe("what a view can use", () => {
     expect(defaultGroup(columns, true)).toBe("state");
     expect(defaultGroup(columns, false)).toBe(2);
     expect(defaultGroup([columns[0]], false)).toBeNull();
+  });
+  it("groups by select columns before the others, and never by a relation with several targets", () => {
+    const more: ViewColumn[] = [...columns, { id: 11, name: "Stage", kind: "choice" }, { id: 12, name: "Reviewers", kind: "relation", multi: true }];
+    expect(groupable(more, true).map((g) => g.key)).toEqual(["state", 11, 2, 3, 4]);
+    expect(defaultGroup(more, false)).toBe(11);
+    expect(chartKeys(more, false).map((k) => k.key)).toEqual([1, 2, 3, 4, 6, 7, 8, 9, 11, "created_by", "created_at"]);
+    // A board that was grouped by a column that since holds several targets starts over.
+    expect(complete("board", { group_by: 12 }, more, false).group_by).toBe(11);
+    expect(complete("chart", { chart: { type: "bar", x: 12, series: 5 } }, more, false).chart).toMatchObject({ x: 1, series: null });
   });
   it("knows date and number columns", () => {
     expect(dateColumns(columns).map((c) => c.id)).toEqual([6, 7]);

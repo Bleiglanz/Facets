@@ -75,7 +75,9 @@ fn migrations_run_in_name_order() {
     // The files embedded in this binary are in that order, and they are the files of sql/.
     let embedded: Vec<&str> = crate::migrate::files().iter().map(|(n, _)| *n).collect();
     assert_eq!(ordered(&embedded), embedded);
-    assert!(embedded.len() >= 7 && embedded[0] == "01_core.sql");
+    assert!(
+        embedded.len() >= 3 && embedded[..3] == ["01_core.sql", "02_facets.sql", "03_seed.sql"]
+    );
     assert!(!embedded.contains(&"99_smoke.sql"));
     assert!(
         crate::migrate::files()
@@ -136,4 +138,44 @@ fn applied_files_are_skipped() {
             .map(|s| s.to_string()),
     );
     assert!(pending(&files, &record).is_empty());
+}
+
+#[test]
+fn a_database_of_another_schema_is_recognised() {
+    let v2 = [
+        "01_core.sql",
+        "02_facets.sql",
+        "03_seed.sql",
+        "04_search.sql",
+    ];
+    let none: [&str; 0] = [];
+    // Fresh, partly applied and up to date: nothing foreign.
+    assert!(foreign(&v2, &none).is_empty());
+    assert!(foreign(&v2, &["01_core.sql", "02_facets.sql"]).is_empty());
+    assert!(foreign(&v2, &v2).is_empty());
+    // The first schema recorded files this one does not have, under names that partly
+    // coincide: applying the rest on top would wreck it.
+    let v1 = [
+        "01_core.sql",
+        "02_seed.sql",
+        "03_milestone1.sql",
+        "04_app.sql",
+        "07_part2_app.sql",
+        "02_seed.sql",
+    ];
+    assert_eq!(
+        foreign(&v2, &v1),
+        [
+            "02_seed.sql",
+            "03_milestone1.sql",
+            "04_app.sql",
+            "07_part2_app.sql"
+        ]
+    );
+    // A newer build's database, seen by an older build.
+    assert_eq!(foreign(&v2[..3], &v2), ["04_search.sql"]);
+    // What is no migration by its name does not count.
+    assert!(foreign(&v2, &["99_smoke.sql", "notes.txt"]).is_empty());
+    let message = foreign_message(&foreign(&v2, &v1));
+    assert!(message.contains("02_seed.sql, 03_milestone1.sql") && message.contains("no upgrade"));
 }

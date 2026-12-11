@@ -13,8 +13,7 @@ pub(crate) fn col(id: i32, kind: &str) -> Column {
         target: None,
         target_name: None,
         target_facet: None,
-        target_table: None,
-        target_primary: None,
+        multi: false,
         file: false,
         people: false,
         choices: vec![],
@@ -22,17 +21,25 @@ pub(crate) fn col(id: i32, kind: &str) -> Column {
     }
 }
 
-pub(crate) fn relation(id: i32, table: &str, primary: Option<&str>) -> Column {
+/// A relation to the rows of another table, holding one target.
+pub(crate) fn relation(id: i32) -> Column {
     Column {
         target_facet: Some(90 + id),
-        target_table: Some(table.into()),
-        target_primary: primary.map(str::to_string),
         ..col(id, "relation")
     }
 }
 
-/// 1 text (primary), 2 integer, 3 numeric, 4 boolean, 5 date, 6 timestamp, 7 rich text,
-/// 8 relation to a table, 9 file, 10 person, 11 text limited to choices.
+pub(crate) fn choice(id: i32, label: &str, color: &str) -> Choice {
+    Choice {
+        id,
+        label: label.into(),
+        color: color.into(),
+    }
+}
+
+/// 1 text (the title), 2 integer, 3 numeric, 4 boolean, 5 date, 6 timestamp, 7 rich text,
+/// 8 relation to a table (one target), 9 files, 10 person, 11 choice (options 31 "low",
+/// 32 "high", in this order), 12 relation to a table (several targets).
 pub(crate) fn table() -> Table {
     Table {
         id: Uuid::nil(),
@@ -49,18 +56,24 @@ pub(crate) fn table() -> Table {
             col(5, "date"),
             col(6, "timestamp"),
             col(7, "richtext"),
-            relation(8, "row_2", Some("c_20")),
+            relation(8),
             Column {
                 file: true,
-                ..relation(9, "file", Some("name"))
+                multi: true,
+                target_facet: Some(99),
+                ..col(9, "file")
             },
             Column {
                 people: true,
-                ..relation(10, "principal", Some("name"))
+                ..relation(10)
             },
             Column {
-                choices: vec!["low".into(), "high".into()],
-                ..col(11, "text")
+                choices: vec![choice(31, "low", "gray"), choice(32, "high", "red")],
+                ..col(11, "choice")
+            },
+            Column {
+                multi: true,
+                ..relation(12)
             },
         ],
         scope: None,
@@ -103,10 +116,9 @@ pub(crate) fn valid_identifier(name: &str) -> bool {
 
 pub(crate) fn catalog_names(t: &Table) -> Vec<String> {
     let mut names = vec![t.pg_table.clone()];
-    for c in &t.columns {
+    // Relation and file columns have no physical column: their names never appear.
+    for c in t.columns.iter().filter(|c| !c.is_list()) {
         names.push(c.pg_name.clone());
-        names.extend(c.target_table.clone());
-        names.extend(c.target_primary.clone());
     }
     names
 }

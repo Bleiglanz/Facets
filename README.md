@@ -273,6 +273,38 @@ or snapshot the disk, to survive the loss of the machine.
 The server refuses to start while migrations are pending and it has no owner connection to
 apply them. Migrations are versioned and are applied once each.
 
+### From a database made before schema v2
+
+Schema v2 (11 December 2026) is a new baseline, not a migration: **there is no upgrade from
+an earlier database, and its content cannot be carried over.** `facets migrate` and
+`facets serve` recognise such a database and stop with a message that says so; nothing is
+changed in it. To move on, the database and the files are created anew:
+
+```
+# 1. Keep a last backup of the old instance (see "Backup"), if anything in it matters.
+# 2. Stop everything and remove both volumes: the database and the stored files.
+docker compose -f deploy/compose.yaml down -v
+# 3. Start as for a first installation: the empty volume gets roles, database and schema
+#    from deploy/init-db.sh, and the application applies the schema on start.
+docker compose -f deploy/compose.yaml up -d --build
+# 4. Set the master password again; users, spaces and content start empty.
+docker compose -f deploy/compose.yaml exec app facets set-password system
+```
+
+Where the PostgreSQL server is shared and its volume has to stay, drop and recreate the
+database alone as a superuser, and empty the files directory (`FILES_DIR`):
+
+```sql
+drop database facets with (force);
+create database facets owner facets_owner;
+alter role facets_owner in database facets set search_path = facets;
+alter role facets_app   in database facets set search_path = facets;
+\c facets facets_owner
+create schema facets authorization facets_owner;
+```
+
+For development, `scripts/dev-db.sh --reset` drops and recreates the development database.
+
 ## Development
 
 ```
@@ -289,7 +321,7 @@ The layout of the code:
 
 | Path | Content |
 |---|---|
-| `sql/` | The migrations `01`–`07` (schema, row-level security, functions) and the smoke test `99_smoke.sql` |
+| `sql/` | The schema v2 baseline `01_core.sql`, `02_facets.sql`, `03_seed.sql` (schema, row-level security, functions, starter content), the migrations after it from `04` on, and the smoke test `99_smoke.sql` |
 | `src/model/` | Queries, one module per kind of object |
 | `src/routes/` | HTTP handlers: pages, htmx fragments under `/ui/`, the JSON API under `/api/` |
 | `src/views/` | maud templates |
@@ -307,7 +339,8 @@ The layout of the code:
 Rules that hold throughout the code:
 
 - Queries are sqlx runtime queries, so the build needs no database.
-- Never edit an applied migration; add the next numbered file and a check in
+- The baseline files `sql/01` to `sql/03` and every applied migration are never edited; a
+  database change is the next numbered file from `sql/04_…` on, with a check in
   `sql/99_smoke.sql`.
 - An empty result means "not found or not allowed" and is answered with 404.
 - Permission behaviour is tested with ordinary users, because the master sees everything.

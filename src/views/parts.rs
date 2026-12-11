@@ -58,6 +58,7 @@ pub fn tree_item(
     html! {
         li class="tree-item" role="treeitem" data-id=(n.id) data-facet=(n.facet)
             data-container=[n.container_id.map(|c| c.to_string())] data-rights=(n.rights)
+            data-position=(n.position) data-movable[can_write]
             aria-expanded=[expandable.then_some(if open.is_some() { "true" } else { "false" })]
             style={"--depth:" (depth)} {
             div class={"tree-row" @if is_current { " is-current" }} {

@@ -74,6 +74,7 @@ pub async fn rows(
         q: q.q,
         cap: None,
         moves: false,
+        manual: false,
     };
     let mut conn = db.conn().await?;
     let page = tables::rows(&mut conn, &t, &rq).await?;
@@ -145,6 +146,23 @@ pub struct NewColumn {
     kind: String,
     #[serde(default)]
     target: Option<Uuid>,
+    /// A relation that holds more than one row.
+    #[serde(default)]
+    multi: bool,
+    /// The options a new select column starts with.
+    #[serde(default)]
+    choices: Vec<NewChoice>,
+}
+
+#[derive(Deserialize)]
+pub struct NewChoice {
+    label: String,
+    #[serde(default = "gray")]
+    color: String,
+}
+
+fn gray() -> String {
+    "gray".into()
 }
 
 pub async fn add_column(
@@ -157,8 +175,67 @@ pub async fn add_column(
     // A schema change: its own short transaction (see `Db::fresh`).
     db.fresh(&st.pool, user.id).await?;
     let t = table(&db, id).await?;
-    let col = tables::add_column(&mut *db.conn().await?, &t, &c.name, &c.kind, c.target).await?;
+    if c.choices.len() > 100 {
+        return Err(AppError::Rule(
+            "A select column has 100 options at most".into(),
+        ));
+    }
+    let mut conn = db.conn().await?;
+    let col = tables::add_column(&mut conn, &t, &c.name, &c.kind, c.target, c.multi).await?;
+    if c.kind == "choice" {
+        for ch in &c.choices {
+            tables::choice_add(&mut conn, col, &ch.label, &ch.color).await?;
+        }
+    }
     Ok((StatusCode::CREATED, Json(json!({ "id": col }))).into_response())
+}
+
+/// `POST /api/columns/{col}/choices`: a new option at the end.
+pub async fn add_choice(
+    db: Db,
+    Path(col): Path<i32>,
+    Json(c): Json<NewChoice>,
+) -> AppResult<Response> {
+    let id = tables::choice_add(&mut *db.conn().await?, col, &c.label, &c.color).await?;
+    let made = json!({ "id": id, "label": c.label.trim(), "color": c.color });
+    Ok((StatusCode::CREATED, Json(made)).into_response())
+}
+
+/// `GET /api/columns/{col}/choices`: the options of a select column, in their order.
+pub async fn choices(db: Db, Path(col): Path<i32>) -> AppResult<Json<Value>> {
+    let options = tables::choices(&mut *db.conn().await?, col).await?;
+    Ok(Json(json!(options)))
+}
+
+#[derive(Deserialize)]
+pub struct ChoiceOrder {
+    order: Vec<i32>,
+}
+
+/// `POST /api/columns/{col}/choices/order`: the options in a new order.
+pub async fn order_choices(
+    db: Db,
+    Path(col): Path<i32>,
+    Json(o): Json<ChoiceOrder>,
+) -> AppResult<StatusCode> {
+    tables::choice_order(&mut *db.conn().await?, col, &o.order).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `PATCH /api/choices/{id}`: another name or colour.
+pub async fn update_choice(
+    db: Db,
+    Path(id): Path<i32>,
+    Json(c): Json<NewChoice>,
+) -> AppResult<StatusCode> {
+    tables::choice_update(&mut *db.conn().await?, id, &c.label, &c.color).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `DELETE /api/choices/{id}`: refused, with the database's words, while rows use it.
+pub async fn remove_choice(db: Db, Path(id): Path<i32>) -> AppResult<StatusCode> {
+    tables::choice_remove(&mut *db.conn().await?, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

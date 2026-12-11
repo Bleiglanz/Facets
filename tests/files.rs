@@ -538,7 +538,7 @@ async fn a_file_column_holds_a_file_attached_to_its_row() {
     };
     let scan = col("Scan", "file").await;
 
-    // The column is a relation to the file facet, marked as a file column.
+    // The column is of the kind "file": a list of files, without a table to link to.
     let (_, schema) = api_get(app, &w.ada, &format!("/api/tables/{t}/schema")).await;
     let c = schema["columns"]
         .as_array()
@@ -547,8 +547,9 @@ async fn a_file_column_holds_a_file_attached_to_its_row() {
         .find(|c| c["id"] == scan)
         .unwrap()
         .clone();
-    assert_eq!(c["kind"], "relation");
+    assert_eq!(c["kind"], "file");
     assert_eq!(c["file"], true);
+    assert_eq!(c["multi"], true);
     assert_eq!(c["target"], Value::Null);
     let name = schema["primary"].as_i64().unwrap();
 
@@ -593,7 +594,7 @@ async fn a_file_column_holds_a_file_attached_to_its_row() {
     .await;
     assert_eq!(found.as_array().unwrap().len(), 1);
 
-    // It takes one of them, and shows name and whether it is an image.
+    // It takes any number of them, in order, and shows name and whether each is an image.
     let set = |r: Uuid, f: Value| {
         let (path, body) = (
             format!("/api/tables/{t}/rows/{r}"),
@@ -606,15 +607,45 @@ async fn a_file_column_holds_a_file_attached_to_its_row() {
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         v["relations"][scan.to_string()],
-        json!({"id": pic, "title": "scan.png", "access": true, "image": true})
+        json!([{"id": pic, "title": "scan.png", "access": true, "image": true}])
     );
-    let (s, v) = set(r1, json!(pdf)).await;
-    assert_eq!(s, 200);
-    assert_eq!(v["relations"][scan.to_string()]["image"], false);
-    // A file of another row, or something that is no file, is refused.
+    let (s, v) = set(r1, json!([pdf, pic])).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["relations"][scan.to_string()],
+        json!([
+            {"id": pdf, "title": "terms.pdf", "access": true, "image": false},
+            {"id": pic, "title": "scan.png", "access": true, "image": true},
+        ])
+    );
+    // A file of another row, or something that is no file, is refused, and the cell stays.
+    assert_eq!(set(r1, json!([pdf, elsewhere])).await.0, 422);
     assert_eq!(set(r1, json!(elsewhere)).await.0, 422);
     assert_eq!(set(r1, json!(r2)).await.0, 422);
-    assert_eq!(set(r1, Value::Null).await.0, 200);
+    let (_, v) = api_get(app, &w.ada, &format!("/api/tables/{t}/rows/{r1}")).await;
+    assert_eq!(
+        v["relations"][scan.to_string()].as_array().unwrap().len(),
+        2
+    );
+    // Rows are found by what their file cell holds, or does not hold.
+    let empty = format!(
+        "/api/tables/{t}/rows?filters=%5B%7B%22col%22%3A{scan}%2C%22op%22%3A%22is_empty%22%7D%5D"
+    );
+    let (s, p) = api_get(app, &w.ada, &empty).await;
+    assert_eq!(s, 200, "{p}");
+    assert_eq!(p["last_row"], 1);
+    assert_eq!(p["data"][0]["id"], json!(r2));
+
+    // The row page lists the cell's files as chips, in the order of the cell.
+    let (_, page) = get_text(app, &w.ada, &format!("/t/{t}/r/{r1}")).await;
+    let at = |needle: String| {
+        page.find(&needle)
+            .unwrap_or_else(|| panic!("{needle}: {page}"))
+    };
+    assert!(at(format!("/f/{pdf}/page")) < at(format!("/f/{pic}/page")));
+    let (s, v) = set(r1, Value::Null).await;
+    assert_eq!(s, 200);
+    assert_eq!(v["relations"][scan.to_string()], json!([]));
 
     // The row page lists the row's attachments.
     let (_, page) = get_text(app, &w.ada, &format!("/t/{t}/r/{r1}")).await;

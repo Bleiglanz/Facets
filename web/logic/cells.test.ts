@@ -1,5 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { cellText, field, firstLine, formatDate, formatNumber, formatShortNumber, formatTimestamp, fromCell, toLocalInput, toRow, typedCell } from "./cells";
+import {
+  CHOICE_COLORS,
+  between,
+  cellText,
+  choiceOf,
+  field,
+  firstLine,
+  formatDate,
+  formatNumber,
+  formatShortNumber,
+  formatTimestamp,
+  fromCell,
+  isList,
+  moveTarget,
+  sameTargets,
+  toLocalInput,
+  toRow,
+  toggleTarget,
+  typedCell,
+} from "./cells";
 
 const col = (kind: string, id = 7) => ({ id, kind });
 
@@ -13,11 +32,31 @@ describe("field", () => {
 describe("toRow", () => {
   const columns = [col("text", 1), col("relation", 2), col("integer", 3)];
   it("takes cells and relations by column kind", () => {
-    const row = toRow({ id: "r", cells: { 1: "a", 2: "ignored", 3: 5 }, relations: { 2: { id: "x", title: "X" } }, meta: { number: 4, state: "Open", category: "todo" } }, columns);
-    expect(row).toEqual({ id: "r", __number: 4, __state: "Open", __category: "todo", c1: "a", c2: { id: "x", title: "X" }, c3: 5 });
+    const row = toRow(
+      { id: "r", cells: { 1: "a", 2: "ignored", 3: 5 }, relations: { 2: [{ id: "x", title: "X" }] }, meta: { number: 4, state: "Open", category: "todo", position: 2.5 } },
+      columns,
+    );
+    expect(row).toEqual({ id: "r", __number: 4, __state: "Open", __category: "todo", __position: 2.5, c1: "a", c2: [{ id: "x", title: "X" }], c3: 5 });
   });
-  it("fills what is missing with null", () => {
-    expect(toRow({ id: "r" }, columns)).toEqual({ id: "r", __number: null, __state: null, __category: null, c1: null, c2: null, c3: null });
+  it("fills what is missing with null, and a relation or file cell with an empty list", () => {
+    expect(toRow({ id: "r" }, [...columns, col("file", 4), col("choice", 5)])).toEqual({
+      id: "r",
+      __number: null,
+      __state: null,
+      __category: null,
+      __position: null,
+      c1: null,
+      c2: [],
+      c3: null,
+      c4: [],
+      c5: null,
+    });
+    expect(toRow({ id: "r", relations: { 2: null } }, columns).c2).toEqual([]);
+  });
+  it("keeps the order of a cell's targets and reads a choice from the cells", () => {
+    const row = toRow({ id: "r", cells: { 5: 31 }, relations: { 4: [{ id: "b" }, { id: "a" }] } }, [col("file", 4), col("choice", 5)]);
+    expect((row.c4 as { id: string }[]).map((x) => x.id)).toEqual(["b", "a"]);
+    expect(row.c5).toBe(31);
   });
   it("keeps false and zero", () => {
     const row = toRow({ id: "r", cells: { 1: false, 3: 0 } }, [col("boolean", 1), col("integer", 3)]);
@@ -28,7 +67,7 @@ describe("toRow", () => {
 
 describe("fromCell", () => {
   it("turns nothing into null for every kind", () => {
-    for (const kind of ["text", "integer", "numeric", "boolean", "date", "timestamp", "relation", "richtext"]) {
+    for (const kind of ["text", "integer", "numeric", "boolean", "date", "timestamp", "choice", "richtext"]) {
       expect(fromCell(col(kind), "")).toBeNull();
       expect(fromCell(col(kind), undefined)).toBeNull();
     }
@@ -68,10 +107,21 @@ describe("fromCell", () => {
     expect(fromCell(col("timestamp"), "soon")).toBe("soon");
     expect(fromCell(col("timestamp"), null)).toBeNull();
   });
-  it("a relation is the id of its row", () => {
-    expect(fromCell(col("relation"), { id: "abc", title: "T" })).toBe("abc");
-    expect(fromCell(col("relation"), null)).toBeNull();
+  it("a relation or file cell is the list of its targets' ids, in order", () => {
+    for (const kind of ["relation", "file"]) {
+      expect(fromCell(col(kind), [{ id: "b", title: "T" }, { id: "a" }])).toEqual(["b", "a"]);
+      expect(fromCell(col(kind), [])).toEqual([]);
+      expect(fromCell(col(kind), null)).toEqual([]);
+      expect(fromCell(col(kind), "")).toEqual([]);
+      expect(fromCell(col(kind), undefined)).toEqual([]);
+    }
   });
+  it("a choice is the id of its option", () => {
+    expect(fromCell(col("choice"), 31)).toBe(31);
+    expect(fromCell(col("choice"), "31")).toBe(31);
+    expect(fromCell(col("choice"), null)).toBeNull();
+  });
+
 });
 
 describe("firstLine", () => {
@@ -159,7 +209,18 @@ describe("cellText", () => {
   const row = {
     id: "r",
     cells: { 1: "first\nsecond", 2: 1234.567, 3: true, 4: "2024-02-29", 5: "2024-01-15T09:30:00Z", 6: false, 7: "", 8: 0 },
-    relations: { 9: { id: "x", title: "Linked" }, 10: { id: "y", title: "", access: true }, 11: { id: "z", access: false }, 12: null },
+    relations: {
+      9: [{ id: "x", title: "Linked" }],
+      10: [{ id: "y", title: "", access: true }],
+      11: [{ id: "z", access: false }],
+      12: null,
+      13: [
+        { id: "b", title: "Beta" },
+        { id: "z", access: false },
+        { id: "a", title: "Alpha" },
+      ],
+      14: [],
+    },
   };
   it("shows each kind", () => {
     expect(cellText(col("text", 1), row)).toBe("first");
@@ -181,6 +242,20 @@ describe("cellText", () => {
     expect(cellText(col("relation", 10), row)).toBe("Untitled");
     expect(cellText(col("relation", 11), row)).toBe("No access");
     expect(cellText(col("relation", 12), row)).toBe("");
+    expect(cellText(col("relation", 14), row)).toBe("");
+  });
+  it("lists several targets in the order of the cell", () => {
+    expect(cellText(col("relation", 13), row)).toBe("Beta, No access, Alpha");
+    expect(cellText(col("file", 13), row)).toBe("Beta, No access, Alpha");
+  });
+  it("shows a choice by the label of its option", () => {
+    const priority = { id: 8, kind: "choice", choices: [{ id: 0, label: "zero", color: "gray" }, { id: 31, label: "low", color: "blue" }] };
+    expect(cellText(priority, { id: "r", cells: { 8: 31 } })).toBe("low");
+    expect(cellText(priority, { id: "r", cells: { 8: 0 } })).toBe("zero");
+    // An option that is gone, and no option.
+    expect(cellText(priority, { id: "r", cells: { 8: 99 } })).toBe("");
+    expect(cellText(priority, { id: "r", cells: { 8: null } })).toBe("");
+    expect(cellText(col("choice", 8), { id: "r", cells: { 8: 31 } })).toBe("");
   });
 });
 
@@ -201,5 +276,76 @@ describe("typedCell", () => {
   });
   it("keeps the cell when the text is not a number", () => {
     expect(typedCell(true, "abc", "3")).toEqual({ keep: true });
+  });
+});
+
+describe("choices", () => {
+  const c = { id: 1, kind: "choice", choices: [{ id: 31, label: "low", color: "gray" }, { id: 32, label: "high", color: "red" }] };
+  it("are found by id, as a number or as text", () => {
+    expect(choiceOf(c, 32)?.label).toBe("high");
+    expect(choiceOf(c, "31")?.label).toBe("low");
+  });
+  it("are none for an empty cell and for an option that is gone", () => {
+    expect(choiceOf(c, null)).toBeNull();
+    expect(choiceOf(c, "")).toBeNull();
+    expect(choiceOf(c, undefined)).toBeNull();
+    expect(choiceOf(c, 99)).toBeNull();
+    expect(choiceOf({ id: 1, kind: "choice" }, 31)).toBeNull();
+  });
+  it("have eight colours, grey first", () => {
+    expect(CHOICE_COLORS).toHaveLength(8);
+    expect(CHOICE_COLORS[0]).toBe("gray");
+    expect(new Set(CHOICE_COLORS).size).toBe(8);
+  });
+  it("relation and file columns are the lists", () => {
+    expect(["text", "choice", "relation", "file", "richtext"].filter((kind) => isList({ kind }))).toEqual(["relation", "file"]);
+  });
+});
+
+describe("lists of targets", () => {
+  const [a, b, c] = [{ id: "a" }, { id: "b" }, { id: "c" }];
+  it("toggle: a new target goes to the end, one that is there is taken out", () => {
+    expect(toggleTarget([a, b], c)).toEqual([a, b, c]);
+    expect(toggleTarget([a, b, c], b)).toEqual([a, c]);
+    expect(toggleTarget([], a)).toEqual([a]);
+    // By id, not by identity.
+    expect(toggleTarget([a], { id: "a" })).toEqual([]);
+  });
+  it("move an entry and leave the given list alone", () => {
+    const list = [a, b, c];
+    expect(moveTarget(list, 0, 2)).toEqual([b, c, a]);
+    expect(moveTarget(list, 2, 0)).toEqual([c, a, b]);
+    expect(moveTarget(list, 1, 2)).toEqual([a, c, b]);
+    expect(list).toEqual([a, b, c]);
+  });
+  it("do not move out of range", () => {
+    const list = [a, b];
+    for (const [from, to] of [[0, 0], [-1, 0], [0, -1], [2, 0], [0, 2]]) expect(moveTarget(list, from, to)).toBe(list);
+  });
+  it("are the same when ids and order are", () => {
+    expect(sameTargets([a, b], [{ id: "a" }, { id: "b" }])).toBe(true);
+    expect(sameTargets([a, b], [b, a])).toBe(false);
+    expect(sameTargets([a], [a, b])).toBe(false);
+    expect(sameTargets([], [])).toBe(true);
+  });
+});
+
+describe("a place in a manual order", () => {
+  it("is the mean of the neighbours", () => {
+    expect(between(1, 2)).toBe(1.5);
+    expect(between(-4, 4)).toBe(0);
+    expect(between(1700000000.25, 1700000000.75)).toBe(1700000000.5);
+  });
+  it("is one step past the only neighbour", () => {
+    expect(between(5, null)).toBe(6);
+    expect(between(null, 5)).toBe(4);
+    expect(between(5, undefined)).toBe(6);
+    expect(between(0, null)).toBe(1);
+    expect(between(null, 0)).toBe(-1);
+  });
+  it("is none without neighbours that have a place", () => {
+    expect(between(null, null)).toBeNull();
+    expect(between(undefined, undefined)).toBeNull();
+    expect(between(NaN, Infinity)).toBeNull();
   });
 });

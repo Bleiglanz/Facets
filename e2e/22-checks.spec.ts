@@ -474,7 +474,7 @@ test("check 6: files end to end: attached to a document, an image in the text, a
   await (await chooser3).setFiles({ name: "scan.png", mimeType: "image/png", buffer: PNG });
   await expect(cell.locator(".chip--file")).toContainText("scan.png");
   const cells = await (await a.page.request.get(`/api/tables/${table}/rows/${row}`)).json();
-  const inCell = `/f/${cells.relations[scan].id}`;
+  const inCell = `/f/${cells.relations[scan][0].id}`;
 
   // Bob reads all three: in the pages and as downloads.
   await b.page.goto(`/d/${doc}`);

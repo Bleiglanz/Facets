@@ -76,6 +76,10 @@ export interface NewColumn {
   name: string;
   kind: string;
   target?: string;
+  /** A relation whose cells hold several targets. */
+  multi?: boolean;
+  /** The first options of a select column. */
+  choices?: { label: string; color?: string }[];
 }
 
 /**

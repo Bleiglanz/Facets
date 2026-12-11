@@ -189,6 +189,22 @@ pub async fn restore(db: Db, Path(id): Path<Uuid>) -> AppResult<Response> {
 }
 
 #[derive(Deserialize)]
+pub struct ReorderForm {
+    position: f64,
+}
+
+/// `POST /ui/nodes/{id}/reorder`: a new place among the siblings (a tree entry, or a card
+/// within its column of a board).
+pub async fn reorder(
+    db: Db,
+    Path(id): Path<Uuid>,
+    Form(f): Form<ReorderForm>,
+) -> AppResult<StatusCode> {
+    nodes::reorder(&mut *db.conn().await?, id, f.position).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
 pub struct StateForm {
     state: String,
 }

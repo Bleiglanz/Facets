@@ -2,7 +2,9 @@
 // refresh on live events.
 
 import htmx from "htmx.org";
+import type Sortable from "sortablejs";
 import { $$, request, toastError } from "./ui";
+import { between } from "./logic/cells";
 
 const EXPANDED_KEY = "facets.expanded";
 
@@ -46,6 +48,7 @@ async function loadChildren(item: HTMLElement): Promise<void> {
     list.innerHTML = html;
     htmx.process(list);
     markCurrent();
+    mountSorting();
     // Re-open remembered descendants.
     for (const child of $$<HTMLElement>(":scope > .tree-item", list)) {
       if (expanded.has(child.dataset.id!) && child.hasAttribute("aria-expanded")) {
@@ -122,6 +125,7 @@ export async function reloadRoot() {
       restoreExpanded(fresh);
     }
     markCurrent();
+    mountSorting();
   } catch {
     /* keep the old tree */
   }
@@ -182,6 +186,77 @@ export function treeScopes(): string[] {
   const open = $$<HTMLElement>(".tree-item[aria-expanded='true']", nav).map((i) => i.dataset.id!);
   const visible = $$<HTMLElement>(".tree-item", nav).map((i) => i.dataset.id!);
   return [...new Set([...open, ...visible])];
+}
+
+// ---------------------------------------------------------------------------
+// Manual order: siblings are dragged, or moved with Alt and the up and down arrow keys
+// ---------------------------------------------------------------------------
+
+const sorted = new WeakMap<HTMLElement, Sortable>();
+const siblings = (list: Element) => $$<HTMLElement>(":scope > .tree-item", list);
+const positionOf = (el: Element | null | undefined) => (el instanceof HTMLElement && el.dataset.position ? Number(el.dataset.position) : null);
+
+/** Stores the place `item` now has among its siblings; a refusal puts the list back. */
+async function savePlace(item: HTMLElement) {
+  const list = item.parentElement!;
+  const all = siblings(list);
+  const i = all.indexOf(item);
+  const position = between(positionOf(all[i - 1]), positionOf(all[i + 1]));
+  if (position === null) return;
+  try {
+    await request("POST", `/ui/nodes/${item.dataset.id}/reorder`, { position: String(position) });
+    item.dataset.position = String(position);
+  } catch (e) {
+    toastError(e);
+    await refreshContainer(item.dataset.container || "root");
+  }
+}
+
+/** Moves a tree item one place up or down among its siblings. */
+export async function moveInTree(item: HTMLElement, step: -1 | 1) {
+  if (!item.hasAttribute("data-movable")) return;
+  const list = item.parentElement!;
+  const all = siblings(list);
+  const other = all[all.indexOf(item) + step];
+  if (!other) return;
+  if (step < 0) list.insertBefore(item, other);
+  else list.insertBefore(item, other.nextSibling);
+  item.querySelector<HTMLElement>(":scope > .tree-row > .tree-link")?.focus();
+  await savePlace(item);
+}
+
+/** Makes every list of the tree that is not sortable yet sortable among its own items. */
+function mountSorting() {
+  const nav = document.getElementById("sidebar-nav");
+  if (!nav) return;
+  const lists = $$<HTMLElement>(".tree[data-container='root'], .tree[data-container='root'] .tree-children", nav).filter((l) => !sorted.has(l));
+  if (!lists.length) return;
+  void import("sortablejs").then(({ default: SortableJs }) => {
+    for (const list of lists) {
+      if (sorted.has(list) || !list.isConnected) continue;
+      sorted.set(
+        list,
+        SortableJs.create(list, {
+          animation: 120,
+          // Among its siblings only: another container is "Move to…".
+          group: { name: "tree", pull: false, put: false },
+          draggable: ".tree-item[data-movable]",
+          filter: ".tree-actions, .tree-toggle, .tree-rename",
+          preventOnFilter: false,
+          delay: 150,
+          delayOnTouchOnly: true,
+          fallbackTolerance: 4,
+          ghostClass: "is-ghost",
+          chosenClass: "is-chosen",
+          onEnd: (ev) => {
+            const item = ev.item as HTMLElement;
+            if (ev.from !== ev.to || ev.oldIndex === ev.newIndex) return;
+            void savePlace(item);
+          },
+        }),
+      );
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -274,7 +349,10 @@ export function initTree() {
     const item = link.closest<HTMLElement>(".tree-item")!;
     const links = $$<HTMLElement>(".tree-link", document.getElementById("sidebar-nav")!).filter((l) => l.offsetParent !== null);
     const i = links.indexOf(link);
-    if (ev.key === "ArrowDown") {
+    if (ev.altKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
+      ev.preventDefault();
+      void moveInTree(item, ev.key === "ArrowUp" ? -1 : 1);
+    } else if (ev.key === "ArrowDown") {
       ev.preventDefault();
       links[i + 1]?.focus();
     } else if (ev.key === "ArrowUp") {
@@ -295,11 +373,13 @@ export function initTree() {
   });
   const root = document.getElementById("tree-root");
   if (root) restoreExpanded(root);
+  mountSorting();
   document.body.addEventListener("htmx:afterSettle", (ev: any) => {
     if (ev.target?.id === "tree-root" || ev.detail?.elt?.id === "tree-root") {
       const fresh = document.getElementById("tree-root");
       if (fresh) restoreExpanded(fresh);
       markCurrent();
+      mountSorting();
       notifyTreeChanged();
     }
   });

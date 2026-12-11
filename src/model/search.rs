@@ -128,7 +128,7 @@ pub async fn search(
                     case when h.snippet is not null and position(chr(2) in h.snippet) > 0
                          then h.snippet end as snippet,
                     c.title as container_title,
-                    (select max(ts) from op where op.object_id = n.id) as changed_at,
+                    n.updated_at as changed_at,
                     (case when lower(n.title) = lower($3) then 3.0
                           when n.title ilike $2 then 2.0 else 0.0 end + h.rank)::real as score
              from hits h
@@ -226,11 +226,8 @@ pub async fn recent(conn: &mut PgConnection, limit: i64) -> AppResult<Vec<Hit>> 
         "select n.id, n.facet,
                 case when k.number is not null then 'T-' || k.number || ' ' || coalesce(n.title, '')
                      else coalesce(n.title, '') end as title,
-                null::text as snippet, c.title as container_title, r.changed_at
-         from (select object_id, max(ts) as changed_at from op
-               where ts > now() - interval '90 days'
-               group by object_id order by max(ts) desc limit 200) r
-         join node n on n.id = r.object_id
+                null::text as snippet, c.title as container_title, n.updated_at as changed_at
+         from node n
          left join node c on c.id = n.container_id
          left join ticket k on k.object_id = n.id
          left join channel ch on ch.object_id = n.id
@@ -238,7 +235,7 @@ pub async fn recent(conn: &mut PgConnection, limit: i64) -> AppResult<Vec<Hit>> 
            and n.facet in ('space', 'document', 'datatable', 'channel', 'ticket')
            and coalesce(ch.is_direct, false) = false
            and (n.facet <> 'space' or n.id = any($2))
-         order by r.changed_at desc
+         order by n.updated_at desc, n.id
          limit $1",
     )
     .bind(limit)

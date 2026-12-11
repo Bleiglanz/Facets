@@ -32,6 +32,29 @@ pub fn pending<'a, S: AsRef<str>>(files: &[&'a str], done: &[S]) -> Vec<&'a str>
         .collect()
 }
 
+/// Recorded migrations that are no files of this build: the database was made by another
+/// schema (an earlier baseline, or a newer build). Nothing may be applied on top of that.
+pub fn foreign<S: AsRef<str>>(files: &[&str], done: &[S]) -> Vec<String> {
+    let mut out: Vec<String> = done
+        .iter()
+        .map(|d| d.as_ref().to_string())
+        .filter(|d| is_migration(d) && !files.contains(&d.as_str()))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What to say when `foreign` finds something.
+pub fn foreign_message(foreign: &[String]) -> String {
+    format!(
+        "this database was not made by this schema (it has applied {}). Schema v2 has no \
+         upgrade from an earlier schema: create an empty database and migrate that \
+         (README, \"Upgrading\")",
+        foreign.join(", ")
+    )
+}
+
 #[cfg(test)]
 #[path = "migrate_plan_tests.rs"]
 mod tests;

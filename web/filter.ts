@@ -2,7 +2,19 @@
 // one, and the chip that shows one. Shared by the grid and the other view renderers.
 
 import { closeDatePicker, attachDatePicker } from "./datepicker";
-import { OPS, buildFilter, chipText, filtersFromConfig, filtersToConfig, stateColumn, valueControl, type Filter, type FilterColumn } from "./logic/filters";
+import {
+  OPS,
+  buildFilter,
+  chipText,
+  choiceLabel,
+  choiceValue,
+  filtersFromConfig,
+  filtersToConfig,
+  stateColumn,
+  valueControl,
+  type Filter,
+  type FilterColumn,
+} from "./logic/filters";
 import { openRelationPicker, type RelationValue } from "./relation";
 import { $$, escapeHtml, iconMarkup, positionPopover } from "./ui";
 import iX from "./icons/x.svg";
@@ -28,7 +40,7 @@ export function openFilterPopover(
   preset?: number | "state",
 ) {
   document.querySelector(".filter-popover")?.remove();
-  const cols = all.filter((c) => !c.file);
+  const cols = all.filter((c) => OPS[c.kind]?.length);
   if (!cols.length) return;
   const pop = document.createElement("form");
   pop.className = "popover filter-popover";
@@ -51,7 +63,7 @@ export function openFilterPopover(
   const opSel = pop.querySelector<HTMLSelectElement>("[name=op]")!;
   const values = pop.querySelector<HTMLElement>(".filter-popover__values")!;
   const current = () => cols.find((c) => String(c.id) === colSel.value)!;
-  let relationPick: RelationValue | null = null;
+  let relationPick: RelationValue[] = [];
 
   const inputFor = (c: FilterColumn, name: string) => {
     switch (c.kind) {
@@ -69,14 +81,14 @@ export function openFilterPopover(
   const renderValues = () => {
     const c = current();
     const op = opSel.value;
-    relationPick = null;
+    relationPick = [];
     const control = valueControl(c, op);
     if (control === "none") values.innerHTML = "";
     else if (control === "boolean")
       values.innerHTML = `<select class="select select--sm" name="value" aria-label="Value"><option value="true">Checked</option><option value="false">Unchecked</option></select>`;
     else if (control === "choice")
       values.innerHTML = `<select class="select select--sm filter-choice" name="value" aria-label="Value">${(c.choices ?? [])
-        .map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`)
+        .map((s) => `<option value="${escapeHtml(String(choiceValue(s)))}">${escapeHtml(choiceLabel(s))}</option>`)
         .join("")}</select>`;
     else if (control === "relation")
       values.innerHTML = `<button type="button" class="btn btn--secondary btn--sm filter-relation" data-pick>Choose…</button>`;
@@ -108,10 +120,18 @@ export function openFilterPopover(
     if (t.closest("[data-cancel]")) close();
     const pick = t.closest<HTMLElement>("[data-pick]");
     if (pick) {
-      openRelationPicker(pick, source, current().id as number, null, (v) => {
-        relationPick = v;
-        pick.textContent = v ? v.title || "Untitled" : "Empty";
-      }, undefined, null, { people: current().people, targetName: current().target_name });
+      // Several rows can be named, whatever the column holds: "any of" and "all of".
+      openRelationPicker(pick, source, current().id as number, relationPick, {
+        multi: true,
+        people: current().people,
+        targetName: current().target_name,
+        onChange: (v) => {
+          relationPick = v;
+          pick.textContent = v.length ? v.map((x) => x.title || "Untitled").join(", ") : "Choose…";
+          pick.focus();
+        },
+        onClose: () => pick.focus(),
+      });
     }
   });
   pop.addEventListener("keydown", (ev) => {
@@ -128,7 +148,7 @@ export function openFilterPopover(
     const built = buildFilter(c, opSel.value, { value: fd.get("value"), value2: fd.get("value2"), relation: relationPick });
     if ("missing" in built) {
       // Dates are typed or picked as text; anything that is not a date is refused here.
-      const missing = $$<HTMLInputElement>("input", values)[built.missing];
+      const missing = $$<HTMLInputElement>("input, [data-pick], select", values)[built.missing];
       if (missing?.dataset.picker) missing.setAttribute("aria-invalid", "true");
       missing?.focus();
       return;

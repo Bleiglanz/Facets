@@ -179,7 +179,7 @@ test("a File column takes an upload in the grid and shows it as a chip with a th
 
   // The file belongs to the row: its page lists it, and the cell there offers it.
   const cells = await (await a.page.request.get(`/api/tables/${t.id}/rows/${row}`)).json();
-  const file: string = cells.relations[scan].id;
+  const file: string = cells.relations[scan][0].id;
   await a.page.goto(`/t/${t.id}/r/${row}`);
   await expect(a.page.locator("[data-attachments] .attach")).toHaveCount(1);
   const picker = a.page.locator("[data-file-col]");
@@ -187,7 +187,9 @@ test("a File column takes an upload in the grid and shows it as a chip with a th
   await picker.locator(".relation-picker__value").click();
   await expect(a.page.locator(".relation-popover .relation-option.is-selected")).toContainText("scan.png");
   if (process.env.SHOTS) await a.page.screenshot({ path: `${process.env.SHOTS}/row-file.png` });
-  await a.page.locator(".relation-popover .relation-option--clear").click();
+  // A file cell holds a list: the file is taken out with its chip, and "Done" saves.
+  await a.page.locator(".relation-popover .chip--picked .chip__remove").click();
+  await a.page.locator(".relation-popover [data-done]").click();
   await expect(picker).toContainText("Empty");
   // Clearing the cell keeps the attachment.
   await expect(a.page.locator("[data-attachments] .attach")).toHaveCount(1);

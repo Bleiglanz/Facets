@@ -17,7 +17,9 @@ pub struct Card {
     pub category: Option<String>,
     pub assignee_id: Option<Uuid>,
     pub assignee: Option<String>,
-    pub priority: String,
+    /// The label and the colour of the priority option; none when the ticket has none.
+    pub priority: Option<String>,
+    pub priority_color: Option<String>,
     pub due: Option<Date>,
     /// The states the caller may move this ticket to.
     pub to: Vec<String>,
@@ -26,7 +28,8 @@ pub struct Card {
 }
 
 const CARD: &str = "select k.object_id as id, k.number, k.title, ws.name as state, ws.category,
-        k.assignee as assignee_id, ap.name as assignee, k.priority, k.due,
+        a.dst as assignee_id, ap.name as assignee, pc.label as priority,
+        pc.color as priority_color, k.due,
         coalesce((select array_agg(s2.name order by s2.position, s2.id)
                   from workflow_transition t
                   join workflow_state s2 on s2.workflow_id = t.workflow_id and s2.id = t.to_state
@@ -36,13 +39,28 @@ const CARD: &str = "select k.object_id as id, k.number, k.title, ws.name as stat
      from ticket k
      join object o on o.id = k.object_id
      left join workflow_state ws on ws.workflow_id = o.workflow_id and ws.id = o.state_id
-     left join principal ap on ap.object_id = k.assignee
+     left join lateral (
+        select e.dst from edge e
+        where e.src = k.object_id and e.kind = 'relation' and e.src_column = (select id from assignee)
+        order by e.position limit 1) a on true
+     left join principal ap on ap.object_id = a.dst
+     left join column_choice pc on pc.id = k.priority
      left join space sp on sp.object_id = o.container_id";
 
-/// The live tickets assigned to `me`, across all spaces.
+/// The relation column of the ticket facet that holds the assignee.
+const ASSIGNEE: &str = "with assignee as (
+        select c.id from column_def c
+        where c.facet_id = facet('ticket') and c.role = 'assignee' and c.dropped_at is null)";
+
+/// The live tickets assigned to `me`, across all spaces: those whose assignee column has
+/// an edge to the caller.
 pub async fn mine(conn: &mut PgConnection, me: Uuid) -> AppResult<Vec<Card>> {
     let sql = format!(
-        "{CARD} where k.assignee = $1 and o.deleted_at is null
+        "{ASSIGNEE} {CARD}
+         where k.object_id in (select e.src from edge e
+                               where e.dst = $1 and e.kind = 'relation'
+                                 and e.src_column = (select id from assignee))
+           and o.deleted_at is null
          order by k.due nulls last, k.number"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -61,6 +79,8 @@ pub struct Head {
     pub category: Option<String>,
     pub created_at: OffsetDateTime,
     pub creator: Option<String>,
+    pub updated_at: OffsetDateTime,
+    pub editor: Option<String>,
     pub rights: i32,
 }
 
@@ -68,11 +88,13 @@ pub struct Head {
 pub async fn head(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Head>> {
     Ok(sqlx::query_as(
         "select k.object_id as id, o.container_id as space, k.number, ws.name as state,
-                ws.category, o.created_at, cp.name as creator, my_rights(o.id) as rights
+                ws.category, o.created_at, cp.name as creator, o.updated_at, up.name as editor,
+                my_rights(o.id) as rights
          from ticket k
          join object o on o.id = k.object_id
          left join workflow_state ws on ws.workflow_id = o.workflow_id and ws.id = o.state_id
          left join principal cp on cp.object_id = o.created_by
+         left join principal up on up.object_id = o.updated_by
          where k.object_id = $1 and o.deleted_at is null and o.container_id is not null",
     )
     .bind(id)

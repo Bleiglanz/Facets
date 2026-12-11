@@ -22,6 +22,7 @@ use tokio::net::TcpListener;
 
 /// How often expired sessions are deleted and their connections closed.
 const SESSION_SWEEP: Duration = Duration::from_secs(60);
+const PARTITION_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -80,6 +81,25 @@ impl AppState {
                 st.limiter.sweep();
             }
         });
+        let st = self.clone();
+        tokio::spawn(async move {
+            // At start and once a day: the monthly partitions of `message` and `op` for
+            // this month and the three after it. A failure is logged and tried again the
+            // next day; rows of a month without a partition go to the default partition.
+            let mut tick = tokio::time::interval(PARTITION_CHECK);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = st.shutdown.wait() => break,
+                }
+                if let Err(e) = sqlx::query("select partitions_ensure(3)")
+                    .execute(&st.pool)
+                    .await
+                {
+                    tracing::warn!(error = %e, "partitions_ensure failed");
+                }
+            }
+        });
         Ok(())
     }
 }
@@ -119,6 +139,15 @@ pub fn router(state: AppState) -> Router {
             patch(api::rename_column).delete(api::drop_column),
         )
         .route("/api/tables/{id}/lookup", get(api::lookup))
+        .route(
+            "/api/columns/{col}/choices",
+            get(api::choices).post(api::add_choice),
+        )
+        .route("/api/columns/{col}/choices/order", post(api::order_choices))
+        .route(
+            "/api/choices/{id}",
+            patch(api::update_choice).delete(api::remove_choice),
+        )
         .route("/ui/tree/root", get(ui::tree_root))
         .route("/ui/tree/{id}", get(ui::tree_children))
         .route("/ui/nodes", post(ui::create_node))
@@ -126,6 +155,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/nodes/{id}/move", post(ui::move_node))
         .route("/ui/nodes/{id}/delete", post(ui::delete))
         .route("/ui/nodes/{id}/restore", post(ui::restore))
+        .route("/ui/nodes/{id}/reorder", post(ui::reorder))
         .route(
             "/ui/nodes/{id}/state",
             get(routes::tickets::state).post(ui::set_state),

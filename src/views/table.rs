@@ -21,6 +21,7 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "date" => "calendar",
         "timestamp" => "calendar-clock",
         "richtext" => "align-left",
+        "choice" => "circle-chevron-down",
         "relation" => "arrow-left-right",
         "file" => "paperclip",
         "people" => "user",
@@ -104,7 +105,7 @@ pub fn row_body(table: &Table, row: &RowData, rights: i32) -> Markup {
             }
             div class="props" {
                 @for c in table.columns.iter().filter(|c| !c.primary && c.kind != "richtext") {
-                    div class="prop-name" { (icon(kind_icon(if c.file { "file" } else if c.people { "people" } else { &c.kind }))) span class="truncate" { (c.name) } }
+                    div class="prop-name" { (icon(kind_icon(if c.people { "people" } else { &c.kind }))) span class="truncate" { (c.name) } }
                     div class="prop-value" { (prop_input(c, row, can_write)) }
                 }
             }
@@ -123,9 +124,16 @@ fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
     let id = format!("prop-{}-{}", row.id.simple(), c.id);
     html! {
         @match c.kind.as_str() {
-            "text" if !c.choices.is_empty() => {
-                select class="select" id=(id) data-col=(c.id) data-kind="text" disabled[!can_write] aria-label=(c.name) {
-                    @for o in &c.choices { option value=(o) selected[*o == v] { (o) } }
+            // A dropdown of coloured chips (web/choice.ts); "empty" is one of the choices.
+            "choice" => {
+                @let chosen = c.choices.iter().find(|ch| ch.id.to_string() == v);
+                div class="choice-picker" data-choice data-col=(c.id)
+                    data-choices=(serde_json::to_string(&c.choices).unwrap_or_default()) {
+                    button type="button" class="choice-picker__value" id=(id) disabled[!can_write]
+                        aria-label=(c.name) aria-haspopup="listbox" data-value=[chosen.map(|ch| ch.id)] {
+                        @if let Some(ch) = chosen { (super::choice_chip(&ch.label, &ch.color)) }
+                        @else { span class="faint" { "Empty" } }
+                    }
                 }
             },
             "integer" => input class="input" id=(id) type="text" inputmode="numeric" pattern="-?[0-9][0-9,]*" data-col=(c.id) data-kind="integer" value=(v) data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder="Empty" autocomplete="off";
@@ -134,24 +142,21 @@ fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
             // Typed or picked from the calendar popover (web/datepicker.ts); no native control.
             "date" => input class="input" id=(id) type="text" data-col=(c.id) data-kind="date" data-picker="date" value=(v) readonly[!can_write] aria-label=(c.name) placeholder=(if can_write { "YYYY-MM-DD" } else { "Empty" }) autocomplete="off";
             "timestamp" => input class="input" id=(id) type="text" data-col=(c.id) data-kind="timestamp" data-picker="time" data-value=(v) readonly[!can_write] aria-label=(c.name) placeholder=(if can_write { "YYYY-MM-DD HH:MM" } else { "Empty" }) autocomplete="off";
-            "relation" => {
-                @let rel = row.relations.get(c.id.to_string());
-                @let rid = rel.and_then(|r| r.get("id")).and_then(Value::as_str);
-                @let access = rel.and_then(|r| r.get("access")).and_then(Value::as_bool);
-                div class="relation-picker" data-relation data-col=(c.id) data-target=[c.target.map(|t| t.to_string())] data-target-name=[c.target_name.as_deref()] data-file-col[c.file] data-people[c.people] {
-                    button type="button" class="relation-picker__value" disabled[!can_write] aria-label=(c.name)
-                        data-value=[rid]
-                        data-title=[rel.and_then(|r| r.get("title")).and_then(Value::as_str)]
-                        data-access=[access.map(|a| a.to_string())] {
-                        (relation_chip(rel, None))
+            // The targets as chips, and the button that opens their picker (web/relation.ts).
+            "relation" | "file" => {
+                @let empty = Vec::new();
+                @let rels = row.relations.get(c.id.to_string()).and_then(Value::as_array).unwrap_or(&empty);
+                div class="relation-picker" data-relation data-col=(c.id) data-multi[c.multi]
+                    data-target=[c.target.map(|t| t.to_string())] data-target-name=[c.target_name.as_deref()]
+                    data-file-col[c.file] data-people[c.people]
+                    data-values=(Value::Array(rels.clone()).to_string()) {
+                    span class="relation-picker__chips" {
+                        @for r in rels { (relation_chip(Some(r), c.target, c.file)) }
                     }
-                    @if let (true, Some(id), Some(true)) = (c.file, rid, access) {
-                        a class="icon-btn icon-btn--xs relation-picker__open" href={"/f/" (id) "/page"}
-                            aria-label="Open file" data-tooltip="Open file" { (icon("arrow-up-right")) }
-                    }
-                    @if let (Some(t), Some(id), Some(true)) = (c.target, rid, access) {
-                        a class="icon-btn icon-btn--xs relation-picker__open" href={"/t/" (t) "/r/" (id)}
-                            aria-label="Open linked row" data-tooltip="Open linked row" { (icon("arrow-up-right")) }
+                    button type="button" class="relation-picker__value" id=(id) disabled[!can_write]
+                        aria-label=(c.name) aria-haspopup="dialog" {
+                        @if rels.is_empty() { span class="faint" { "Empty" } }
+                        @else if can_write { (icon(if c.multi { "plus" } else { "pencil" })) }
                     }
                 }
             },
@@ -160,14 +165,19 @@ fn prop_input(c: &Column, row: &RowData, can_write: bool) -> Markup {
     }
 }
 
-pub fn relation_chip(rel: Option<&Value>, target: Option<Uuid>) -> Markup {
+/// One target of a relation or file cell as a chip: a link when it can be opened.
+pub fn relation_chip(rel: Option<&Value>, target: Option<Uuid>, file: bool) -> Markup {
     match rel {
         Some(r) if r.get("access").and_then(Value::as_bool) == Some(true) => {
             let title = r.get("title").and_then(Value::as_str).unwrap_or_default();
             let id = r.get("id").and_then(Value::as_str).unwrap_or_default();
             html! {
-                @if let Some(t) = target {
-                    a class="chip chip--link" href={"/t/" (t) "/r/" (id)} { (display_title(title)) }
+                @if file {
+                    a class="chip chip--link chip--file" href={"/f/" (id) "/page"} data-relation-link {
+                        (icon_class("paperclip", "icon icon--sm")) span { (display_title(title)) }
+                    }
+                } @else if let Some(t) = target {
+                    a class="chip chip--link" href={"/t/" (t) "/r/" (id)} data-relation-link { (display_title(title)) }
                 } @else {
                     span class="chip" { (display_title(title)) }
                 }

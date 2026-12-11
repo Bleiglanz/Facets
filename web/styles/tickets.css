@@ -224,15 +224,6 @@
   gap: var(--space-1);
 }
 
-.priority--low {
-  color: var(--text-faint);
-}
-
-.priority--high {
-  color: var(--warning);
-}
-
-.priority--urgent,
 .due--late {
   color: var(--danger);
 }

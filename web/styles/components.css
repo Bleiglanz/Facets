@@ -878,6 +878,48 @@ button.badge:focus-visible {
   height: 12px;
 }
 
+/* An option of a select column, a priority, a tag: a chip in its own colour. */
+.chip--tag {
+  background: var(--tag-gray-bg);
+  color: var(--tag-gray-fg);
+  font-weight: var(--weight-medium);
+}
+
+.chip--tag[data-color="blue"] {
+  background: var(--tag-blue-bg);
+  color: var(--tag-blue-fg);
+}
+
+.chip--tag[data-color="green"] {
+  background: var(--tag-green-bg);
+  color: var(--tag-green-fg);
+}
+
+.chip--tag[data-color="amber"] {
+  background: var(--tag-amber-bg);
+  color: var(--tag-amber-fg);
+}
+
+.chip--tag[data-color="red"] {
+  background: var(--tag-red-bg);
+  color: var(--tag-red-fg);
+}
+
+.chip--tag[data-color="purple"] {
+  background: var(--tag-purple-bg);
+  color: var(--tag-purple-fg);
+}
+
+.chip--tag[data-color="pink"] {
+  background: var(--tag-pink-bg);
+  color: var(--tag-pink-fg);
+}
+
+.chip--tag[data-color="teal"] {
+  background: var(--tag-teal-bg);
+  color: var(--tag-teal-fg);
+}
+
 /* ---------- Empty, error and loading states ---------- */
 
 .empty {

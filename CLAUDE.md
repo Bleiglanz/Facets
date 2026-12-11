@@ -11,8 +11,9 @@ Read all three completely, and read every file in `sql/`, before writing code.**
 
 ## The database is the foundation
 
-- `sql/01_core.sql` to `sql/04_app.sql` are tested migrations. **Never edit them.** Need
-  something more? Add `sql/05_<name>.sql` in the same style and a check in `sql/99_smoke.sql`.
+- Schema v2 is the baseline as of 2026-12-11. `sql/01_core.sql`, `sql/02_facets.sql`
+  and `sql/03_seed.sql` are never edited again. Database changes go into new files from
+  `sql/04_…` on, each with checks in `sql/99_smoke.sql`.
 - Permissions are enforced in the database by row level security. Never re-implement a rights
   check in Rust as the only guard, and never work around RLS (no owner connection at run
   time, no `security definer` shortcuts added for convenience).
