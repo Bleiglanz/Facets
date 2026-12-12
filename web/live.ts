@@ -4,7 +4,12 @@
 // A browser opens at most six HTTP/1.1 connections to a host, and an event stream holds
 // one for as long as its page lives. So a page gives its stream up when it is hidden for
 // good (navigation, back/forward cache), and the server ends the oldest stream of a session
-// that holds more than a few. After any gap the listeners are told to refetch.
+// that holds more than a few.
+//
+// Every event has an id. A stream that opens after another says which id the page saw
+// last, and the server sends what was missed in between; when it cannot (it restarted, too
+// much happened, its own connection to the database was interrupted) it sends "resync",
+// and the listeners refetch what is on screen.
 
 export interface LiveEvent {
   object: string;
@@ -16,6 +21,8 @@ import { initial, loginUrl, scopeKey, scopeList, step, streamUrl, type Effect, t
 type Listener = (e: LiveEvent) => void;
 
 let source: EventSource | null = null;
+/** The id of the last event any stream of this page delivered. */
+let lastId = "";
 let state: Stream = initial();
 let pageScopes: string[] = [];
 let treeScopesFn: () => string[] = () => [];
@@ -183,17 +190,32 @@ function connect() {
 
 function openSource() {
   closeSource();
-  const es = new EventSource(streamUrl(state.key));
+  const es = new EventSource(streamUrl(state.key, lastId));
   source = es;
-  es.onopen = () => {
-    if (es === source) dispatch({ type: "opened" });
+  const seen = (msg: Event) => {
+    const id = (msg as MessageEvent).lastEventId;
+    if (es === source && id) lastId = id;
   };
+  es.onopen = () => {
+    // With an id the server catches the stream up; this also holds when the browser
+    // reconnects by itself, which sends the id of its own accord.
+    if (es === source) dispatch({ type: "opened", caught: lastId !== "" });
+  };
+  // Where the stream stands: sent when it opens and now and then while nothing of its
+  // own happens.
+  es.addEventListener("hello", seen);
+  // The server cannot say what was missed.
+  es.addEventListener("resync", (msg) => {
+    seen(msg);
+    if (es === source) resync();
+  });
   // A newer stream of this session took our place (other tabs, pages the browser keeps
   // alive).
   es.addEventListener("replaced", () => {
     if (es === source) dispatch({ type: "replaced" });
   });
   es.onmessage = (msg) => {
+    seen(msg);
     let data: LiveEvent;
     try {
       data = JSON.parse(msg.data);

@@ -817,3 +817,328 @@
   justify-content: space-between;
   margin-top: var(--space-2);
 }
+
+/* ---------- Cells with several targets, and select cells ---------- */
+
+.grid-chips {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.grid-chips > .chip {
+  flex: none;
+  max-width: 100%;
+}
+
+.grid-editor--relation,
+.grid-editor--choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  overflow: hidden;
+}
+
+.relation-picker {
+  flex-wrap: wrap;
+}
+
+.relation-picker__chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.relation-picker__chips:empty {
+  display: none;
+}
+
+.relation-picker__chips:not(:empty) + .relation-picker__value {
+  margin-left: 0;
+  padding: 0 var(--space-1);
+  color: var(--text-muted);
+}
+
+.choice-picker {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.choice-picker__value {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--control-height-sm);
+  margin-left: calc(var(--space-2) * -1);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-ui);
+  cursor: pointer;
+}
+
+.choice-picker__value:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.choice-picker__value:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.choice-picker__value:disabled {
+  cursor: default;
+}
+
+/* The dropdown of a select cell. */
+.choice-popover {
+  display: flex;
+  flex-direction: column;
+  min-width: calc(var(--popover-width) - var(--space-16));
+  max-height: 300px;
+  overflow-y: auto;
+  outline: none;
+}
+
+.choice-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-height-sm);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.choice-option:hover,
+.choice-option.is-active {
+  background: var(--bg-hover);
+}
+
+.choice-option:focus-visible {
+  outline: none;
+  background: var(--bg-active);
+}
+
+.choice-option__check,
+.relation-option__check {
+  flex: none;
+  color: var(--accent);
+}
+
+/* The picker of a cell with several targets: the chosen ones as chips above the list. */
+.relation-popover__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+
+.relation-popover__chips[hidden] {
+  display: none;
+}
+
+.chip--picked {
+  padding-right: var(--space-1);
+  cursor: grab;
+}
+
+.chip--picked.chip--muted {
+  padding-right: var(--space-2);
+  cursor: default;
+}
+
+.chip--picked:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.chip--picked.is-ghost,
+.option-row.is-ghost {
+  opacity: 0.4;
+}
+
+.chip__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.relation-popover--multi .relation-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.relation-option__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.relation-popover--multi .relation-option.is-selected {
+  color: var(--text);
+}
+
+.relation-option:not(.is-selected) > .relation-option__check {
+  visibility: hidden;
+}
+
+.relation-popover__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: var(--border-width) solid var(--border);
+  font-size: var(--text-xs);
+}
+
+/* ---------- The options of a select column ---------- */
+
+.options-editor {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.options-editor__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: 100%;
+}
+
+.options-editor__list:empty {
+  display: none;
+}
+
+.option-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.option-row__grip {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: var(--avatar-size-sm);
+  height: var(--control-height-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: grab;
+}
+
+.option-row__grip:hover {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+}
+
+.option-row__grip:focus-visible,
+.swatch:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.option-row__label {
+  flex: 1;
+  min-width: 0;
+}
+
+.option-row__colors {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+}
+
+.swatch {
+  width: var(--swatch-size);
+  height: var(--swatch-size);
+  padding: 0;
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-full);
+  background: var(--tag-gray-solid);
+  cursor: pointer;
+}
+
+.swatch[data-color="blue"] {
+  background: var(--tag-blue-solid);
+}
+
+.swatch[data-color="green"] {
+  background: var(--tag-green-solid);
+}
+
+.swatch[data-color="amber"] {
+  background: var(--tag-amber-solid);
+}
+
+.swatch[data-color="red"] {
+  background: var(--tag-red-solid);
+}
+
+.swatch[data-color="purple"] {
+  background: var(--tag-purple-solid);
+}
+
+.swatch[data-color="pink"] {
+  background: var(--tag-pink-solid);
+}
+
+.swatch[data-color="teal"] {
+  background: var(--tag-teal-solid);
+}
+
+.swatch.is-selected {
+  box-shadow:
+    0 0 0 var(--border-width-strong) var(--bg-elevated),
+    0 0 0 calc(var(--border-width-strong) * 2) var(--text);
+}
+
+.switch-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+
+.switch-row > span {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.switch-row__title {
+  color: var(--text);
+  font-size: var(--text-ui);
+}
+
+@media (max-width: 520px) {
+  .option-row {
+    flex-wrap: wrap;
+  }
+
+  .option-row__colors {
+    order: 3;
+    width: 100%;
+    padding-left: calc(var(--avatar-size-sm) + var(--space-2));
+  }
+}

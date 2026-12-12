@@ -34,6 +34,9 @@ pub struct Message {
     /// read it.
     #[sqlx(skip)]
     pub made: Vec<crate::model::refs::Ref>,
+    /// The tags the caller can read.
+    #[sqlx(skip)]
+    pub tags: Vec<crate::model::tags::Tag>,
 }
 
 /// Loads the attachments of a page of messages in one query.
@@ -54,7 +57,9 @@ async fn with_files(conn: &mut PgConnection, messages: &mut [Message]) -> AppRes
         let targets: Vec<Uuid> = made.iter().map(|m| m.1).collect();
         crate::model::refs::resolve(conn, &targets).await?
     };
+    let mut tags = crate::model::tags::of_many(conn, &ids).await?;
     for m in messages {
+        m.tags = tags.remove(&m.id).unwrap_or_default();
         m.files = files.remove(&m.id).unwrap_or_default();
         m.made = made
             .iter()
@@ -139,6 +144,32 @@ pub async fn page_at(
     rows.reverse();
     with_files(conn, &mut rows).await?;
     Ok((rows, more))
+}
+
+/// The live, readable messages among `ids` that lie in `container`, oldest first.
+pub async fn some(
+    conn: &mut PgConnection,
+    container: Uuid,
+    ids: &[Uuid],
+) -> AppResult<Vec<Message>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "select {COLS}
+         from object o
+         join message m on m.object_id = o.id
+         left join principal p on p.object_id = o.created_by
+         where o.id = any($2) and o.container_id = $1 and o.deleted_at is null
+         order by o.id"
+    );
+    let mut found: Vec<Message> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(container)
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await?;
+    with_files(conn, &mut found).await?;
+    Ok(found)
 }
 
 /// One live message, or None when it is deleted, unknown or unreadable.

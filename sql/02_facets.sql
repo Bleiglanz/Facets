@@ -1,35 +1,211 @@
--- 06_part2_functions.sql
--- Migration 5: the functions of part 2.
---   * channels, direct messages, messages (post, edit, delete)
---   * tickets, files, saved views
---   * mention and embed edges, rich-text save with references
---   * notifications
---   * "make an X from this"
---   * workflow editing and assignment
--- Run as the schema owner after 05_part2_model.sql.
+-- 02_facets.sql
+-- Schema v2, part 2 of 3: the facets built on the core.
+--   channel, message, ticket, file, view; notifications and read markers;
+--   mentions and embeds; "make an X from this"; workflow editing.
+-- Run as the schema owner after 01_core.sql.
 
 begin;
 
 -- ---------------------------------------------------------------------------
--- Internal helpers
+-- New facets
 -- ---------------------------------------------------------------------------
 
--- The master row of an object whose creator function has checked the rights itself
--- (object_create demands write; messages need only comment). Same result as
--- object_create otherwise: the effective acl of the container, the creator from actor(),
--- one "create" entry in the log. No workflow.
-create function object_insert_plain(p_facet int, p_container uuid) returns uuid
-language plpgsql security definer set search_path from current as $$
-declare
-  v_id  uuid := uuidv7();
-  v_acl bigint;
+create table channel (
+  object_id uuid primary key references object,
+  name      text not null,
+  topic     text not null default '',
+  is_direct boolean not null default false
+);
+-- A direct channel is named after its two participants ("<lower id>:<higher id>"),
+-- so there is exactly one per pair.
+create unique index channel_direct_pair on channel (name) where is_direct;
+
+create table message (
+  object_id uuid primary key references object,
+  content   jsonb not null,          -- rich text as editor JSON, validated by the server
+  body      text  not null,          -- plain-text projection, computed by the server
+  edited_at timestamptz
+) partition by range (object_id);     -- ids are time-ordered, so this is partitioning by time
+create table message_default partition of message default;   -- safety net; see partitions_ensure()
+
+create sequence ticket_number;
+create table ticket (
+  object_id   uuid primary key references object,
+  number      bigint not null unique default nextval('ticket_number'),
+  title       text not null,
+  description text not null default '',     -- projection of the rich text
+  priority    int references column_choice,   -- the assignee is a relation column
+  due         date
+);
+
+create table file (
+  object_id  uuid primary key references object,
+  name       text   not null check (name <> ''),
+  media_type text   not null,
+  size       bigint not null check (size >= 0),
+  sha256     bytea  not null check (octet_length(sha256) = 32)
+);
+
+create table saved_view (                   -- facet name: "view"
+  object_id    uuid primary key references object,
+  name         text not null,
+  source       uuid not null references object,     -- a datatable, or a space for tickets
+  source_facet int  not null references facet_def,  -- the row facet, or the ticket facet
+  renderer     text not null check (renderer in ('grid', 'board', 'calendar', 'chart')),
+  config       jsonb not null default '{}' check (jsonb_typeof(config) = 'object')
+);
+
+insert into facet_def (name, pg_table, is_system) values
+  ('channel', 'channel',    true),
+  ('message', 'message',    true),
+  ('ticket',  'ticket',     true),
+  ('file',    'file',       true),
+  ('view',    'saved_view', true);
+
+-- Messages have no logged columns: they are not logged per field.
+insert into column_def (facet_id, name, pg_name, kind, role, is_system, target_facet) values
+  (facet('channel'), 'Name',        'name',        'text',     'title',    true, null),
+  (facet('channel'), 'Topic',       'topic',       'text',     null,       true, null),
+  (facet('ticket'),  'Title',       'title',       'text',     'title',    true, null),
+  (facet('ticket'),  'Description', 'description', 'richtext', 'body',     true, null),
+  (facet('ticket'),  'Assignee',    'assignee',    'relation', 'assignee', true, facet('principal')),
+  (facet('ticket'),  'Priority',    'priority',    'choice',   null,       true, null),
+  (facet('ticket'),  'Due',         'due',         'date',     'due',      true, null),
+  (facet('file'),    'Name',        'name',        'text',     'title',    true, null),
+  (facet('view'),    'Name',        'name',        'text',     'title',    true, null);
+
+-- The priorities of a ticket are a choice column like any other.
+insert into column_choice (column_id, label, color, position)
+select c.id, v.label, v.color, v.position
+from column_def c,
+     (values ('low', 'gray', 1), ('normal', 'blue', 2), ('high', 'amber', 3), ('urgent', 'red', 4))
+       as v (label, color, position)
+where c.facet_id = facet('ticket') and c.pg_name = 'priority';
+
+do $$
 begin
-  select acl_id into strict v_acl from object where id = p_container and deleted_at is null;
-  insert into object (id, facet_id, container_id, acl_id, created_by)
-  values (v_id, p_facet, p_container, v_acl, actor());
-  insert into op (actor, object_id, kind) values (actor(), v_id, 'create');
-  return v_id;
+  perform facet_secure(facet('channel'));
+  perform facet_secure(facet('message'), false);   -- changed through functions only
+  perform facet_secure(facet('ticket'));
+  perform facet_secure(facet('file'),    false);
+  perform facet_secure(facet('view'),    false);
 end $$;
+
+create index file_sha256 on file (sha256);
+create index saved_view_source on saved_view (source);
+
+-- Full-text search. Queries must use the same expressions:
+--   to_tsvector('simple', body) @@ websearch_to_tsquery('simple', $1)
+--   to_tsvector('simple', title || ' ' || description) @@ websearch_to_tsquery('simple', $1)
+create index message_fts on message using gin (to_tsvector('simple', body));
+create index ticket_fts on ticket using gin (to_tsvector('simple', title || ' ' || description));
+
+-- ---------------------------------------------------------------------------
+-- Guards
+-- ---------------------------------------------------------------------------
+
+-- True when the statement runs inside one of the owner's functions and not as a direct
+-- write of the application role.
+create function in_owner_function(p_table oid) returns boolean
+language sql stable set search_path from current as $$
+  select current_user = (select pg_get_userbyid(relowner) from pg_class where oid = p_table)
+$$;
+
+-- A ticket keeps its number; its description changes only through richtext_save.
+create function ticket_guard() returns trigger
+language plpgsql set search_path from current as $$
+begin
+  if new.number <> old.number then
+    raise exception 'a ticket keeps its number';
+  end if;
+  if new.description is distinct from old.description and not in_owner_function(tg_relid) then
+    raise exception 'the description changes only through richtext_save';
+  end if;
+  return new;
+end $$;
+
+create trigger ticket_guard before update on ticket
+  for each row execute function ticket_guard();
+
+-- A channel stays direct or not, and a direct channel keeps the name that identifies its pair.
+create function channel_guard() returns trigger
+language plpgsql set search_path from current as $$
+begin
+  if new.is_direct <> old.is_direct then
+    raise exception 'a channel cannot be turned into or out of a direct conversation';
+  end if;
+  if old.is_direct and new.name <> old.name then
+    raise exception 'a direct conversation has no name of its own';
+  end if;
+  return new;
+end $$;
+
+create trigger channel_guard before update on channel
+  for each row execute function channel_guard();
+
+-- A message's rights are its container's: it can never become an override point.
+create function acl_guard() returns trigger
+language plpgsql security definer set search_path from current as $$
+begin
+  if new.owner_object is not null and exists (
+       select 1 from object o where o.id = new.owner_object and o.facet_id = facet('message')) then
+    raise exception 'a message cannot have permissions of its own';
+  end if;
+  return new;
+end $$;
+
+create trigger acl_guard before insert or update of owner_object on acl
+  for each row execute function acl_guard();
+
+-- ---------------------------------------------------------------------------
+-- Notifications and read markers: private to their principal
+-- ---------------------------------------------------------------------------
+
+create table notification (
+  id           bigint generated always as identity primary key,
+  principal_id uuid not null references principal,
+  object_id    uuid not null references object,
+  kind         text not null check (kind in ('mention', 'assigned', 'reply', 'state')),
+  actor        uuid not null references principal,
+  created_at   timestamptz not null default now(),
+  read_at      timestamptz
+);
+create index notification_inbox on notification (principal_id, read_at, created_at desc);
+
+create table read_marker (
+  principal_id uuid not null references principal,
+  container_id uuid not null references object,
+  last_read_at timestamptz not null,
+  primary key (principal_id, container_id)
+);
+
+alter table notification enable row level security;
+create policy notification_own on notification for all to app_user
+  using (principal_id = app_principal())
+  with check (principal_id = app_principal());
+grant select, update (read_at) on notification to app_user;   -- inserted by owner code only
+
+alter table read_marker enable row level security;
+create policy read_marker_own on read_marker for all to app_user
+  using (principal_id = app_principal())
+  with check (principal_id = app_principal());
+grant select, insert, update on read_marker to app_user;
+
+-- The inbox updates live: every change tells the session of that principal, which listens
+-- on its own principal id. Payload: "<principal_id> ".
+create function notification_notify() returns trigger
+language plpgsql security definer set search_path from current as $$
+begin
+  perform pg_notify('op', new.principal_id::text || ' ');
+  return null;
+end $$;
+
+create trigger notification_notify after insert or update on notification
+  for each row execute function notification_notify();
+
+-- ---------------------------------------------------------------------------
+-- Internal helpers
+-- ---------------------------------------------------------------------------
 
 -- Whether a principal (directly, through a group, or as the master) holds a right on an acl.
 create function principal_has_right(p_principal uuid, p_acl bigint, p_right int) returns boolean
@@ -91,101 +267,6 @@ begin
     returning dst)
   select coalesce(array_agg(dst), '{}') into v_new from ins;
   return v_new;
-end $$;
-
--- Messages and direct channels do not take part in the generic move, delete and restore.
-create function object_guard_structural(p_obj uuid) returns void
-language plpgsql security definer set search_path from current as $$
-begin
-  if exists (select 1 from object o where o.id = p_obj and o.facet_id = facet('message')) then
-    raise exception 'messages are deleted by their author and restored with their channel';
-  end if;
-  if exists (select 1 from channel c where c.object_id = p_obj and c.is_direct) then
-    raise exception 'a direct conversation cannot be moved or deleted';
-  end if;
-end $$;
-
--- ---------------------------------------------------------------------------
--- Move, delete and restore, as in 01_core.sql and 04_app.sql, plus the guard above.
--- ---------------------------------------------------------------------------
-
-create or replace function object_move(p_obj uuid, p_container uuid) returns void
-language plpgsql security definer set search_path from current as $$
-declare
-  v_old_container uuid;
-  v_old_acl bigint;
-  v_new_acl bigint;
-  v_own_acl bigint;
-begin
-  perform object_guard_structural(p_obj);
-  select container_id, acl_id into strict v_old_container, v_old_acl from object where id = p_obj;
-  select acl_id into strict v_new_acl from object where id = p_container and deleted_at is null;
-  if v_old_container is null then
-    raise exception 'root objects cannot be moved';
-  end if;
-  if not has_right(v_old_acl, 4) or not has_right(v_new_acl, 4) then
-    perform deny();
-  end if;
-
-  update object set container_id = p_container where id = p_obj;   -- object_guard checks cycles
-
-  select id into v_own_acl from acl where owner_object = p_obj;
-  if v_own_acl is not null then
-    update acl set parent_id = v_new_acl where id = v_own_acl;
-  elsif v_old_acl <> v_new_acl then
-    perform acl_rematerialize(p_obj, v_old_acl, v_new_acl);
-  end if;
-
-  insert into op (actor, object_id, kind, old, new)
-  values (actor(), p_obj, 'move', to_jsonb(v_old_container), to_jsonb(p_container));
-end $$;
-
-create or replace function object_delete(p_obj uuid) returns void
-language plpgsql security definer set search_path from current as $$
-declare
-  v_acl bigint;
-  v_ts  timestamptz := clock_timestamp();
-begin
-  perform object_guard_structural(p_obj);
-  select acl_id into strict v_acl from object where id = p_obj and deleted_at is null;
-  if not has_right(v_acl, 4) then
-    perform deny();
-  end if;
-  with recursive sub as (
-    select id from object where id = p_obj
-    union all
-    select o.id from object o join sub s on o.container_id = s.id where o.deleted_at is null
-  )
-  update object set deleted_at = v_ts where id in (select id from sub);
-  insert into op (actor, object_id, kind, new) values (actor(), p_obj, 'delete', to_jsonb(v_ts));
-end $$;
-
-create or replace function object_restore(p_obj uuid) returns void
-language plpgsql security definer set search_path from current as $$
-declare
-  v_acl bigint;
-  v_ts  timestamptz;
-  v_container uuid;
-begin
-  perform object_guard_structural(p_obj);
-  select acl_id, deleted_at, container_id into v_acl, v_ts, v_container
-  from object where id = p_obj;
-  if not found or not has_right(v_acl, 4) then
-    perform deny();
-  end if;
-  if v_ts is null then
-    raise exception 'object is not deleted';
-  end if;
-  if exists (select 1 from object where id = v_container and deleted_at is not null) then
-    raise exception 'restore the container first';
-  end if;
-  with recursive sub as (
-    select id from object where id = p_obj
-    union all
-    select o.id from object o join sub s on o.container_id = s.id where o.deleted_at = v_ts
-  )
-  update object set deleted_at = null where id in (select id from sub);
-  insert into op (actor, object_id, kind, old) values (actor(), p_obj, 'restore', to_jsonb(v_ts));
 end $$;
 
 -- ---------------------------------------------------------------------------
@@ -295,7 +376,7 @@ begin
     raise exception 'a reply cannot be replied to';
   end if;
 
-  v_id := object_insert_plain(facet('message'), p_container);
+  v_id := object_create(facet('message'), p_container, null, 2);
   insert into message (object_id, content, body) values (v_id, p_content, p_body);
 
   v_people := mention_people(refs_replace(v_id, null, 'mention', p_mentions));
@@ -355,7 +436,7 @@ begin
   -- For a reply the place is where its thread was started.
   select case when p.facet_id = facet('message') then p.container_id else p.id end into v_place
   from object p where p.id = v_container;
-  if not ((v_author = app_principal() and has_right(v_acl, 1)) or may_admin(v_place)) then
+  if not ((v_author = app_principal() and has_right(v_acl, 1)) or can(v_place, 8)) then
     perform deny();
   end if;
   with recursive sub as (
@@ -363,7 +444,7 @@ begin
     union all
     select o.id from object o join sub s on o.container_id = s.id where o.deleted_at is null
   )
-  update object set deleted_at = v_ts where id in (select id from sub);
+  update object set deleted_at = v_ts, deleted_by = actor() where id in (select id from sub);
   insert into op (actor, object_id, kind, new) values (actor(), p_obj, 'delete', to_jsonb(v_ts));
 end $$;
 
@@ -381,29 +462,24 @@ begin
     raise exception 'tickets live in spaces';
   end if;
   v_id := object_create(facet('ticket'), p_container);   -- needs write on the container
-  insert into ticket (object_id, title) values (v_id, p_title);
+  insert into ticket (object_id, title, priority)
+  values (v_id, p_title,
+          (select ch.id from column_choice ch join column_def c on c.id = ch.column_id
+           where c.facet_id = facet('ticket') and c.pg_name = 'priority' and ch.label = 'normal'));
   return v_id;
 end $$;
 
-create function ticket_assigned() returns trigger
-language plpgsql security definer set search_path from current as $$
-begin
-  if new.assignee is not null
-     and (tg_op = 'INSERT' or new.assignee is distinct from old.assignee) then
-    perform notification_add(array[new.assignee], new.object_id, 'assigned');
-  end if;
-  return null;
-end $$;
 
-create trigger ticket_assigned after insert or update of assignee on ticket
-  for each row execute function ticket_assigned();
 
 create function ticket_state_changed() returns trigger
 language plpgsql security definer set search_path from current as $$
 begin
   if new.facet_id = facet('ticket') then
     perform notification_add(
-      array[new.created_by, (select assignee from ticket where object_id = new.id)],
+      array[new.created_by] || coalesce((
+        select array_agg(e.dst)
+        from edge e join column_def c on c.id = e.src_column
+        where e.src = new.id and c.role = 'assignee'), '{}'),
       new.id, 'state');
   end if;
   return null;
@@ -437,7 +513,7 @@ begin
               and has_right(c.acl_id, 2))) then
     perform deny();
   end if;
-  v_id := object_insert_plain(facet('file'), p_container);
+  v_id := object_create(facet('file'), p_container, null, 0);   -- rights checked above
   insert into file (object_id, name, media_type, size, sha256)
   values (v_id, p_name, p_media_type, p_size, p_sha256);
   if c.facet_id = facet('message') then
@@ -726,7 +802,7 @@ begin
     if not is_master() then
       perform deny();
     end if;
-  elsif not may_admin(f.owner_object) then
+  elsif not can(f.owner_object, 8) then
     perform deny();
   end if;
   if not facet_takes_workflow(p_facet) then
@@ -744,7 +820,7 @@ end $$;
 create function container_workflow_set(p_container uuid, p_facet int, p_workflow int) returns void
 language plpgsql security definer set search_path from current as $$
 begin
-  if not may_admin(p_container) then
+  if not can(p_container, 8) then
     perform deny();
   end if;
   if not exists (select 1 from space where object_id = p_container) then
@@ -764,12 +840,39 @@ end $$;
 
 -- Internal functions: not callable by the application role.
 revoke execute on function
-  object_insert_plain(int, uuid),
   principal_has_right(uuid, bigint, int),
   notification_add(uuid[], uuid, text),
   mention_people(uuid[]),
-  refs_replace(uuid, int, text, uuid[]),
-  object_guard_structural(uuid)
+  refs_replace(uuid, int, text, uuid[])
 from public;
+
+-- How many people can read an object: users with the read right, directly or through a
+-- group. The master is not counted. Only for callers who can read the object themselves;
+-- it tells them a number, never who.
+create function reader_count(p_obj uuid) returns int
+language plpgsql stable security definer set search_path from current as $$
+declare
+  v_acl bigint;
+begin
+  select acl_id into v_acl from object where id = p_obj and deleted_at is null;
+  if not found or not has_right(v_acl, 1) then
+    perform deny();
+  end if;
+  return (
+    select count(*)::int
+    from principal p join object o on o.id = p.object_id
+    where p.kind = 'user' and o.deleted_at is null
+      and p.object_id <> system_principal()
+      and principal_has_right(p.object_id, v_acl, 1));
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- Partitions for the coming months, before the first row is written
+-- ---------------------------------------------------------------------------
+
+do $$
+begin
+  perform partitions_ensure(3);
+end $$;
 
 commit;

@@ -1,7 +1,8 @@
--- 02_seed.sql
--- Bootstrap data: principals, root spaces, the document workflow,
--- one starter document and two starter tables linked by a relation.
--- Run once after 01_core.sql, as the schema owner.
+-- 03_seed.sql
+-- Schema v2, part 3 of 3: bootstrap data.
+--   the system principal and "everyone", the Directory and Home spaces, the document and
+--   ticket workflows, the space for direct messages, one starter document and two tables.
+-- Run once, as the schema owner, after 02_facets.sql.
 
 begin;
 
@@ -13,7 +14,6 @@ declare
   a_dir bigint;
   dir   uuid := uuidv7();
   home  uuid;
-  admin uuid;
   doc   uuid;
   companies uuid;
   contacts  uuid;
@@ -22,17 +22,17 @@ declare
 begin
   -- Document workflow: draft -> review -> approved, with the way back.
   insert into workflow (name) values ('document review') returning id into wf;
-  insert into workflow_state (workflow_id, id, name, category, is_initial) values
-    (wf, 1, 'draft',    'open',   true),
-    (wf, 2, 'review',   'active', false),
-    (wf, 3, 'approved', 'done',   false);
+  insert into workflow_state (workflow_id, id, name, category, is_initial, position) values
+    (wf, 1, 'draft',    'open',   true,  1),
+    (wf, 2, 'review',   'active', false, 2),
+    (wf, 3, 'approved', 'done',   false, 3);
   insert into workflow_transition (workflow_id, from_state, to_state) values
     (wf, 1, 2), (wf, 2, 3), (wf, 2, 1), (wf, 3, 1);
   update facet_def set workflow_id = wf where name = 'document';
 
   -- Bootstrap by hand: the directory space, the system principal and the everyone group
-  -- reference each other, so created_by is checked at the end of this block.
-  set constraints object_created_by_fkey deferred;
+  -- reference each other, so created_by and updated_by are checked at the end of this block.
+  set constraints object_created_by_fkey, object_updated_by_fkey deferred;
 
   insert into acl default values returning id into a_dir;
   insert into object (id, facet_id, acl_id, created_by)
@@ -51,17 +51,14 @@ begin
     (a_dir, evr, 1);
   insert into core_ref (name, object_id) values ('directory', dir);
 
-  set constraints object_created_by_fkey immediate;
+  set constraints object_created_by_fkey, object_updated_by_fkey immediate;
 
   -- From here on everything goes through the public functions, as the system principal.
   perform set_config('app.principal', sys::text, true);
 
-  admin := principal_create('user', 'admin');
-
   home := space_create('Home');
   insert into core_ref (name, object_id) values ('home', home);
   perform acl_grant(home, evr, 7);      -- everyone: read, comment, write
-  perform acl_grant(home, admin, 15);   -- admin: everything
 
   -- Starter document
   doc := document_create(home, 'Welcome',
@@ -86,6 +83,33 @@ begin
     'Notes', 'Met at the trade fair.'));
   perform row_create(contacts, jsonb_build_object(
     'Name', 'Ben Example', 'Email', 'ben@example.com', 'Company', globex));
+end $$;
+
+-- The space for direct messages and the ticket workflow.
+do $$
+declare
+  v_acl bigint;
+  v_id  uuid := uuidv7();
+  wf    int;
+begin
+  -- A root space nobody has rights on. Each channel in it is an override point that
+  -- does not inherit, with rights for exactly its two participants.
+  insert into acl default values returning id into v_acl;
+  insert into object (id, facet_id, acl_id, created_by)
+    values (v_id, facet('space'), v_acl, system_principal());
+  insert into space (object_id, name) values (v_id, 'Direct messages');
+  update acl set owner_object = v_id where id = v_acl;
+  insert into core_ref (name, object_id) values ('direct', v_id);
+
+  insert into workflow (name) values ('ticket') returning id into wf;
+  insert into workflow_state (workflow_id, id, name, category, is_initial, position) values
+    (wf, 1, 'open',        'open',   true,  1),
+    (wf, 2, 'in progress', 'active', false, 2),
+    (wf, 3, 'on hold',     'active', false, 3),
+    (wf, 4, 'closed',      'done',   false, 4);
+  insert into workflow_transition (workflow_id, from_state, to_state) values
+    (wf, 1, 2), (wf, 1, 4), (wf, 2, 3), (wf, 3, 2), (wf, 2, 4), (wf, 4, 1);
+  update facet_def set workflow_id = wf where name = 'ticket';
 end $$;
 
 commit;

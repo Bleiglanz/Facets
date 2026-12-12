@@ -23,7 +23,8 @@ export async function session(browser: Browser, who: Who, opts: { viewport?: { w
   const ctx = await browser.newContext({
     baseURL: baseURL(),
     viewport: opts.viewport ?? { width: 1440, height: 900 },
-    colorScheme: opts.dark ? "dark" : "light",
+    // E2E_DARK=1 runs a spec in the dark theme, for its screenshots (SHOTS).
+    colorScheme: (opts.dark ?? !!process.env.E2E_DARK) ? "dark" : "light",
     locale: "en-US",
     timezoneId: "Europe/Berlin",
   });
@@ -76,6 +77,10 @@ export interface NewColumn {
   name: string;
   kind: string;
   target?: string;
+  /** A relation whose cells hold several targets. */
+  multi?: boolean;
+  /** The first options of a select column. */
+  choices?: { label: string; color?: string }[];
 }
 
 /**

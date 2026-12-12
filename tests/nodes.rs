@@ -281,3 +281,27 @@ async fn pages_render_in_the_layout_and_errors_are_styled() {
     assert!(!body.contains("<html"));
     app.stop().await;
 }
+
+/// The load test reads how long a request waited for a database connection.
+#[tokio::test]
+async fn every_response_says_how_long_it_waited_for_a_connection() {
+    let app = TestApp::start().await;
+    app.create_user("ada", "ada-password-1").await;
+    let c = app.login("ada", "ada-password-1").await;
+    for path in ["/", "/trash", "/d/00000000-0000-7000-8000-00000000ffff"] {
+        let r = c.get(app.url(path)).send().await.unwrap();
+        let timing = r
+            .headers()
+            .get("server-timing")
+            .unwrap_or_else(|| panic!("{path}: no Server-Timing header"))
+            .to_str()
+            .unwrap()
+            .to_string();
+        let ms: f64 = timing
+            .strip_prefix("pool;dur=")
+            .unwrap_or_else(|| panic!("{timing}"))
+            .parse()
+            .unwrap();
+        assert!((0.0..5000.0).contains(&ms), "{timing}");
+    }
+}

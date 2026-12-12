@@ -122,6 +122,7 @@ pub async fn states(conn: &mut PgConnection, table: &Table) -> AppResult<Vec<Gro
             key: Some(name.clone()),
             label: name,
             category: Some(category),
+            color: None,
         })
         .collect())
 }
@@ -131,6 +132,8 @@ pub async fn board(conn: &mut PgConnection, table: &Table, spec: &Spec) -> AppRe
     let by = spec.group_by.unwrap_or(Key::State);
     let mut q = spec.query();
     q.moves = true;
+    // Within a column the cards stand in their manual order.
+    q.manual = true;
     let page = tables::rows(conn, table, &q).await?;
     let states = match by {
         Key::State => states(conn, table).await?,
@@ -178,11 +181,21 @@ pub async fn chart(conn: &mut PgConnection, table: &Table, spec: &Spec) -> AppRe
         let n: i64 = row.get("n");
         return Ok(json!({ "type": "number", "value": y, "rows": n, "y": sql.y_name }));
     }
-    let rows = query
-        .fetch_all(conn)
-        .await?
+    let fetched = query.fetch_all(conn).await?;
+    // The series in their own order (options by position, else by name), whichever x
+    // they first appear under.
+    let mut ranked: Vec<(i64, Option<String>)> =
+        fetched.iter().map(|r| (r.get("sr"), r.get("s"))).collect();
+    ranked.sort_by_key(|r| r.0);
+    ranked.dedup();
+    let order = ranked.into_iter().map(|r| r.1).collect();
+    let rows = fetched
         .into_iter()
         .map(|r| (r.get("x"), r.get("s"), r.get("y")))
         .collect();
-    Ok(chart_data(c, &sql.y_name, rows))
+    Ok(with_colors(
+        table,
+        c,
+        chart_data_in(c, &sql.y_name, rows, order),
+    ))
 }

@@ -7,9 +7,11 @@ import type Sortable from "sortablejs";
 import type { Chart as ChartJs } from "chart.js";
 import type { Island } from "./app";
 import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
-import { filterChip, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { TAGS_COLUMN, filterChip, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { tagChip, type Tag } from "./tags";
 import { type RelationValue } from "./relation";
-import { cellText } from "./logic/cells";
+import { between, cellText, choiceOf } from "./logic/cells";
+import { choiceChip } from "./choice";
 import {
   AGGREGATES,
   CHART_TYPES,
@@ -37,9 +39,6 @@ import iCalendarDays from "./icons/calendar-days.svg";
 import iChart from "./icons/chart-column.svg";
 import iLeft from "./icons/chevron-left.svg";
 import iRight from "./icons/chevron-right.svg";
-import iLow from "./icons/signal-low.svg";
-import iMedium from "./icons/signal-medium.svg";
-import iHigh from "./icons/signal-high.svg";
 
 const INCOMPLETE = "May be incomplete: parts of this are not visible to you";
 const SERIES = 8;
@@ -50,7 +49,8 @@ interface Column {
   kind: string;
   file: boolean;
   people?: boolean;
-  choices?: string[];
+  multi?: boolean;
+  choices?: { id: number; label: string; color: string }[];
   primary: boolean;
 }
 
@@ -67,14 +67,17 @@ interface Schema {
 interface RowData {
   id: string;
   cells: Record<string, unknown>;
-  relations: Record<string, RelationValue | null>;
-  meta?: { state?: string | null; category?: string | null; number?: number | null; to?: string[] };
+  relations: Record<string, RelationValue[] | null>;
+  meta?: { state?: string | null; category?: string | null; number?: number | null; position?: number | null; to?: string[] };
+  tags?: Tag[] | null;
 }
 
 interface Group {
   key: string | null;
   label: string;
   category: string | null;
+  /** The colour of the option, when the board is grouped by a select column. */
+  color?: string | null;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -129,7 +132,7 @@ export function mountView(host: HTMLElement): Island {
   const canWrite = () => !readonly && !!schema && (schema.rights & 4) !== 0;
   const noun = () => (schema?.tickets ? "ticket" : "row");
   const col = (id: unknown) => schema?.columns.find((c) => c.id === id);
-  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states)];
+  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states), TAGS_COLUMN];
   const hasStates = () => !!schema?.states?.length;
 
   const workingConfig = (): Config => viewSpec(renderer, config, filters, defaultGroup());
@@ -274,17 +277,16 @@ export function mountView(host: HTMLElement): Island {
 
   function ticketMeta(r: RowData): string {
     const cols = schema!.columns;
-    const priority = cols.find((c) => c.name === "Priority" && c.choices?.length);
+    const priority = cols.find((c) => c.name === "Priority" && c.kind === "choice");
     const due = cols.find((c) => c.name === "Due" && c.kind === "date");
     const assignee = cols.find((c) => c.people);
-    const p = priority ? String(r.cells[priority.id] ?? "") : "";
+    const p = priority ? choiceOf(priority, r.cells[priority.id]) : null;
     const d = due ? (r.cells[due.id] as string | null) : null;
-    const a = assignee ? r.relations[assignee.id] : null;
-    const icon = p === "urgent" ? iAlert : p === "high" ? iHigh : p === "low" ? iLow : iMedium;
+    const a = assignee ? (r.relations[assignee.id]?.[0] ?? null) : null;
     const late = !!d && d < ymd(new Date()) && r.meta?.category !== "done";
     const day = d ? new Date(d + "T00:00:00Z").toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }) : "";
     return `<span class="ticket-card__meta">
-      ${p ? `<span class="priority priority--${escapeHtml(p)}" title="Priority: ${escapeHtml(p)}">${iconMarkup(icon, "icon icon--sm")}<span class="sr-only">Priority ${escapeHtml(p)}</span></span>` : ""}
+      ${p ? `<span class="chip chip--tag priority" data-color="${escapeHtml(p.color)}" title="Priority: ${escapeHtml(p.label)}"><span class="sr-only">Priority </span>${escapeHtml(p.label)}</span>` : ""}
       ${d ? `<span class="due${late ? " due--late" : ""}" title="Due ${escapeHtml(d)}${late ? " (overdue)" : ""}">${iconMarkup(iCalendar, "icon icon--sm")}${escapeHtml(day)}</span>` : ""}
       <span class="ticket-card__spacer"></span>
       ${a && a.access !== false ? `<span class="avatar avatar--sm" data-color="${colorIndex(a.id)}" title="${escapeHtml(a.title || "")}" aria-hidden="true">${escapeHtml(initials(a.title || "?"))}</span>` : ""}
@@ -305,10 +307,12 @@ export function mountView(host: HTMLElement): Island {
   function card(r: RowData, skip?: Key | null): string {
     const state = r.meta?.state ?? "";
     return `<a class="ticket-card" href="${rowUrl(r.id)}" data-ticket="${r.id}" data-panel="${rowUrl(r.id)}?panel=1"
+        ${r.meta?.position != null ? `data-position="${r.meta.position}"` : ""}
         ${state ? `data-state="${escapeHtml(state)}"` : ""}>
       ${schema!.tickets ? `<span class="ticket-card__top"><span class="ticket-card__number">T-${escapeHtml(String(r.meta?.number ?? ""))}</span></span>` : ""}
       <span class="ticket-card__title">${escapeHtml(titleOf(r))}</span>
       ${schema!.tickets ? ticketMeta(r) : rowMeta(r, skip)}
+      ${r.tags?.length ? `<span class="ticket-card__tags">${r.tags.map((t) => tagChip(t, false)).join("")}</span>` : ""}
     </a>`;
   }
 
@@ -331,7 +335,8 @@ export function mountView(host: HTMLElement): Island {
     if (by === "state") return r.meta?.state ?? null;
     const c = col(by);
     if (!c) return null;
-    if (c.kind === "relation") return r.relations[c.id]?.id ?? null;
+    // A relation that groups holds one target at most.
+    if (c.kind === "relation") return r.relations[c.id]?.[0]?.id ?? null;
     if (c.kind === "boolean") return r.cells[c.id] ? "true" : "false";
     const v = r.cells[c.id];
     return v == null || v === "" ? null : String(v);
@@ -353,7 +358,13 @@ export function mountView(host: HTMLElement): Island {
           ${by === "state" && !other ? `data-state="${escapeHtml(g.key ?? "")}"` : ""} ${g.key == null && !other ? "data-nogroup" : ""}
           aria-label="${escapeHtml(g.label)}, ${plural(rows.length, noun())}">
         <header class="board-col__head">
-          ${by === "state" || other ? `<span class="badge badge--${escapeHtml(g.category ?? "open")}">${escapeHtml(g.label)}</span>` : `<span class="board-col__name truncate">${escapeHtml(g.label)}</span>`}
+          ${
+            by === "state" || other
+              ? `<span class="badge badge--${escapeHtml(g.category ?? "open")}">${escapeHtml(g.label)}</span>`
+              : g.color
+                ? choiceChip({ id: 0, label: g.label, color: g.color })
+                : `<span class="board-col__name truncate">${escapeHtml(g.label)}</span>`
+          }
           <span class="board-col__count" data-count>${rows.length}</span>
         </header>
         <div class="board-col__cards" ${other ? "" : "data-cards"}>${rows.map((r) => card(r, by)).join("")}</div>
@@ -392,12 +403,26 @@ export function mountView(host: HTMLElement): Island {
     const board = body.querySelector<HTMLElement>(".board");
     if (destroyed || !board || sortables.length) return;
     const c = by === "state" ? null : col(by);
+    const manual = !config.sorts?.length;
+    /** The place between the cards that now stand before and after `item`. */
+    const place = (item: HTMLElement): number | null => {
+      const pos = (el: Element | null) => (el instanceof HTMLElement && el.dataset.position ? Number(el.dataset.position) : null);
+      return between(pos(item.previousElementSibling), pos(item.nextElementSibling));
+    };
+    const reorder = async (item: HTMLElement) => {
+      const position = manual ? place(item) : null;
+      if (position === null) return;
+      await request("POST", `/ui/nodes/${item.dataset.ticket}/reorder`, { position: String(position) });
+      item.dataset.position = String(position);
+    };
     for (const cards of board.querySelectorAll<HTMLElement>("[data-cards]")) {
       sortables.push(
         SortableJs.create(cards, {
           group: `board-${source}`,
           animation: 120,
-          sort: false,
+          // Within a column the cards have the order they were dragged into, unless the
+          // view sorts them by something.
+          sort: manual,
           draggable: ".ticket-card",
           ghostClass: "is-ghost",
           chosenClass: "is-chosen",
@@ -436,7 +461,25 @@ export function mountView(host: HTMLElement): Island {
               }
               return;
             }
-            if (ev.to === from || !target) return;
+            if (!target) return;
+            if (ev.to === from) {
+              // The same column: only the card's place among the others changed.
+              if (ev.oldIndex === ev.newIndex) return;
+              item.classList.add("is-saving");
+              saving++;
+              try {
+                await reorder(item);
+              } catch (e) {
+                back();
+                toastError(e);
+              } finally {
+                shown = "";
+                saving--;
+                item.classList.remove("is-saving");
+                refresh();
+              }
+              return;
+            }
             counts();
             const key = target.hasAttribute("data-nogroup") ? null : (target.dataset.group ?? null);
             item.classList.add("is-saving");
@@ -446,9 +489,14 @@ export function mountView(host: HTMLElement): Island {
                 await request("POST", `/ui/nodes/${item.dataset.ticket}/state`, { state: key ?? "" });
                 item.dataset.state = key ?? "";
               } else if (c) {
-                const value = c.kind === "boolean" ? key === "true" : key;
+                // The value of the column the card was dropped in: an option's id, the one
+                // target of a relation, a checkbox, or a text.
+                const value =
+                  c.kind === "boolean" ? key === "true" : c.kind === "choice" ? (key == null ? null : Number(key)) : c.kind === "relation" ? (key ? [key] : []) : key;
                 await request("PATCH", `/api/tables/${source}/rows/${item.dataset.ticket}`, { [c.id]: value }, true);
               }
+              // And where in that column it was dropped. The group is set either way.
+              await reorder(item).catch(() => {});
             } catch (e) {
               // Refused: the card snaps back and the reason is shown.
               back();
@@ -570,7 +618,9 @@ export function mountView(host: HTMLElement): Island {
   interface ChartData {
     type: string;
     labels: string[];
-    series: { name: string; data: (number | null)[] }[];
+    series: { name: string; data: (number | null)[]; color?: string | null }[];
+    /** By a select column: the colour of each label's option (none for "empty"). */
+    colors?: (string | null)[];
     y: string;
     value?: number | null;
     rows?: number;
@@ -621,6 +671,13 @@ export function mountView(host: HTMLElement): Island {
     Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
     Chart.defaults.color = text;
     const legend = pie || series.length > 1;
+    // Options of a select column keep their own colours: per label when the chart is drawn
+    // by one (a pie, or bars of one series), per series when it is the series.
+    const tag = (c?: string | null) => (c ? token(`--tag-${c}-solid`) : "");
+    const neutral = token("--tag-gray-solid");
+    const byLabel = data.colors && data.type !== "line" && (pie || series.length === 1) ? labels.map((_, i) => tag(data.colors![i]) || neutral) : null;
+    const tagged = series.some((s) => s.color);
+    const hue = (s: { color?: string | null }, i: number) => (tagged ? tag(s.color) || neutral : palette[i]);
     chart = new Chart(canvas, {
       type: data.type as "bar" | "line" | "pie",
       data: {
@@ -628,14 +685,14 @@ export function mountView(host: HTMLElement): Island {
         datasets: series.map((s, i) => ({
           label: s.name,
           data: (pie ? s.data.slice(0, SERIES) : s.data) as number[],
-          backgroundColor: pie ? palette : palette[i],
-          borderColor: pie ? surface : palette[i],
+          backgroundColor: byLabel ?? (pie ? palette : hue(s, i)),
+          borderColor: pie ? surface : hue(s, i),
           borderWidth: data.type === "bar" ? 0 : 2,
           borderRadius: 4,
           maxBarThickness: 48,
           pointRadius: 4,
           pointHoverRadius: 6,
-          pointBackgroundColor: palette[i],
+          pointBackgroundColor: hue(s, i),
           pointBorderColor: surface,
           pointBorderWidth: 2,
           tension: 0,

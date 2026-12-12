@@ -48,7 +48,14 @@ test("a ticket is created, assigned and dragged across the board; an illegal dra
 
   // The properties come from the catalog: priority, due date, assignee.
   const prop = (name: string) => panel.locator(`.props .prop-name:has-text("${name}") + .prop-value`);
-  await prop("Priority").locator("select").selectOption("high");
+  // The priority is a select column: a dropdown of its options as coloured chips.
+  await expect(prop("Priority").locator(".chip--tag")).toHaveText("normal");
+  await prop("Priority").locator(".choice-picker__value").click();
+  const options = a.page.locator(".choice-popover .choice-option");
+  await expect(options).toHaveText(["Empty", "low", "normal", "high", "urgent"]);
+  await options.filter({ hasText: "high" }).click();
+  await expect(prop("Priority").locator(".chip--tag")).toHaveText("high");
+  await expect(prop("Priority").locator(".chip--tag")).toHaveAttribute("data-color", "amber");
   await prop("Assignee").locator(".relation-picker__value").click();
   const pop = a.page.locator(".relation-popover");
   await pop.locator("input").fill("bo");
@@ -68,7 +75,7 @@ test("a ticket is created, assigned and dragged across the board; an illegal dra
     await expect(card).toHaveCount(1);
     await expect(card).toContainText("Replace the coffee machine");
     await expect(card).toContainText(number);
-    await expect(card.locator(".priority--high")).toHaveCount(1);
+    await expect(card.locator(".priority[data-color='amber']")).toContainText("high");
     await expect(card.locator(".avatar")).toHaveAttribute("title", "bob");
   }
   await panel.locator("[data-close-panel]").first().click();

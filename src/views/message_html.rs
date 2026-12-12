@@ -98,6 +98,22 @@ pub fn rich(stored: &Value, body: &str, refs: &Refs) -> Markup {
     }
 }
 
+/// How many message bodies are kept rendered.
+const SHARED_BODIES: usize = 5000;
+
+static BODIES: std::sync::LazyLock<crate::render_cache::RenderCache> =
+    std::sync::LazyLock::new(|| crate::render_cache::RenderCache::new(SHARED_BODIES));
+
+/// The content of a message as HTML that is the same for every reader, rendered once per
+/// message and edit (`stamp` is the time of its last edit). None when the content mentions
+/// someone or something: what a mention shows depends on who reads it, and when.
+pub fn shared(id: Uuid, stamp: i128, stored: &Value, body: &str) -> Option<std::sync::Arc<str>> {
+    BODIES.get(id, stamp, || match content::parse(stored) {
+        Ok(c) if !c.mentions().is_empty() => None,
+        _ => Some(rich(stored, body, &Refs::new()).into_string()),
+    })
+}
+
 #[cfg(test)]
 #[path = "message_html_tests.rs"]
 mod tests;

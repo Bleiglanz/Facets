@@ -31,6 +31,9 @@ describe("the scope list", () => {
   });
   it("becomes the address of the stream", () => {
     expect(streamUrl(scopeKey([id(2), id(1)]))).toBe(`/events?scope=${id(1)}&scope=${id(2)}`);
+    // With the id of the last event seen, when it is one.
+    expect(streamUrl(id(1), "18c2a-42")).toBe(`/events?scope=${id(1)}&last=18c2a-42`);
+    for (const bad of ["", "42", "x-1", "18c2a-", "18c2a-4&scope=1", "18C2A-4"]) expect(streamUrl(id(1), bad)).toBe(`/events?scope=${id(1)}`);
   });
 });
 
@@ -124,6 +127,18 @@ describe("the stream", () => {
     r.send({ type: "opened" });
     expect(r.take()).toEqual(["ok", "opened", "resync"]);
     expect(r.state.missed).toBe(false);
+  });
+  it("a stream that opens with the id of the last event is caught up by the server: no refetch of everything", () => {
+    const r = new Rig();
+    r.send({ type: "scopes", key: "a" });
+    r.send({ type: "opened", caught: false });
+    r.take();
+    r.send({ type: "error", closed: false });
+    expect(r.state.missed).toBe(true);
+    r.take();
+    r.send({ type: "opened", caught: true });
+    expect(r.take()).toEqual(["ok"]);
+    expect(r.state).toMatchObject({ phase: "open", missed: false, failures: 0 });
   });
 
   it("backs off: each failed attempt in a row waits longer, up to the cap", () => {

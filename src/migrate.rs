@@ -82,6 +82,10 @@ async fn apply(conn: &mut PgConnection) -> Result<Vec<String>> {
         .await?;
     let mut applied = Vec::new();
     let names: Vec<&str> = files().iter().map(|(n, _)| *n).collect();
+    let foreign = plan::foreign(&names, &done);
+    if !foreign.is_empty() {
+        bail!(plan::foreign_message(&foreign));
+    }
     let todo = plan::pending(&names, &done);
     for (name, sql) in files().iter().filter(|(n, _)| todo.contains(n)) {
         tracing::info!(file = name, "applying migration");
@@ -111,6 +115,10 @@ pub async fn pending(pool: &sqlx::PgPool) -> Result<Vec<String>> {
         Err(e) => return Err(e.into()),
     };
     let names: Vec<&str> = files().iter().map(|(n, _)| *n).collect();
+    let foreign = plan::foreign(&names, &done);
+    if !foreign.is_empty() {
+        bail!(plan::foreign_message(&foreign));
+    }
     Ok(plan::pending(&names, &done)
         .into_iter()
         .map(str::to_string)

@@ -372,3 +372,184 @@ async fn search_covers_tickets_messages_channels_and_files_with_a_type_filter() 
     );
     app.stop().await;
 }
+
+/// A document with a text, made by `who` in `container`.
+async fn doc(app: &TestApp, who: Uuid, container: Uuid, title: &str, body: &str) -> Uuid {
+    let mut tx = facets::db::begin_as(&app.pool, who).await.unwrap();
+    let id: Uuid = sqlx::query_scalar("select document_create($1, $2, $3)")
+        .bind(container)
+        .bind(title)
+        .bind(body)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    id
+}
+
+/// The documents a search finds, in order (by their address).
+async fn found(app: &TestApp, c: &reqwest::Client, path: &str, q: &str) -> Vec<String> {
+    let r = c
+        .get(app.url(path))
+        .query(&[("q", q)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "{q}");
+    hits(&r.text().await.unwrap())
+        .into_iter()
+        .map(|h| h.1)
+        .collect()
+}
+
+#[tokio::test]
+async fn german_and_english_word_forms_typos_and_typing_find_what_is_meant() {
+    let app = TestApp::start().await;
+    let ada_id = app.create_user("ada", "ada-password-1").await;
+    app.create_user("bob", "bob-password-1").await;
+    let ada = app.login("ada", "ada-password-1").await;
+    let bob = app.login("bob", "bob-password-1").await;
+    let home = home(&app).await;
+    let d = |id: Uuid| format!("/d/{id}");
+
+    let de = doc(
+        &app,
+        ada_id,
+        home,
+        "Buchhaltung",
+        "Die Rechnungen vom März sind bezahlt. Das Haus am See wird verkauft.",
+    )
+    .await;
+    let en = doc(
+        &app,
+        ada_id,
+        home,
+        "Bookkeeping",
+        "All invoices from March were paid. The mice were running in the cellar.",
+    )
+    .await;
+    let report = doc(&app, ada_id, home, "Quartalsbericht", "Zahlen und Ziele.").await;
+    let mention = doc(
+        &app,
+        ada_id,
+        home,
+        "Notizen",
+        "Der Quartalsbericht ist fertig, bitte lesen.",
+    )
+    .await;
+
+    for path in ["/search", "/ui/palette"] {
+        let f = |q: &'static str| found(&app, &ada, path, q);
+        // A plural finds the singular and the singular the plural, in both languages.
+        assert_eq!(f("Rechnung").await, [d(de)], "{path}");
+        assert_eq!(f("invoice").await, [d(en)], "{path}");
+        assert_eq!(f("invoices").await, [d(en)], "{path}");
+        assert_eq!(f("cellars run").await, [d(en)], "{path}");
+        // An umlaut form finds its base word.
+        assert_eq!(f("Häuser").await, [d(de)], "{path}");
+        assert_eq!(f("Hauses").await, [d(de)], "{path}");
+        // Both languages in one input: either reading may match.
+        assert_eq!(f("bezahlt").await, [d(de)], "{path}");
+        assert_eq!(f("paid").await, [d(en)], "{path}");
+        // One wrong letter in a title still finds it.
+        assert_eq!(f("Quartalsberixht").await[0], d(report), "{path}");
+        assert_eq!(f("Bookkeepimg").await, [d(en)], "{path}");
+        // The first four letters of a title, while typing.
+        assert_eq!(f("Quar").await[0], d(report), "{path}");
+        assert_eq!(f("Buch").await, [d(de)], "{path}");
+        // A match in the title stands above a match in the text.
+        assert_eq!(
+            f("Quartalsbericht").await,
+            [d(report), d(mention)],
+            "{path}"
+        );
+        // Fewer than three characters: the start of a title, nothing else.
+        assert_eq!(f("Qu").await, [d(report)], "{path}");
+        assert_eq!(f("No").await, [d(mention)], "{path}");
+        assert!(f("ch").await.is_empty(), "{path}");
+        // A phrase in quotes is matched as a phrase.
+        assert_eq!(f("\"Haus am See\"").await, [d(de)], "{path}");
+        assert!(f("\"See am Haus\"").await.is_empty(), "{path}");
+        // Characters that mean something in a text-search query are text here.
+        for q in [
+            "a & b | !c",
+            "(Haus <-> See):*",
+            "'; drop table object; --",
+            "\"unclosed",
+            "%",
+            "_",
+            "\\",
+            ":*",
+        ] {
+            found(&app, &ada, path, q).await;
+        }
+        let long = "Rechnung ".repeat(5000);
+        let r = ada
+            .get(app.url(path))
+            .query(&[("q", long.as_str())])
+            .send()
+            .await
+            .unwrap();
+        // A long input is cut, not refused; an address that is too long may be.
+        assert!(
+            r.status() == 200 || r.status() == 414 || r.status() == 431,
+            "{}",
+            r.status()
+        );
+    }
+    // "%" and "_" are characters, not patterns: they do not find every title.
+    assert!(found(&app, &ada, "/search", "%%%").await.is_empty());
+    assert!(found(&app, &ada, "/search", "___").await.is_empty());
+
+    // The excerpt marks the word that matched, in either language.
+    let (_, html) = get_text(&app, &ada, "/search?q=Rechnung").await;
+    assert!(html.contains("<mark>Rechnungen</mark>"), "{html}");
+    let (_, html) = get_text(&app, &ada, "/search?q=invoice").await;
+    assert!(html.contains("<mark>invoices</mark>"), "{html}");
+
+    // A restricted document is not found by another user: not by its text, its title, a
+    // part of the title, a typing error or its first letters.
+    assert_eq!(found(&app, &bob, "/search", "Rechnung").await, [d(de)]);
+    app.restrict(ada_id, de).await;
+    app.restrict(ada_id, report).await;
+    for path in ["/search", "/ui/palette"] {
+        for q in [
+            "Rechnung",
+            "Häuser",
+            "Buchhaltung",
+            "Buch",
+            "Bu",
+            "Buchhaltumg",
+            "haltung",
+            "Quar",
+            "Quartalsberixht",
+        ] {
+            let got = found(&app, &bob, path, q).await;
+            assert!(
+                !got.contains(&d(de)) && !got.contains(&d(report)),
+                "{path} {q}: {got:?}"
+            );
+        }
+        // What only mentions the restricted title is still found, by its own text.
+        assert_eq!(
+            found(&app, &bob, path, "Quartalsbericht").await,
+            [d(mention)]
+        );
+        assert_eq!(found(&app, &ada, path, "Rechnung").await, [d(de)]);
+    }
+
+    // A deleted document is not found, by anyone, by title or by text.
+    let r = ada
+        .post(app.url(&format!("/ui/nodes/{en}/delete")))
+        .header("Origin", app.url(""))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    for path in ["/search", "/ui/palette"] {
+        for q in ["invoice", "Bookkeeping", "Book", "Bo", "Bookkeepimg"] {
+            assert!(found(&app, &ada, path, q).await.is_empty(), "{path} {q}");
+        }
+    }
+    app.stop().await;
+}

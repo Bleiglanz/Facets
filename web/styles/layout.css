@@ -782,3 +782,12 @@
 .sidebar__label--action .icon-btn:focus-visible {
   opacity: 1;
 }
+
+/* A tree entry while it is dragged to another place among its siblings. */
+.tree-item.is-ghost {
+  opacity: 0.4;
+}
+
+.tree-item.is-chosen > .tree-row {
+  background: var(--bg-hover);
+}

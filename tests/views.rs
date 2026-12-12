@@ -218,13 +218,17 @@ async fn every_filter_operator_and_sort_against_known_data() {
             json!([{"column": w.done, "op": "is", "value": false}]),
             &["Bravo", "Charlie", "Echo"],
         ),
-        // relation: a target, or none
+        // relation: any of some targets, all of them, or none at all
         (
-            json!([{"column": w.client, "op": "is", "value": w.acme}]),
+            json!([{"column": w.client, "op": "contains_any", "value": [w.acme]}]),
             &["Alpha", "Bravo"],
         ),
         (
-            json!([{"column": w.client, "op": "is", "value": null}]),
+            json!([{"column": w.client, "op": "contains_all", "value": [w.acme]}]),
+            &["Alpha", "Bravo"],
+        ),
+        (
+            json!([{"column": w.client, "op": "is_empty"}]),
             &["Charlie", "Echo"],
         ),
         // several filters narrow together
@@ -819,4 +823,275 @@ async fn ticket_views_group_by_state_with_the_moves_of_the_caller() {
     .await;
     assert_eq!(g["total"], 3);
     w.app.stop().await;
+}
+
+#[tokio::test]
+async fn boards_and_charts_by_a_select_column_and_cards_in_manual_order() {
+    let app = TestApp::start().await;
+    app.create_user("ada", "ada-password-1").await;
+    app.create_user("bob", "bob-password-1").await;
+    let ada = app.login("ada", "ada-password-1").await;
+    let bob = app.login("bob", "bob-password-1").await;
+    let home = home(&app).await;
+    let t = create_node(&app, &ada, home, "datatable").await;
+    let columns = format!("/api/tables/{t}/columns");
+    let (s, made) = api_send(
+        &app,
+        &ada,
+        Method::POST,
+        &columns,
+        json!({"name": "Stage", "kind": "choice", "choices": [
+            {"label": "Todo", "color": "gray"}, {"label": "Doing", "color": "amber"}, {"label": "Done", "color": "green"}]}),
+    )
+    .await;
+    assert_eq!(s, 201);
+    let stage = made["id"].as_i64().unwrap();
+    let (s, made) = api_send(
+        &app,
+        &ada,
+        Method::POST,
+        &columns,
+        json!({"name": "Watchers", "kind": "relation", "target": t, "multi": true}),
+    )
+    .await;
+    assert_eq!(s, 201);
+    let watchers = made["id"].as_i64().unwrap();
+    let (_, schema) = api_get(&app, &ada, &format!("/api/tables/{t}/schema")).await;
+    let cols = schema["columns"].as_array().unwrap();
+    let name = cols.iter().find(|c| c["name"] == "Name").unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let options = cols.iter().find(|c| c["id"] == stage).unwrap()["choices"].clone();
+    let (todo, doing, done) = (
+        options[0]["id"].as_i64().unwrap(),
+        options[1]["id"].as_i64().unwrap(),
+        options[2]["id"].as_i64().unwrap(),
+    );
+    let mut ids = Vec::new();
+    for (title, option) in [
+        ("a", json!(doing)),
+        ("b", json!(todo)),
+        ("c", json!(doing)),
+        ("d", json!(null)),
+        ("e", json!(doing)),
+    ] {
+        let (s, row) = api_send(
+            &app,
+            &ada,
+            Method::POST,
+            &format!("/api/tables/{t}/rows"),
+            json!({name.to_string(): title, stage.to_string(): option}),
+        )
+        .await;
+        assert_eq!(s, 201);
+        ids.push(row["id"].as_str().unwrap().to_string());
+    }
+    let app_ref = &app;
+    let q = |c: &reqwest::Client, renderer: &str, config: Value| {
+        let c = c.clone();
+        let body = json!({"source": t, "renderer": renderer, "config": config});
+        async move { query(app_ref, &c, body).await }
+    };
+
+    // A new board of this table groups by the select column.
+    let (s, view) = api_send(
+        &app,
+        &ada,
+        Method::POST,
+        "/ui/views",
+        json!({"source": t, "renderer": "board", "name": "Stages"}),
+    )
+    .await;
+    assert_eq!(s, 201, "{view}");
+    let (s, saved) = api_get(
+        &app,
+        &ada,
+        &format!("/api/views/{}/data", view["id"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(s, 200, "{saved}");
+    assert_eq!(saved["group_by"], stage);
+
+    // The board: a column for rows without an option, then every option in its order with
+    // its colour, also the one no row has.
+    let (s, b) = q(&ada, "board", json!({"group_by": stage})).await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(
+        b["groups"],
+        json!([
+            {"key": null, "label": "No stage", "category": null},
+            {"key": todo.to_string(), "label": "Todo", "category": null, "color": "gray"},
+            {"key": doing.to_string(), "label": "Doing", "category": null, "color": "amber"},
+            {"key": done.to_string(), "label": "Done", "category": null, "color": "green"},
+        ])
+    );
+    let cards = |b: &Value, option: i64| -> Vec<String> {
+        b["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["cells"][stage.to_string()] == option)
+            .map(|r| r["cells"][name.to_string()].as_str().unwrap().to_string())
+            .collect()
+    };
+    // Without a manual order the cards stand in the order they were made.
+    assert_eq!(cards(&b, doing), ["a", "c", "e"]);
+    let position = |b: &Value, title: &str| -> f64 {
+        b["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["cells"][name.to_string()] == title)
+            .unwrap()["meta"]["position"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("no position for {title}: {b}"))
+    };
+    let reorder = |c: &reqwest::Client, id: &str, p: f64| {
+        let r = c
+            .post(app.url(&format!("/ui/nodes/{id}/reorder")))
+            .form(&[("position", p.to_string())]);
+        async move { r.send().await.unwrap().status().as_u16() }
+    };
+
+    // Dragging "e" between "a" and "c": the mean of their positions.
+    let between = (position(&b, "a") + position(&b, "c")) / 2.0;
+    assert_eq!(reorder(&ada, &ids[4], between).await, 204);
+    let (_, b) = q(&ada, "board", json!({"group_by": stage})).await;
+    assert_eq!(cards(&b, doing), ["a", "e", "c"]);
+    // To the top: before the first.
+    assert_eq!(reorder(&ada, &ids[2], position(&b, "a") - 1.0).await, 204);
+    let (_, b) = q(&ada, "board", json!({"group_by": stage})).await;
+    assert_eq!(cards(&b, doing), ["c", "a", "e"]);
+    // The order is the object's own: everyone sees it, and the grid's default order (by
+    // creation) is not changed by it.
+    let (_, b2) = q(&bob, "board", json!({"group_by": stage})).await;
+    assert_eq!(cards(&b2, doing), ["c", "a", "e"]);
+    let (_, grid) = api_get(&app, &ada, &format!("/api/tables/{t}/rows")).await;
+    let in_grid: Vec<_> = grid["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["cells"][name.to_string()].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(in_grid, ["a", "b", "c", "d", "e"]);
+    // A sort of the view goes first; the manual order only breaks its ties.
+    let (_, b) = q(
+        &ada,
+        "board",
+        json!({"group_by": stage, "sorts": [{"column": name, "dir": "desc"}]}),
+    )
+    .await;
+    assert_eq!(cards(&b, doing), ["e", "c", "a"]);
+
+    // Moving a card to another column sets the option; to the first column empties it.
+    let (s, _) = api_send(
+        &app,
+        &ada,
+        Method::PATCH,
+        &format!("/api/tables/{t}/rows/{}", ids[0]),
+        json!({stage.to_string(): done}),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let (s, _) = api_send(
+        &app,
+        &ada,
+        Method::PATCH,
+        &format!("/api/tables/{t}/rows/{}", ids[1]),
+        json!({stage.to_string(): null}),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let (_, b) = q(&ada, "board", json!({"group_by": stage})).await;
+    assert_eq!(cards(&b, done), ["a"]);
+    assert!(cards(&b, todo).is_empty());
+
+    // Reordering needs write on the row: a reader is refused and nothing moves; what
+    // cannot be seen does not exist; a position must be a number.
+    let me: Uuid = app
+        .as_master("select object_id from principal where name = 'ada'", &[])
+        .await;
+    let everyone: Uuid = app
+        .as_master(
+            "select object_id from principal where name = 'everyone'",
+            &[],
+        )
+        .await;
+    app.exec_as(
+        me,
+        &[
+            ("select acl_override($1)", &[t]),
+            ("select acl_set_inherits($1, false)", &[t]),
+            ("select acl_grant($1, $2, 1)", &[t, everyone]),
+        ],
+    )
+    .await;
+    let before = position(&b, "e");
+    assert_eq!(reorder(&bob, &ids[4], -5.0).await, 403);
+    let (_, b) = q(&bob, "board", json!({"group_by": stage})).await;
+    assert_eq!(position(&b, "e"), before);
+    assert_eq!(reorder(&ada, &Uuid::new_v4().to_string(), 1.0).await, 404);
+    let r = ada
+        .post(app.url(&format!("/ui/nodes/{}/reorder", ids[4])))
+        .form(&[("position", "first")])
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_client_error());
+
+    // A relation with several targets does not group a board and is no chart axis.
+    for (renderer, config) in [
+        ("board", json!({"group_by": watchers})),
+        ("chart", json!({"chart": {"type": "bar", "x": watchers}})),
+        (
+            "chart",
+            json!({"chart": {"type": "bar", "x": name, "series": watchers}}),
+        ),
+    ] {
+        let (s, body) = q(&ada, renderer, config.clone()).await;
+        assert_eq!(s, 422, "{config}: {body}");
+    }
+
+    // A chart by the select column: its labels in the options' order, each with the
+    // option's colour; rows without an option last, without a colour.
+    let (s, c) = q(&ada, "chart", json!({"chart": {"type": "bar", "x": stage}})).await;
+    assert_eq!(s, 200, "{c}");
+    assert_eq!(c["labels"], json!(["Doing", "Done", "(empty)"]));
+    assert_eq!(c["colors"], json!(["amber", "green", null]));
+    assert_eq!(c["series"][0]["data"], json!([2.0, 1.0, 2.0]));
+    // As the series: one series per option, in that order and colour.
+    let (_, c) = q(
+        &ada,
+        "chart",
+        json!({"chart": {"type": "bar", "x": name, "series": stage}}),
+    )
+    .await;
+    let series: Vec<_> = c["series"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap().to_string(), s["color"].clone()))
+        .collect();
+    assert_eq!(
+        series,
+        vec![
+            ("Doing".to_string(), json!("amber")),
+            ("Done".to_string(), json!("green")),
+            ("(empty)".to_string(), json!(null)),
+        ]
+    );
+    // After the options are put in another order, so are the labels.
+    let (s, _) = api_send(
+        &app,
+        &ada,
+        Method::POST,
+        &format!("/api/columns/{stage}/choices/order"),
+        json!({"order": [done, doing, todo]}),
+    )
+    .await;
+    assert_eq!(s, 204);
+    let (_, c) = q(&ada, "chart", json!({"chart": {"type": "pie", "x": stage}})).await;
+    assert_eq!(c["labels"], json!(["Done", "Doing", "(empty)"]));
+    assert_eq!(c["colors"], json!(["green", "amber", null]));
+    app.stop().await;
 }

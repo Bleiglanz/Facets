@@ -3,25 +3,31 @@
 
 import { parseTyped } from "./dates";
 
-/** A column of the catalog, or the pseudo-column "state". */
+/** A column of the catalog, or one of the pseudo-columns "state" and "tags". */
 export interface FilterColumn {
-  id: number | "state";
+  id: number | "state" | "tags";
   name: string;
   kind: string;
   file?: boolean;
   /** A relation to people, and the name of the table a relation leads to (for its picker). */
   people?: boolean;
   target_name?: string | null;
-  /** The values a text column is limited to; for the state, the names of the states. */
-  choices?: string[];
+  /** For the state: the names of the states. For a select column: its options. */
+  choices?: FilterChoice[];
 }
 
+export type FilterChoice = string | { id: number; label: string; color?: string };
+
+/** What a choice is stored as in a filter, and what it is called. */
+export const choiceValue = (c: FilterChoice): string | number => (typeof c === "string" ? c : c.id);
+export const choiceLabel = (c: FilterChoice): string => (typeof c === "string" ? c : c.label);
+
 export interface Filter {
-  col: number | "state";
+  col: number | "state" | "tags";
   op: string;
   value?: unknown;
   value2?: unknown;
-  /** What a relation filter shows for its value. */
+  /** What a relation filter shows for its value: the titles of the rows it names. */
   label?: string;
 }
 
@@ -34,9 +40,15 @@ export const OPS: Record<string, [string, string][]> = {
   date: [["=", "is"], ["<", "before"], [">", "after"], ["between", "between"]],
   timestamp: [["<", "before"], [">", "after"], ["between", "between"]],
   boolean: [["is", "is"]],
-  relation: [["is", "is"]],
+  relation: [["contains_any", "contains any of"], ["contains_all", "contains all of"], ["is_empty", "is empty"]],
+  file: [["is_empty", "is empty"]],
+  choice: [["is", "is"], ["is_not", "is not"], ["is_empty", "is empty"]],
   state: [["is", "is"], ["is_not", "is not"]],
+  tags: [["has_any", "has any of"], ["has_all", "has all of"], ["has_none", "has none of"]],
 };
+
+/** The pseudo-column for the tags a row carries. */
+export const TAGS_COLUMN: FilterColumn = { id: "tags", name: "Tags", kind: "tags" };
 
 /** The pseudo-column for the workflow state, when the source has one. */
 export function stateColumn(states: { name: string }[] | undefined): FilterColumn[] {
@@ -85,21 +97,24 @@ export function typedValue(c: FilterColumn, v: unknown): unknown {
 }
 
 /** Which fields the popover shows for a column and an operator. */
-export type ValueControl = "none" | "boolean" | "choice" | "relation" | "between" | "single";
+export type ValueControl = "none" | "boolean" | "choice" | "relation" | "tags" | "between" | "single";
 
 export function valueControl(c: FilterColumn, op: string): ValueControl {
-  if (op === "empty") return "none";
+  if (op === "empty" || op === "is_empty") return "none";
   if (c.kind === "boolean") return "boolean";
-  if (c.kind === "state" || (c.kind === "text" && !!c.choices?.length && op === "equals")) return "choice";
+  if (c.kind === "state" || c.kind === "choice") return "choice";
   if (c.kind === "relation") return "relation";
+  if (c.kind === "tags") return "tags";
   return op === "between" ? "between" : "single";
 }
 
 export interface FilterFields {
   value?: unknown;
   value2?: unknown;
-  /** The row picked for a relation filter; null for "empty". */
-  relation?: { id: string; title?: string | null } | null;
+  /** The rows picked for a relation filter. */
+  relation?: { id: string; title?: string | null }[] | null;
+  /** The tags picked for a tag filter. */
+  tags?: { id: string; name: string }[] | null;
 }
 
 /**
@@ -107,12 +122,24 @@ export interface FilterFields {
  */
 export function buildFilter(c: FilterColumn, op: string, fields: FilterFields): { filter: Filter } | { missing: 0 | 1 } {
   const f: Filter = { col: c.id, op };
-  if (op === "empty") return { filter: f };
+  if (op === "empty" || op === "is_empty") return { filter: f };
   if (c.kind === "boolean") f.value = fields.value === true || fields.value === "true";
   else if (c.kind === "state") f.value = String(fields.value ?? "");
-  else if (c.kind === "relation") {
-    f.value = fields.relation?.id ?? null;
-    f.label = fields.relation ? fields.relation.title || "Untitled" : "empty";
+  else if (c.kind === "choice") {
+    // The id of the option, not its name: renaming an option keeps the filter.
+    const id = Number(fields.value);
+    if (fields.value == null || fields.value === "" || !Number.isInteger(id)) return { missing: 0 };
+    f.value = id;
+  } else if (c.kind === "relation" || c.kind === "file") {
+    const rows = fields.relation ?? [];
+    if (!rows.length) return { missing: 0 };
+    f.value = rows.map((r) => r.id);
+    f.label = rows.map((r) => r.title || "Untitled").join(", ");
+  } else if (c.kind === "tags") {
+    const tags = fields.tags ?? [];
+    if (!tags.length) return { missing: 0 };
+    f.value = tags.map((t) => t.id);
+    f.label = tags.map((t) => t.name).join(", ");
   } else {
     f.value = typedValue(c, fields.value);
     if (f.value == null) return { missing: 0 };
@@ -131,8 +158,17 @@ export function chipText(f: Filter, columns: FilterColumn[]): { name: string; op
   const op = OPS[c.kind]?.find((o) => o[0] === f.op)?.[1] ?? f.op;
   let value = "";
   if (f.op === "between") value = `${f.value ?? ""} – ${f.value2 ?? ""}`;
-  else if (f.op !== "empty") {
-    if (c.kind === "relation") value = f.label ?? (f.value ? "a row" : "empty");
+  else if (f.op !== "empty" && f.op !== "is_empty") {
+    if (c.kind === "relation" || c.kind === "file") {
+      const n = Array.isArray(f.value) ? f.value.length : f.value ? 1 : 0;
+      value = f.label ?? (n === 1 ? "a row" : `${n} rows`);
+    } else if (c.kind === "tags") {
+      const n = Array.isArray(f.value) ? f.value.length : 0;
+      value = f.label ?? (n === 1 ? "a tag" : `${n} tags`);
+    } else if (c.kind === "choice") {
+      const o = c.choices?.find((x) => String(choiceValue(x)) === String(f.value));
+      value = o ? choiceLabel(o) : "a removed option";
+    }
     else if (c.kind === "boolean") value = f.value ? "checked" : "unchecked";
     else value = String(f.value ?? "");
   }

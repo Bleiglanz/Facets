@@ -1,0 +1,145 @@
+[
+  {
+    "key": "project",
+    "name": "Project",
+    "description": "A space for a project: a channel to talk in, a board of its tickets and a wiki home page.",
+    "root": {
+      "kind": "space",
+      "name": "Project",
+      "children": [
+        {
+          "kind": "document",
+          "title": "Home",
+          "body": "What this project is about\n\nDescribe the goal in two or three sentences.\n\nWho is involved\n\nList the people and what each of them looks after.\n\nWhere things are\n\nThe board shows the tickets of this space. Talk in the channel. Put what should last on pages below this one."
+        },
+        { "kind": "channel", "name": "general" },
+        {
+          "kind": "view",
+          "name": "By priority",
+          "source": "tickets",
+          "renderer": "board",
+          "config": { "group_by": "$Priority" }
+        }
+      ]
+    }
+  },
+  {
+    "key": "crm",
+    "name": "CRM",
+    "description": "Companies, contacts and deals that refer to each other, with a board of the deals by stage.",
+    "root": {
+      "kind": "space",
+      "name": "CRM",
+      "children": [
+        {
+          "kind": "table",
+          "name": "Companies",
+          "ref": "companies",
+          "columns": [
+            { "name": "Name", "type": "text" },
+            { "name": "Website", "type": "text" },
+            { "name": "City", "type": "text" },
+            { "name": "Notes", "type": "text" }
+          ]
+        },
+        {
+          "kind": "table",
+          "name": "Contacts",
+          "ref": "contacts",
+          "columns": [
+            { "name": "Name", "type": "text" },
+            { "name": "Email", "type": "text" },
+            { "name": "Phone", "type": "text" },
+            { "name": "Company", "type": "relation", "target": "companies" }
+          ]
+        },
+        {
+          "kind": "table",
+          "name": "Deals",
+          "ref": "deals",
+          "columns": [
+            { "name": "Name", "type": "text" },
+            { "name": "Company", "type": "relation", "target": "companies" },
+            { "name": "Contacts", "type": "relation", "target": "contacts", "multi": true },
+            {
+              "name": "Stage",
+              "type": "choice",
+              "options": [
+                ["Lead", "gray"],
+                ["Qualified", "blue"],
+                ["Proposal", "amber"],
+                ["Won", "green"],
+                ["Lost", "red"]
+              ]
+            },
+            { "name": "Value", "type": "numeric" },
+            { "name": "Close date", "type": "date" }
+          ],
+          "views": [
+            { "name": "By stage", "renderer": "board", "config": { "group_by": "$Stage" } }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "key": "meeting-notes",
+    "name": "Meeting notes",
+    "description": "A page for one meeting: who was there, what was discussed, what was decided and who does what.",
+    "root": {
+      "kind": "document",
+      "title": "Meeting notes",
+      "body": "Date:\nPresent:\n\nAgenda\n\n- \n\nNotes\n\n\n\nDecisions\n\n- \n\nTo do\n\n- Who, what, until when"
+    }
+  },
+  {
+    "key": "decision-record",
+    "name": "Decision record",
+    "description": "A page that keeps one decision: the context, the options that were considered, what was decided and why.",
+    "root": {
+      "kind": "document",
+      "title": "Decision record",
+      "body": "Status: proposed\nDate:\nDecided by:\n\nContext\n\nWhat is the situation, and why does something have to be decided now?\n\nOptions\n\n- Option A: what speaks for it, what against it\n- Option B: what speaks for it, what against it\n\nDecision\n\nWhat we do, in one or two sentences.\n\nConsequences\n\nWhat becomes easier, what becomes harder, and what has to be done next."
+    }
+  },
+  {
+    "key": "inventory",
+    "name": "Inventory",
+    "description": "A table of things and where they are: category, quantity, condition and the date of purchase.",
+    "root": {
+      "kind": "table",
+      "name": "Inventory",
+      "ref": "inventory",
+      "columns": [
+        { "name": "Item", "type": "text" },
+        {
+          "name": "Category",
+          "type": "choice",
+          "options": [
+            ["Hardware", "blue"],
+            ["Furniture", "amber"],
+            ["Software", "purple"],
+            ["Other", "gray"]
+          ]
+        },
+        { "name": "Quantity", "type": "integer" },
+        { "name": "Location", "type": "text" },
+        {
+          "name": "Condition",
+          "type": "choice",
+          "options": [
+            ["New", "green"],
+            ["Good", "teal"],
+            ["Worn", "amber"],
+            ["Broken", "red"]
+          ]
+        },
+        { "name": "Purchased", "type": "date" },
+        { "name": "Serial number", "type": "text" }
+      ],
+      "views": [
+        { "name": "By category", "renderer": "board", "config": { "group_by": "$Category" } }
+      ]
+    }
+  }
+]

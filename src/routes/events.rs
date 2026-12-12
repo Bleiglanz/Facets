@@ -5,6 +5,7 @@ use crate::db::{AppResult, Db};
 use crate::hub;
 use crate::server::AppState;
 use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::stream::Stream;
 use std::collections::HashSet;
@@ -15,10 +16,15 @@ use tokio::sync::broadcast::error::RecvError;
 pub use crate::hub::MAX_SCOPES;
 pub const STREAM_LIFETIME: Duration = Duration::from_secs(600);
 
+/// How long a stream may go without an event of its own before it is told the current id,
+/// so that a page that opens its next stream asks for little.
+pub const TICK: Duration = Duration::from_secs(5);
+
 pub async fn events(
     State(st): State<AppState>,
     db: Db,
     user: CurrentUser,
+    headers: HeaderMap,
     RawQuery(raw): RawQuery,
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     // Rights are checked once, at subscribe time; the stream ends after ten minutes so the
@@ -43,13 +49,51 @@ pub async fn events(
             }
         }
     }
-    let mut rx = st.live.subscribe();
+    // The last event the page saw: the browser's own header when it reconnects by itself,
+    // the query when the page opens a stream anew. What these scopes would have received
+    // since then is sent first.
+    let last = headers
+        .get("last-event-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty() && v.len() <= 64)
+        .or_else(|| hub::parse_last(raw.as_deref()));
+    let live = st.live.clone();
+    let sub = live.subscribe_since(last, &scopes);
+    let (mut rx, replay, now) = (sub.rx, sub.replay, sub.now);
     // A session holds a few streams at most; a newer one ends the oldest (see `live`).
     let mut slot = st
         .live
         .register_stream(crate::auth::session::token_hash(&user.token));
     let shutdown = st.shutdown.clone();
     let stream = async_stream(move |yield_| async move {
+        let change = |n: u64, c: &hub::Change| {
+            Event::default()
+                .id(live.event_id(n))
+                .data(hub::event_data(c))
+        };
+        let resync = |id: String| Event::default().event("resync").id(id).data("resync");
+        // First what was missed, then where the stream stands now.
+        match replay {
+            Some(hub::Replay::Changes(missed)) => {
+                for (n, c) in missed {
+                    if yield_.send(change(n, &c)).await.is_err() {
+                        return;
+                    }
+                }
+            }
+            Some(hub::Replay::Resync) if yield_.send(resync(now.clone())).await.is_err() => {
+                return;
+            }
+            Some(hub::Replay::Resync) | None => {}
+        }
+        if yield_
+            .send(Event::default().event("hello").id(now.clone()).data(now))
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let mut told = tokio::time::Instant::now();
         let deadline = tokio::time::sleep(STREAM_LIFETIME);
         tokio::pin!(deadline);
         loop {
@@ -68,17 +112,39 @@ pub async fn events(
                     break;
                 }
                 msg = rx.recv() => match msg {
-                    Ok(c) => {
+                    Ok(hub::Sent::Change { n, change: c }) => {
                         // Never wait for a slow subscriber: one whose queue is full
-                        // is dropped; its page reconnects and refetches.
-                        let sent = hub::deliver(&scopes, &c, &yield_, |c| {
-                            Event::default().data(hub::event_data(c))
-                        });
-                        if sent == hub::Delivery::Dropped {
+                        // is dropped; its page reconnects and catches up.
+                        match hub::deliver(&scopes, &c, &yield_, |c| change(n, c)) {
+                            hub::Delivery::Dropped => break,
+                            hub::Delivery::Queued => told = tokio::time::Instant::now(),
+                            hub::Delivery::Skipped => {
+                                // Not for this stream; now and then it still learns
+                                // how far the hub is.
+                                if told.elapsed() >= TICK {
+                                    told = tokio::time::Instant::now();
+                                    let id = live.event_id(n);
+                                    let tick = Event::default().event("hello").id(id.clone()).data(id);
+                                    if yield_.try_send(tick).is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(hub::Sent::Resync { n }) => {
+                        if yield_.try_send(resync(live.event_id(n))).is_err() {
                             break;
                         }
                     }
-                    Err(RecvError::Lagged(_)) => continue,
+                    // This subscriber fell behind the hub and lost events.
+                    // Without an id: the stream's place stays where it was.
+                    Err(RecvError::Lagged(_)) => {
+                        let lost = Event::default().event("resync").data("resync");
+                        if yield_.try_send(lost).is_err() {
+                            break;
+                        }
+                    }
                     Err(RecvError::Closed) => break,
                 }
             }

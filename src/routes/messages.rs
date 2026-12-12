@@ -44,7 +44,7 @@ pub async fn viewer_for(
 
 async fn render_one(conn: &mut PgConnection, user: &CurrentUser, m: &Message) -> AppResult<Markup> {
     let viewer = viewer_for(conn, user, m.container_id).await?;
-    let refs = refs::resolve(conn, &messages::mentioned(std::slice::from_ref(m))).await?;
+    let refs = refs::resolve(conn, &v::mentioned(std::slice::from_ref(m))).await?;
     Ok(v::message(m, &refs, viewer))
 }
 
@@ -63,8 +63,46 @@ pub async fn list(
     let mut c = db.conn().await?;
     let viewer = viewer_for(&mut c, &user, container).await?;
     let (msgs, more) = messages::page(&mut c, container, q.before).await?;
-    let refs = refs::resolve(&mut c, &messages::mentioned(&msgs)).await?;
+    let refs = refs::resolve(&mut c, &v::mentioned(&msgs)).await?;
     Ok(v::items(container, &msgs, more, &refs, viewer))
+}
+
+/// The most messages one request for changed messages names.
+pub const CHANGED_MAX: usize = 50;
+
+#[derive(Deserialize, Default)]
+pub struct ChangedQuery {
+    /// Ids of messages, separated by commas.
+    #[serde(default)]
+    ids: String,
+}
+
+/// `GET /ui/messages/{container}/changed?ids=a,b,…`: the named messages of the container
+/// as they are now, oldest first, in one answer. A page asks once for everything its
+/// events named within a moment; a message that is not in the answer is gone.
+pub async fn changed(
+    db: Db,
+    user: CurrentUser,
+    Path(container): Path<Uuid>,
+    Query(q): Query<ChangedQuery>,
+) -> AppResult<Markup> {
+    let mut ids: Vec<Uuid> = Vec::new();
+    for part in q.ids.split(',').filter(|p| !p.is_empty()) {
+        let id: Uuid = part
+            .parse()
+            .map_err(|_| AppError::BadRequest("ids: not an id".into()))?;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.len() > CHANGED_MAX {
+        return Err(AppError::BadRequest("ids: too many".into()));
+    }
+    let mut c = db.conn().await?;
+    let viewer = viewer_for(&mut c, &user, container).await?;
+    let msgs = messages::some(&mut c, container, &ids).await?;
+    let refs = refs::resolve(&mut c, &v::mentioned(&msgs)).await?;
+    Ok(maud::html! { @for m in &msgs { (v::message(m, &refs, viewer)) } })
 }
 
 #[derive(Deserialize)]
@@ -125,7 +163,7 @@ pub async fn comments_section(
 ) -> AppResult<Markup> {
     let viewer = viewer_for(conn, user, object).await?;
     let (msgs, more) = messages::page(conn, object, None).await?;
-    let refs = refs::resolve(conn, &messages::mentioned(&msgs)).await?;
+    let refs = refs::resolve(conn, &v::mentioned(&msgs)).await?;
     Ok(v::comments(object, &msgs, more, &refs, viewer))
 }
 

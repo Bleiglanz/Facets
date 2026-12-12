@@ -58,6 +58,7 @@ pub fn tree_item(
     html! {
         li class="tree-item" role="treeitem" data-id=(n.id) data-facet=(n.facet)
             data-container=[n.container_id.map(|c| c.to_string())] data-rights=(n.rights)
+            data-position=(n.position) data-movable[can_write]
             aria-expanded=[expandable.then_some(if open.is_some() { "true" } else { "false" })]
             style={"--depth:" (depth)} {
             div class={"tree-row" @if is_current { " is-current" }} {
@@ -149,6 +150,19 @@ pub fn create_menu(container: Uuid, container_facet: &str) -> Markup {
                     (icon("ticket")) "New ticket"
                 }
             }
+            div class="menu-sep" {}
+            (from_template(container, "menu-item"))
+        }
+    }
+}
+
+/// "From template…": opens the gallery for a container.
+pub fn from_template(container: Uuid, class: &str) -> Markup {
+    html! {
+        button type="button" class=(class) role=[(class == "menu-item").then_some("menuitem")]
+            data-from-template
+            hx-get={"/ui/templates?container=" (container)} hx-target="#dialog-root" hx-swap="innerHTML" {
+            (icon("layout-template")) "From template…"
         }
     }
 }
@@ -191,6 +205,20 @@ pub fn node_menu(id: Uuid, facet: &str, rights: i32, is_root: bool, in_tree: boo
                 button type="button" class="menu-item" role="menuitem"
                     hx-get={"/ui/move/" (id)} hx-target="#dialog-root" hx-swap="innerHTML" {
                     (icon("folder-input")) "Move to…"
+                }
+            }
+            @if matches!(facet, "document" | "datatable" | "space") {
+                @if can_write && !is_root {
+                    button type="button" class="menu-item" role="menuitem" data-duplicate
+                        hx-post={"/ui/nodes/" (id) "/duplicate"} hx-swap="none" {
+                        (icon("copy")) "Duplicate"
+                    }
+                }
+                @if can_write {
+                    button type="button" class="menu-item" role="menuitem" data-save-template
+                        hx-get={"/ui/templates/save/" (id)} hx-target="#dialog-root" hx-swap="innerHTML" {
+                        (icon("layout-template")) "Save as template"
+                    }
                 }
             }
             @if in_tree {

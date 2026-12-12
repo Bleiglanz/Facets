@@ -121,6 +121,7 @@ pub async fn embed_sources(db: Db, Query(q): Query<SourceQuery>) -> AppResult<Js
          where n.deleted_at is null and n.facet in ('datatable', 'space')
            and coalesce(n.title, '') ilike $1
            and (n.facet <> 'space' or n.id = any($3))
+           and not in_templates(n.id)
          order by (n.facet = 'space'), (lower(n.title) = lower($2)) desc,
                   (n.title ilike $2 || '%') desc, lower(n.title), n.id
          limit 12",

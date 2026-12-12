@@ -476,7 +476,7 @@ pub async fn serve(
     can_write: bool,
     shutdown: Shutdown,
     mut slot: crate::hub::Slot,
-    mut changes: broadcast::Receiver<crate::hub::Change>,
+    mut changes: broadcast::Receiver<crate::hub::Sent>,
 ) {
     let (mut sink, mut stream) = socket.split();
     let room = match rooms.join(key, principal).await {
@@ -540,7 +540,11 @@ pub async fn serve(
                     let mut pending = 0;
                     loop {
                         match changes.try_recv() {
-                            Ok(c) => pending += usize::from(concerns(&watch, &c)),
+                            Ok(crate::hub::Sent::Change { change, .. }) => {
+                                pending += usize::from(concerns(&watch, &change))
+                            }
+                            // Changes were missed: any of them may concern this connection.
+                            Ok(crate::hub::Sent::Resync { .. }) => pending += 1,
                             Err(broadcast::error::TryRecvError::Lagged(_)) => pending += 1,
                             Err(_) => break,
                         }
@@ -589,7 +593,8 @@ pub async fn serve(
             },
             change = changes.recv(), if feed_open => {
                 let look = match change {
-                    Ok(c) => concerns(&watch, &c),
+                    Ok(crate::hub::Sent::Change { change, .. }) => concerns(&watch, &change),
+                    Ok(crate::hub::Sent::Resync { .. }) => true,
                     Err(broadcast::error::RecvError::Lagged(_)) => true,
                     Err(broadcast::error::RecvError::Closed) => {
                         feed_open = false;

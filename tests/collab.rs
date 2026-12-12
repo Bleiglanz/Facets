@@ -387,7 +387,17 @@ async fn a_refused_save_reloads_the_room() {
         "client told that its rights changed"
     );
     assert!(!has_state(&app, doc).await, "the change was dropped");
+    // The room goes once the connection has left and its last save was refused: the
+    // client hears the close a moment before that.
+    let asked = std::time::Instant::now();
+    while app.state.rooms.open_rooms().await != 0 && asked.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     assert_eq!(app.state.rooms.open_rooms().await, 0);
+    assert!(
+        !has_state(&app, doc).await,
+        "and nothing was saved on the way out"
+    );
     // Ada can no longer open it at all.
     assert_eq!(
         connect(&app, Some(&ada_c), Some(&origin), doc, col)

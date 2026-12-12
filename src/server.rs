@@ -22,6 +22,7 @@ use tokio::net::TcpListener;
 
 /// How often expired sessions are deleted and their connections closed.
 const SESSION_SWEEP: Duration = Duration::from_secs(60);
+const PARTITION_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -62,6 +63,13 @@ impl AppState {
 
     pub async fn start_background(&self) -> Result<()> {
         self.live.start(self.pool.clone(), self.shutdown.clone());
+        // The templates that ship with the application, once. A failure is no reason not
+        // to start: it is logged, and the next start tries again.
+        match crate::model::templates::install_builtin(&self.pool).await {
+            Ok(n) if n > 0 => tracing::info!(templates = n, "built-in templates installed"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "installing the built-in templates failed"),
+        }
         crate::diag::start_watchdog(self.shutdown.clone());
         let st = self.clone();
         tokio::spawn(async move {
@@ -78,6 +86,25 @@ impl AppState {
                     Err(e) => tracing::warn!(error = %e, "session purge failed"),
                 }
                 st.limiter.sweep();
+            }
+        });
+        let st = self.clone();
+        tokio::spawn(async move {
+            // At start and once a day: the monthly partitions of `message` and `op` for
+            // this month and the three after it. A failure is logged and tried again the
+            // next day; rows of a month without a partition go to the default partition.
+            let mut tick = tokio::time::interval(PARTITION_CHECK);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = st.shutdown.wait() => break,
+                }
+                if let Err(e) = sqlx::query("select partitions_ensure(3)")
+                    .execute(&st.pool)
+                    .await
+                {
+                    tracing::warn!(error = %e, "partitions_ensure failed");
+                }
             }
         });
         Ok(())
@@ -119,6 +146,15 @@ pub fn router(state: AppState) -> Router {
             patch(api::rename_column).delete(api::drop_column),
         )
         .route("/api/tables/{id}/lookup", get(api::lookup))
+        .route(
+            "/api/columns/{col}/choices",
+            get(api::choices).post(api::add_choice),
+        )
+        .route("/api/columns/{col}/choices/order", post(api::order_choices))
+        .route(
+            "/api/choices/{id}",
+            patch(api::update_choice).delete(api::remove_choice),
+        )
         .route("/ui/tree/root", get(ui::tree_root))
         .route("/ui/tree/{id}", get(ui::tree_children))
         .route("/ui/nodes", post(ui::create_node))
@@ -126,6 +162,7 @@ pub fn router(state: AppState) -> Router {
         .route("/ui/nodes/{id}/move", post(ui::move_node))
         .route("/ui/nodes/{id}/delete", post(ui::delete))
         .route("/ui/nodes/{id}/restore", post(ui::restore))
+        .route("/ui/nodes/{id}/reorder", post(ui::reorder))
         .route(
             "/ui/nodes/{id}/state",
             get(routes::tickets::state).post(ui::set_state),
@@ -155,6 +192,7 @@ pub fn router(state: AppState) -> Router {
             "/ui/messages/{id}",
             get(routes::messages::list).post(routes::messages::post),
         )
+        .route("/ui/messages/{id}/changed", get(routes::messages::changed))
         .route("/ui/messages/{id}/edit", post(routes::messages::edit))
         .route("/ui/messages/{id}/delete", post(routes::messages::delete))
         .route("/f/{id}", get(routes::files::download))
@@ -183,6 +221,29 @@ pub fn router(state: AppState) -> Router {
         .route("/v/{id}", get(routes::refs::view))
         .route("/ui/message/{id}", get(routes::messages::one))
         .route("/ui/message/{id}/source", get(routes::messages::source))
+        .route("/g/{id}", get(routes::tags::page))
+        .route("/ui/tags", post(routes::tags::create))
+        .route("/ui/tags/options", get(routes::tags::options))
+        .route("/ui/tags/line/{obj}", get(routes::tags::line))
+        .route("/ui/tags/of/{obj}", post(routes::tags::set))
+        .route("/ui/tags/{id}/edit", get(routes::tags::edit_dialog))
+        .route("/ui/tags/{id}", post(routes::tags::update))
+        .route("/templates", get(routes::templates::page))
+        .route("/templates/{id}", get(routes::templates::template))
+        .route("/ui/templates", get(routes::templates::gallery))
+        .route(
+            "/ui/templates/save/{id}",
+            get(routes::templates::save_dialog).post(routes::templates::save),
+        )
+        .route(
+            "/ui/templates/{id}/use",
+            post(routes::templates::use_template),
+        )
+        .route("/ui/templates/{id}", post(routes::templates::update))
+        .route(
+            "/ui/nodes/{id}/duplicate",
+            post(routes::templates::duplicate),
+        )
         .route("/ui/palette", get(routes::search::palette))
         .route("/search", get(routes::search::page))
         .route("/admin/users", get(routes::admin::users))

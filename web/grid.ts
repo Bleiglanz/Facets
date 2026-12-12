@@ -8,13 +8,18 @@ import type { CellComponent, ColumnComponent, ColumnDefinition, RowComponent } f
 import htmx from "htmx.org";
 import type { Island } from "./app";
 import { onLive, onResync, onStreamOpen, type LiveEvent } from "./live";
-import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
+import { closeRelationPicker, formatDate, formatTimestamp, openRelationPicker, relationChips, toLocalInput, type RelationValue } from "./relation";
+import { choiceChip, closeChoicePicker, openChoicePicker, openOptionsDialog, optionsEditor, type Choice, type OptionsEditor } from "./choice";
+import { choiceOf } from "./logic/cells";
+import iChoice from "./icons/circle-chevron-down.svg";
+import iPalette from "./icons/palette.svg";
 import { field, firstLine, formatNumber, fromCell, toRow, typedCell } from "./logic/cells";
 import { Edits } from "./logic/optimistic";
 import { gridSpec } from "./logic/viewconfig";
 import { openNewTicket } from "./tickets";
 import { attachDatePicker, closeDatePicker, toDisplay } from "./datepicker";
-import { filterChip as chipHtml, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { TAGS_COLUMN, filterChip as chipHtml, filtersFromConfig, openFilterPopover, stateColumn, type Filter, type FilterColumn } from "./filter";
+import { tagChips, type Tag } from "./tags";
 import { $$, HttpError, clearFieldError, escapeHtml, fieldError, iconMarkup, openDialogs, plural, popupMenu, request, toast, toastError, withBusy } from "./ui";
 
 import iPlus from "./icons/plus.svg";
@@ -53,12 +58,15 @@ interface Column {
   kind: string;
   target: string | null;
   target_name: string | null;
-  /** A relation to files: a file attached to the row. */
+  /** Relation and file columns: the cell holds any number of targets. */
+  multi?: boolean;
+  /** A file column: files attached to the row. */
   file: boolean;
   /** A relation to people (the assignee of a ticket). */
   people?: boolean;
   /** The values a text column is limited to. */
-  choices?: string[];
+  /** The options of a select column, in their order. */
+  choices?: Choice[];
   primary: boolean;
 }
 
@@ -78,8 +86,9 @@ interface Schema {
 interface RowData {
   id: string;
   cells: Record<string, unknown>;
-  relations: Record<string, RelationValue | null>;
+  relations: Record<string, RelationValue[] | null>;
   meta?: { state?: string | null; category?: string | null; number?: number | null };
+  tags?: Tag[] | null;
 }
 
 interface Layout {
@@ -99,10 +108,12 @@ export const KIND_ICONS: Record<string, string> = {
   relation: iRelation,
   file: iFile,
   people: iUser,
+  choice: iChoice,
 };
 
 export const KIND_LABELS: Record<string, string> = {
   text: "Text",
+  choice: "Select",
   integer: "Whole number",
   numeric: "Number",
   boolean: "Checkbox",
@@ -244,46 +255,42 @@ function checkEditor(label: string): EditorFn {
   };
 }
 
-function choiceEditor(choices: string[]): EditorFn {
+/** A select cell: the dropdown of the column's options, with "Empty". */
+function choiceEditor(col: Column): EditorFn {
   return (cell, onRendered, success, cancel) => {
-    const select = document.createElement("select");
-    select.className = "grid-editor grid-editor--select";
-    for (const c of choices) select.add(new Option(c, c, false, c === cell.getValue()));
-    let done = false;
-    select.addEventListener("change", () => {
-      done = true;
-      success(select.value);
+    const holder = document.createElement("div");
+    holder.className = "grid-editor grid-editor--choice";
+    holder.innerHTML = choiceChip(choiceOf(col, cell.getValue()));
+    onRendered(() => {
+      const value = cell.getValue() == null ? null : Number(cell.getValue());
+      openChoicePicker(
+        cell.getElement(),
+        col.choices ?? [],
+        value,
+        (id) => (id === value ? cancel(cell.getValue()) : success(id)),
+        () => cancel(cell.getValue()),
+      );
     });
-    select.addEventListener("blur", () => {
-      if (!done) cancel(cell.getValue());
-    });
-    select.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") {
-        done = true;
-        cancel(cell.getValue());
-      }
-    });
-    onRendered(() => select.focus({ preventScroll: true }));
-    return select;
+    return holder;
   };
 }
 
+/** A relation or file cell: the picker of its targets (one, or a list). */
 function relationEditor(table: string, col: Column): EditorFn {
   return (cell, onRendered, success, cancel) => {
     const holder = document.createElement("div");
     holder.className = "grid-editor grid-editor--relation";
-    holder.innerHTML = relationChip(cell.getValue() as RelationValue | null, col.target, col.file);
+    const values = (cell.getValue() as RelationValue[] | null) ?? [];
+    holder.innerHTML = relationChips(values, col.target, col.file);
     onRendered(() => {
-      openRelationPicker(
-        cell.getElement(),
-        table,
-        col.id,
-        cell.getValue() as RelationValue | null,
-        (v) => success(v),
-        () => cancel(cell.getValue()),
-        col.file ? { row: String((cell.getRow().getData() as { id: string }).id) } : null,
-        { people: col.people, targetName: col.target_name },
-      );
+      openRelationPicker(cell.getElement(), table, col.id, values, {
+        multi: !!col.multi,
+        file: col.file ? { row: String((cell.getRow().getData() as { id: string }).id) } : null,
+        people: col.people,
+        targetName: col.target_name,
+        onChange: (v) => success(v),
+        onClose: () => cancel(cell.getValue()),
+      });
     });
     return holder;
   };
@@ -351,7 +358,18 @@ export function mountGrid(host: HTMLElement): Island {
   const noun = () => (schema?.tickets ? "ticket" : "row");
   const colById = (id: number) => schema?.columns.find((c) => c.id === id);
   const hasStates = () => !!schema?.states?.length;
-  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states)];
+  const filterColumns = (): FilterColumn[] => [...(schema?.columns ?? []), ...stateColumn(schema?.states), TAGS_COLUMN];
+  /** The Tags column stands in the grid while a row of the page carries a tag, or rows are filtered by tags. */
+  let tagsShown = false;
+  function syncTagsColumn() {
+    if (!tab) return;
+    const want = filters.some((f) => f.col === "tags") || (tab.getData() as Record<string, unknown>[]).some((r) => (r.__tags as Tag[] | undefined)?.length);
+    if (want === tagsShown) return;
+    tagsShown = want;
+    const col = tab.getColumn("__tags");
+    if (want) col?.show();
+    else col?.hide();
+  }
 
   /** The working state as a view configuration; tells the view bar when it changed. */
   const workingConfig = () => gridSpec(filters, sorts, layout, schema?.columns ?? []);
@@ -477,6 +495,7 @@ export function mountGrid(host: HTMLElement): Island {
     if (!c.primary) entries.push({ label: "Hide", icon: iEyeOff, run: () => hideColumn(c) });
     if (canAdmin()) {
       entries.push({ label: "Rename", icon: iPencil, run: () => renameColumn(c), separatorBefore: true } as any);
+      if (c.kind === "choice") entries.push({ label: "Edit options", icon: iPalette, run: () => openOptionsDialog(c, () => void rebuild()) } as any);
       if (!c.primary) entries.push({ label: "Delete column", icon: iTrash, run: () => deleteColumn(c), danger: true } as any);
     }
     popupMenu(btn, entries, `Options for ${c.name}`);
@@ -494,7 +513,7 @@ export function mountGrid(host: HTMLElement): Island {
       visible: c.primary || !layout.hidden.includes(field(c)),
       // On a phone the frozen column would leave no room for the others.
       frozen: c.primary && !NARROW.matches,
-      cssClass: `grid-col--${c.kind}${c.primary ? " grid-col--primary" : ""}${c.choices?.length ? " grid-col--choice" : ""}`,
+      cssClass: `grid-col--${c.kind}${c.primary ? " grid-col--primary" : ""}${c.multi ? " grid-col--multi" : ""}`,
     };
     switch (c.kind) {
       case "integer":
@@ -526,8 +545,13 @@ export function mountGrid(host: HTMLElement): Island {
         if (writable) def.editor = dateEditor(true) as any;
         break;
       case "relation":
-        def.formatter = (cell) => relationChip(cell.getValue() as RelationValue | null, c.target, c.file);
+      case "file":
+        def.formatter = (cell) => `<span class="grid-chips">${relationChips(cell.getValue() as RelationValue[] | null, c.target, c.file)}</span>`;
         if (writable) def.editor = relationEditor(tableId, c) as any;
+        break;
+      case "choice":
+        def.formatter = (cell) => choiceChip(choiceOf(c, cell.getValue()));
+        if (writable) def.editor = choiceEditor(c) as any;
         break;
       case "richtext":
         def.formatter = (cell) => `<span class="grid-rich">${escapeHtml(firstLine(cell.getValue()))}</span>`;
@@ -540,7 +564,7 @@ export function mountGrid(host: HTMLElement): Island {
           return `<span class="grid-primary"><span class="grid-primary__title${v ? "" : " faint"}">${v || "Untitled"}</span>
             <button type="button" class="grid-open" tabindex="-1" aria-label="Open row">${iconMarkup(iOpen, "icon icon--sm")}Open</button></span>`;
         };
-        if (writable) def.editor = (c.choices?.length ? choiceEditor(c.choices) : inputEditor("text")) as any;
+        if (writable) def.editor = inputEditor("text") as any;
     }
     if (def.editor) def.editable = () => !suppressEdit;
     return def;
@@ -616,6 +640,17 @@ export function mountGrid(host: HTMLElement): Island {
         cellClick: (_e, cell) => openRow(cell.getRow()),
       });
     }
+    // Nor are the tags of a row: chips that lead to the tag pages.
+    defs.push({
+      title: "Tags",
+      field: "__tags",
+      headerSort: false,
+      width: 180,
+      minWidth: 90,
+      visible: tagsShown,
+      cssClass: "grid-col--tags",
+      formatter: (cell) => `<span class="grid-chips">${tagChips(cell.getValue() as Tag[])}</span>`,
+    });
     if (canAdmin()) defs.push(addColumnDef());
     return defs;
   }
@@ -784,7 +819,7 @@ export function mountGrid(host: HTMLElement): Island {
     );
   }
 
-  function openFilter(anchor: HTMLElement, preset?: number) {
+  function openFilter(anchor: HTMLElement, preset?: number | "tags") {
     if (!schema) return;
     openFilterPopover(
       anchor,
@@ -866,7 +901,17 @@ export function mountGrid(host: HTMLElement): Island {
          <label class="label" for="col-target-q">Table to link to</label>
          <input class="input" id="col-target-q" type="search" placeholder="Search tables" autocomplete="off">
          <div class="target-list" role="listbox" aria-label="Tables"></div>
-       </div>`,
+       </div>
+       <div class="field" data-multi-field hidden>
+         <label class="switch-row"><input type="checkbox" class="checkbox" name="multi">
+           <span><span class="switch-row__title">More than one</span>
+           <span class="hint">A cell can link to several rows, in an order you choose.</span></span></label>
+       </div>
+       <div class="field" data-options-field hidden>
+         <span class="label" id="col-options-label">Options</span>
+         <div data-options aria-labelledby="col-options-label"></div>
+       </div>
+       <p class="hint" data-file-hint hidden>A cell holds any number of files attached to its row.</p>`,
       "Add column",
     );
     const form = d.querySelector("form")!;
@@ -875,6 +920,11 @@ export function mountGrid(host: HTMLElement): Island {
     const list = d.querySelector<HTMLElement>(".target-list")!;
     let tables: { id: string; name: string }[] = [];
     let target: string | null = null;
+    const multiField = d.querySelector<HTMLElement>("[data-multi-field]")!;
+    const optionsField = d.querySelector<HTMLElement>("[data-options-field]")!;
+    const fileHint = d.querySelector<HTMLElement>("[data-file-hint]")!;
+    let options: OptionsEditor | null = null;
+    d.addEventListener("close", () => options?.destroy());
     const renderTargets = () => {
       const term = targetQ.value.trim().toLowerCase();
       const shown = tables.filter((t) => t.name.toLowerCase().includes(term));
@@ -891,6 +941,15 @@ export function mountGrid(host: HTMLElement): Island {
       const t = ev.target as HTMLInputElement;
       if (t.name !== "kind") return;
       targetField.hidden = t.value !== "relation";
+      multiField.hidden = t.value !== "relation";
+      fileHint.hidden = t.value !== "file";
+      optionsField.hidden = t.value !== "choice";
+      if (t.value === "choice" && !options) {
+        options = optionsEditor(optionsField.querySelector<HTMLElement>("[data-options]")!, [
+          { label: "", color: "gray" },
+          { label: "", color: "blue" },
+        ]);
+      }
       if (t.value === "relation" && !tables.length) {
         list.innerHTML = `<div class="faint target-list__empty">Loading…</div>`;
         try {
@@ -919,7 +978,18 @@ export function mountGrid(host: HTMLElement): Island {
       await submitDialog(
         d,
         async () => {
-          await request("POST", `/api/tables/${tableId}/columns`, { name: String(fd.get("name") || ""), kind, target }, true);
+          await request(
+            "POST",
+            `/api/tables/${tableId}/columns`,
+            {
+              name: String(fd.get("name") || ""),
+              kind,
+              target: kind === "relation" ? target : null,
+              multi: kind === "relation" && fd.get("multi") === "on",
+              choices: kind === "choice" ? (options?.get() ?? []) : [],
+            },
+            true,
+          );
           d.close();
           await rebuild();
         },
@@ -1067,7 +1137,7 @@ export function mountGrid(host: HTMLElement): Island {
       if (row) openRow(row);
       return;
     }
-    if (t.closest("[data-relation-link]") && !(ev.ctrlKey || ev.metaKey)) {
+    if (t.closest("[data-relation-link], .tag-chip") && !(ev.ctrlKey || ev.metaKey)) {
       // Relation chips navigate like any other link (htmx boost handles it).
       return;
     }
@@ -1162,6 +1232,7 @@ export function mountGrid(host: HTMLElement): Island {
     tab.on("columnResized", rememberLayout);
     tab.on("columnMoved", rememberLayout);
     tab.on("pageLoaded", () => renderFooter());
+    tab.on("dataProcessed", syncTagsColumn);
     tab.on("tableBuilt", () => {
       markSort();
       announce();
@@ -1181,6 +1252,7 @@ export function mountGrid(host: HTMLElement): Island {
       offResync();
       offOpen();
       closeRelationPicker();
+      closeChoicePicker();
       closeDatePicker();
       document.querySelector(".filter-popover")?.remove();
       host.removeEventListener("input", onInput);

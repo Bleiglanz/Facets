@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 
+# The load-test tool is a member of its own; "cargo build" and "cargo test" here still
+# mean the server alone.
+[workspace]
+members = [".", "tools/loadtest"]
+default-members = ["."]
+
 [dependencies]
 anyhow = "1.0.105"
 argon2 = "0.6.0"

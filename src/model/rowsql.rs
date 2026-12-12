@@ -23,7 +23,7 @@ pub fn ident(name: &str) -> AppResult<String> {
     Ok(format!("\"{name}\""))
 }
 
-pub const KINDS: [&str; 8] = [
+pub const KINDS: [&str; 10] = [
     "text",
     "integer",
     "numeric",
@@ -31,8 +31,23 @@ pub const KINDS: [&str; 8] = [
     "date",
     "timestamp",
     "richtext",
+    "choice",
     "relation",
+    "file",
 ];
+
+/// The colours an option of a choice column can have (tokens of the style sheet).
+pub const CHOICE_COLORS: [&str; 8] = [
+    "gray", "blue", "green", "amber", "red", "purple", "pink", "teal",
+];
+
+/// One option of a choice column. A cell stores the id.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Choice {
+    pub id: i32,
+    pub label: String,
+    pub color: String,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Column {
@@ -46,24 +61,34 @@ pub struct Column {
     pub target_name: Option<String>,
     #[serde(skip)]
     pub target_facet: Option<i32>,
-    /// For relations, from the catalog: the table of the target facet and its primary
-    /// (first text) column, which gives a target row its title.
-    #[serde(skip)]
-    pub target_table: Option<String>,
-    #[serde(skip)]
-    pub target_primary: Option<String>,
-    /// A "File" column: a relation to the `file` facet, holding a file attached to the row.
+    /// Relation and file columns: the cell holds any number of targets, not one at most.
+    pub multi: bool,
+    /// A "File" column (kind `file`): the files attached to the row that the cell lists.
     pub file: bool,
     /// A relation to people (the assignee of a ticket): users are offered, not groups.
     pub people: bool,
-    /// The values a text column is limited to (the priority of a ticket), else empty.
+    /// The options of a choice column, in their order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub choices: Vec<String>,
+    pub choices: Vec<Choice>,
+    /// The column with the role `title`: its value is the row's title.
     pub primary: bool,
 }
 
-/// The priorities of a ticket, as the table's check constraint lists them.
-pub const PRIORITIES: [&str; 4] = ["low", "normal", "high", "urgent"];
+impl Column {
+    /// Relation and file columns have no physical column: their values are rows in `edge`,
+    /// written by `relation_set`.
+    pub fn is_list(&self) -> bool {
+        self.kind == "relation" || self.kind == "file"
+    }
+
+    /// The rows of `edge` that are this column's values on the row `r`.
+    fn edges(&self) -> String {
+        format!(
+            "from edge e where e.src = r.object_id and e.src_column = {} and e.kind = 'relation'",
+            self.id
+        )
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Table {
@@ -113,10 +138,13 @@ pub enum Key {
     State,
     CreatedAt,
     CreatedBy,
+    /// The tags an object carries (edges of kind 'tag'): filtered by, never sorted or
+    /// grouped by.
+    Tags,
 }
 
 impl Key {
-    /// From JSON: a column id, or "state", "created_at", "created_by".
+    /// From JSON: a column id, or "state", "created_at", "created_by", "tags".
     pub fn from_json(v: &Value) -> Option<Key> {
         match v {
             Value::Number(n) => n.as_i64().and_then(|n| i32::try_from(n).ok()).map(Key::Col),
@@ -124,6 +152,7 @@ impl Key {
                 "state" => Some(Key::State),
                 "created_at" => Some(Key::CreatedAt),
                 "created_by" => Some(Key::CreatedBy),
+                "tags" => Some(Key::Tags),
                 other => other.parse().ok().map(Key::Col),
             },
             _ => None,
@@ -136,6 +165,7 @@ impl Key {
             Key::State => json!("state"),
             Key::CreatedAt => json!("created_at"),
             Key::CreatedBy => json!("created_by"),
+            Key::Tags => json!("tags"),
         }
     }
 
@@ -145,7 +175,8 @@ impl Key {
             Key::Col(id) => table.column(id)?.kind.as_str(),
             Key::State => "state",
             Key::CreatedAt => "timestamp",
-            Key::CreatedBy => "relation",
+            Key::CreatedBy => "person",
+            Key::Tags => "tags",
         })
     }
 }
@@ -165,7 +196,10 @@ pub fn ops_of(kind: &str) -> &'static [&'static str] {
         "integer" | "numeric" | "date" => &["=", "<", ">", "between"],
         "timestamp" => &["=", "<", ">", "between"],
         "boolean" => &["is"],
-        "relation" => &["is"],
+        "choice" => &["is", "is_not", "is_empty"],
+        "relation" | "file" => &["contains_any", "contains_all", "is_empty"],
+        "person" => &["is"],
+        "tags" => &["has_any", "has_all", "has_none"],
         "state" => &["is", "is_not"],
         _ => &[],
     }
@@ -197,6 +231,8 @@ pub struct RowQuery {
     pub cap: Option<i64>,
     /// Also say, per row, which states the caller may move it to.
     pub moves: bool,
+    /// After the sorts, the manual order of the rows (boards) instead of their age.
+    pub manual: bool,
 }
 
 /// SQL building with bound parameters.
@@ -227,7 +263,8 @@ pub(crate) fn cast(kind: &str) -> &'static str {
         "boolean" => "boolean",
         "date" => "date",
         "timestamp" => "timestamptz",
-        "relation" => "uuid",
+        "choice" => "int",
+        "person" => "uuid",
         _ => "text",
     }
 }
@@ -279,7 +316,7 @@ pub(crate) fn value_text(kind: &str, v: &Value) -> AppResult<Option<String>> {
                 Some(s.to_string())
             }
         }
-        ("relation", Value::String(s)) => {
+        ("person", Value::String(s)) => {
             let s = s.trim();
             if s.is_empty() {
                 None
@@ -287,17 +324,77 @@ pub(crate) fn value_text(kind: &str, v: &Value) -> AppResult<Option<String>> {
                 Some(s.parse::<Uuid>().map_err(|_| bad())?.to_string())
             }
         }
+        ("choice", Value::Number(n)) => Some(
+            n.as_i64()
+                .and_then(|n| i32::try_from(n).ok())
+                .ok_or_else(bad)?
+                .to_string(),
+        ),
+        ("choice", Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                None
+            } else {
+                Some(s.parse::<i32>().map_err(|_| bad())?.to_string())
+            }
+        }
+        // A list of targets, as PostgreSQL reads a uuid[]: never null, at least "{}".
+        ("relation" | "file" | "tags", v) => Some(uuid_array(&id_list(v)?)),
         _ => return Err(bad()),
     })
 }
 
+/// The most targets one relation or file cell (or one filter) takes.
+pub const MAX_TARGETS: usize = 200;
+
+/// The targets of a relation or file cell as requests give them: a list of ids, one id, or
+/// nothing. Without duplicates, in the order given.
+pub(crate) fn id_list(v: &Value) -> AppResult<Vec<Uuid>> {
+    let bad = || AppError::BadRequest("invalid value for a relation column".into());
+    let one = |v: &Value| -> AppResult<Option<Uuid>> {
+        match v {
+            Value::String(s) if s.trim().is_empty() => Ok(None),
+            Value::String(s) => Ok(Some(s.trim().parse::<Uuid>().map_err(|_| bad())?)),
+            _ => Err(bad()),
+        }
+    };
+    let mut ids = Vec::new();
+    match v {
+        Value::Null => {}
+        Value::Array(a) => {
+            if a.len() > MAX_TARGETS {
+                return Err(AppError::Rule(format!(
+                    "A cell holds {MAX_TARGETS} links at most"
+                )));
+            }
+            for x in a {
+                if let Some(id) = one(x)?
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+            }
+        }
+        other => ids.extend(one(other)?),
+    }
+    Ok(ids)
+}
+
+/// Ids as the text PostgreSQL casts to `uuid[]`.
+pub(crate) fn uuid_array(ids: &[Uuid]) -> String {
+    let parts: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+    format!("{{{}}}", parts.join(","))
+}
+
 /// Builds a jsonb object of the cells, keyed by column id.
 fn cells_expr(table: &Table, alias: &str) -> AppResult<String> {
-    if table.columns.is_empty() {
+    // Relation and file columns have no physical column; `relation_exprs` reads them.
+    let scalar: Vec<&Column> = table.columns.iter().filter(|c| !c.is_list()).collect();
+    if scalar.is_empty() {
         return Ok("'{}'::jsonb".into());
     }
     let mut parts = Vec::new();
-    for chunk in table.columns.chunks(40) {
+    for chunk in scalar.chunks(40) {
         let mut args = Vec::new();
         for c in chunk {
             let col = format!("{alias}.{}", ident(&c.pg_name)?);
@@ -308,50 +405,76 @@ fn cells_expr(table: &Table, alias: &str) -> AppResult<String> {
     Ok(parts.join(" || "))
 }
 
-/// Relation titles: for each relation column, the target row's primary title, whether the
-/// target is readable at all.
+/// The targets of every relation and file column, keyed by column id: a list, in the cell's
+/// order, of `{id, title, access}`. A target the caller cannot read, or a deleted one, has
+/// no title and `access` false. Files also say whether they are images.
 pub(crate) fn relation_exprs(table: &Table, alias: &str) -> AppResult<String> {
     let mut args = Vec::new();
-    for c in table.columns.iter().filter(|c| c.kind == "relation") {
-        let Some(tt) = &c.target_table else { continue };
-        let col = format!("{alias}.{}", ident(&c.pg_name)?);
-        let title = match &c.target_primary {
-            Some(p) => format!("t.{}", ident(p)?),
-            None => "''".into(),
+    for c in table.columns.iter().filter(|c| c.is_list()) {
+        let image = if c.file {
+            ", 'image', coalesce((select fi.media_type in ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
+                        from file fi where fi.object_id = e.dst), false)"
+        } else {
+            ""
         };
         args.push(format!(
-            "'{id}', case when {col} is null then null else jsonb_build_object(
-                'id', {col},
-                'title', (select {title} from {tt} t join object ot on ot.id = t.object_id
-                          where t.object_id = {col} and ot.deleted_at is null),
-                'access', exists (select 1 from object ot where ot.id = {col} and ot.deleted_at is null){image}) end",
+            "'{id}', coalesce((select jsonb_agg(jsonb_build_object(
+                'id', e.dst, 'title', ot.title, 'access', ot.id is not null{image}) order by e.position)
+                from edge e left join object ot on ot.id = e.dst and ot.deleted_at is null
+                where e.src = {alias}.object_id and e.src_column = {id} and e.kind = 'relation'), '[]'::jsonb)",
             id = c.id,
-            tt = ident(tt)?,
-            image = if c.file {
-                format!(
-                    ", 'image', coalesce((select fi.media_type in ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
-                        from file fi where fi.object_id = {col}), false)"
-                )
-            } else {
-                String::new()
-            },
         ));
     }
     if args.is_empty() {
         return Ok("'{}'::jsonb".into());
     }
-    Ok(format!("jsonb_build_object({})", args.join(", ")))
+    let mut parts = Vec::new();
+    for chunk in args.chunks(40) {
+        parts.push(format!("jsonb_build_object({})", chunk.join(", ")));
+    }
+    Ok(parts.join(" || "))
 }
 
 /// The SQL expression of a key, on the row `r` and its object `o` (state: `ws`).
 fn key_expr(table: &Table, key: Key) -> AppResult<String> {
     Ok(match key {
-        Key::Col(id) => format!("r.{}", ident(&table.column(id)?.pg_name)?),
+        Key::Col(id) => {
+            let c = table.column(id)?;
+            if c.is_list() {
+                // The first target: what a single-valued relation groups by.
+                format!("(select e.dst {} order by e.position limit 1)", c.edges())
+            } else {
+                format!("r.{}", ident(&c.pg_name)?)
+            }
+        }
         Key::State => "ws.name".into(),
         Key::CreatedAt => "o.created_at".into(),
         Key::CreatedBy => "o.created_by".into(),
+        Key::Tags => {
+            return Err(AppError::BadRequest(
+                "tags can be filtered by, not sorted or grouped by".into(),
+            ));
+        }
     })
 }
+
+/// The tags of the object `{obj}` (an SQL expression of the caller's own writing, never
+/// input) that the caller can read, as `[{id, name, color}]` in their order. The row level
+/// security of `tag` leaves out the ones of spaces the caller does not read; `live` leaves
+/// out the ones in the trash.
+pub(crate) fn tags_expr(obj: &'static str) -> String {
+    format!(
+        "coalesce((
+    select jsonb_agg(jsonb_build_object('id', tg.object_id, 'name', tg.name, 'color', tg.color)
+                     order by te.position, tg.object_id)
+    from edge te join tag tg on tg.object_id = te.dst
+    where te.src = {obj} and te.kind = 'tag' and tg.live), '[]'::jsonb)"
+    )
+}
+
+/// The live tags among `$p` that the row `r` carries.
+const TAGS_OF_ROW: &str = "from edge te join tag tg on tg.object_id = te.dst
+    where te.src = r.object_id and te.kind = 'tag' and tg.live";
 
 fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String> {
     let mut conds = vec!["o.deleted_at is null".to_string()];
@@ -361,6 +484,27 @@ fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String>
     }
     for f in &q.filters {
         let kind = f.col.kind(table)?.to_string();
+        if f.col == Key::Tags {
+            let p = sql.bind(
+                match &f.value {
+                    Some(v) => value_text("tags", v)?,
+                    None => None,
+                }
+                .or_else(|| Some("{}".into())),
+            );
+            let hit = format!("{TAGS_OF_ROW} and te.dst = any ({p}::uuid[])");
+            conds.push(match f.op.as_str() {
+                "has_any" => format!("exists (select 1 {hit})"),
+                "has_none" => format!("not exists (select 1 {hit})"),
+                "has_all" => format!("(select count(*) {hit}) = cardinality({p}::uuid[])"),
+                op => {
+                    return Err(AppError::BadRequest(format!(
+                        "filter {op} is not available for tags"
+                    )));
+                }
+            });
+            continue;
+        }
         let col = key_expr(table, f.col)?;
         let ty = cast(&kind);
         let val = |v: &Option<Value>| -> AppResult<Option<String>> {
@@ -401,13 +545,49 @@ fn where_clause(table: &Table, q: &RowQuery, sql: &mut Sql) -> AppResult<String>
                 let p = sql.bind(val(&f.value)?);
                 format!("coalesce({col}, false) = {p}::boolean")
             }
-            ("relation", "is") => match val(&f.value)? {
+            ("person", "is") => match val(&f.value)? {
                 Some(v) => {
                     let p = sql.bind(Some(v));
                     format!("{col} = {p}::uuid")
                 }
                 None => format!("{col} is null"),
             },
+            ("choice", "is") => match val(&f.value)? {
+                Some(v) => {
+                    let p = sql.bind(Some(v));
+                    format!("{col} = {p}::int")
+                }
+                None => format!("{col} is null"),
+            },
+            ("choice", "is_not") => {
+                let p = sql.bind(val(&f.value)?);
+                format!("{col} is distinct from {p}::int")
+            }
+            ("choice", "is_empty") => format!("{col} is null"),
+            ("relation" | "file", op) => {
+                let Key::Col(id) = f.col else {
+                    return Err(AppError::BadRequest("not a relation column".into()));
+                };
+                let edges = table.column(id)?.edges();
+                match op {
+                    "is_empty" => format!("not exists (select 1 {edges})"),
+                    "contains_any" => {
+                        let p = sql.bind(val(&f.value)?.or_else(|| Some("{}".into())));
+                        format!("exists (select 1 {edges} and e.dst = any ({p}::uuid[]))")
+                    }
+                    "contains_all" => {
+                        let p = sql.bind(val(&f.value)?.or_else(|| Some("{}".into())));
+                        format!(
+                            "(select count(*) {edges} and e.dst = any ({p}::uuid[])) = cardinality({p}::uuid[])"
+                        )
+                    }
+                    op => {
+                        return Err(AppError::BadRequest(format!(
+                            "filter {op} is not available for {kind} columns"
+                        )));
+                    }
+                }
+            }
             (kind, op) => {
                 return Err(AppError::BadRequest(format!(
                     "filter {op} is not available for {kind} columns"
@@ -447,16 +627,18 @@ pub struct RowData {
     pub id: Uuid,
     pub cells: Value,
     pub relations: Value,
+    /// The tags the caller can read: `[{id, name, color}]`.
+    pub tags: Value,
     /// What is not a column: the workflow state, and the number of a ticket.
     pub meta: Value,
 }
 
-/// The `meta` of a row: `{state, category, number}`.
+/// The `meta` of a row: `{state, category, position, number}`.
 fn meta_expr(table: &Table) -> &'static str {
     if table.is_tickets() {
-        "jsonb_build_object('state', ws.name, 'category', ws.category, 'number', r.number)"
+        "jsonb_build_object('state', ws.name, 'category', ws.category, 'position', o.position, 'number', r.number)"
     } else {
-        "jsonb_build_object('state', ws.name, 'category', ws.category)"
+        "jsonb_build_object('state', ws.name, 'category', ws.category, 'position', o.position)"
     }
 }
 
@@ -471,7 +653,7 @@ const MOVES: &str = "jsonb_build_object('to', coalesce((
 pub(crate) const STATE_JOIN: &str =
     "left join workflow_state ws on ws.workflow_id = o.workflow_id and ws.id = o.state_id";
 
-/// The title of a row: its primary column's value.
+/// The title of a row: its title column's value.
 pub fn row_title(table: &Table, row: &RowData) -> String {
     table
         .primary()
@@ -484,24 +666,32 @@ pub fn row_title(table: &Table, row: &RowData) -> String {
 /// The text form of a value for a column, with the column's own limits applied.
 fn checked_text(c: &Column, v: &Value) -> AppResult<Option<String>> {
     let text = value_text(&c.kind, v)?;
-    if !c.choices.is_empty() {
-        match &text {
-            Some(t) if c.choices.contains(t) => {}
-            _ => {
-                return Err(AppError::Rule(format!(
-                    "{} is one of: {}",
-                    c.name,
-                    c.choices.join(", ")
-                )));
-            }
-        }
+    if c.kind == "choice"
+        && let Some(t) = &text
+        && !c.choices.iter().any(|ch| ch.id.to_string() == *t)
+    {
+        let labels: Vec<&str> = c.choices.iter().map(|ch| ch.label.as_str()).collect();
+        return Err(AppError::Rule(format!(
+            "{} is one of: {}",
+            c.name,
+            labels.join(", ")
+        )));
     }
     Ok(text)
 }
 
+/// The targets a request gives for a relation or file column, within the column's limit.
+fn checked_targets(c: &Column, v: &Value) -> AppResult<Vec<Uuid>> {
+    let ids = id_list(v)?;
+    if !c.multi && ids.len() > 1 {
+        return Err(AppError::Rule(format!("{} holds one link", c.name)));
+    }
+    Ok(ids)
+}
+
 /// The `order by` list of a query: its sorts in order, then creation time and id, so that
 /// pages are stable.
-pub(crate) fn order_by(table: &Table, sorts: &[(Key, bool)]) -> AppResult<String> {
+pub(crate) fn order_by(table: &Table, sorts: &[(Key, bool)], manual: bool) -> AppResult<String> {
     let mut order = Vec::new();
     for (key, asc) in sorts {
         let dir = if *asc { "asc" } else { "desc" };
@@ -511,29 +701,34 @@ pub(crate) fn order_by(table: &Table, sorts: &[(Key, bool)]) -> AppResult<String
             Key::CreatedBy => {
                 "(select p.name from principal p where p.object_id = o.created_by)".to_string()
             }
+            Key::Tags => key_expr(table, Key::Tags)?,
             Key::Col(col) => {
                 let c = table.column(*col)?;
-                let plain = format!("r.{}", ident(&c.pg_name)?);
-                if c.kind == "relation" {
-                    // Sort relations by the target's title.
-                    match (&c.target_table, &c.target_primary) {
-                        (Some(tt), Some(p)) => format!(
-                            "(select t.{} from {} t where t.object_id = {plain})",
-                            ident(p)?,
-                            ident(tt)?,
+                if c.is_list() {
+                    // By the title of the first target the caller can read.
+                    format!(
+                        "(select lower(ot.title) from edge e join object ot on ot.id = e.dst
+                          where e.src = r.object_id and e.src_column = {} and e.kind = 'relation'
+                            and ot.deleted_at is null
+                          order by e.position limit 1)",
+                        c.id
+                    )
+                } else {
+                    let plain = format!("r.{}", ident(&c.pg_name)?);
+                    match c.kind.as_str() {
+                        // In the order of the options, not of their ids or labels.
+                        "choice" => format!(
+                            "(select ch.position from column_choice ch where ch.id = {plain})"
                         ),
+                        "text" | "richtext" => format!("lower({plain})"),
                         _ => plain,
                     }
-                } else if c.kind == "text" || c.kind == "richtext" {
-                    format!("lower({plain})")
-                } else {
-                    plain
                 }
             }
         };
         order.push(format!("{expr} {dir} nulls last"));
     }
-    order.push("o.created_at".into());
+    order.push(if manual { "o.position" } else { "o.created_at" }.into());
     order.push("o.id".into());
     Ok(order.join(", "))
 }
@@ -576,11 +771,11 @@ pub(crate) fn rows_sql(table: &Table, q: &RowQuery, p: Paging) -> AppResult<Sql>
     let t = ident(&table.pg_table)?;
     let mut sql = Sql::default();
     let wh = where_clause(table, q, &mut sql)?;
-    let order = order_by(table, &q.sorts)?;
+    let order = order_by(table, &q.sorts, q.manual)?;
     let limit = sql.bind(Some(p.size.to_string()));
     let offset = sql.bind(Some(p.offset.to_string()));
     sql.text = format!(
-        "select r.object_id as id, {cells} as cells, {rels} as relations, {meta} as meta
+        "select r.object_id as id, {cells} as cells, {rels} as relations, {tags} as tags, {meta} as meta
          from {t} r join object o on o.id = r.object_id {STATE_JOIN}
          where {wh}
          order by {order}
@@ -592,6 +787,7 @@ pub(crate) fn rows_sql(table: &Table, q: &RowQuery, p: Paging) -> AppResult<Sql>
         },
         cells = cells_expr(table, "r")?,
         rels = relation_exprs(table, "r")?,
+        tags = tags_expr("r.object_id"),
     );
     Ok(sql)
 }
@@ -609,12 +805,13 @@ pub(crate) fn row_sql(table: &Table, id: Uuid) -> AppResult<Sql> {
         None => String::new(),
     };
     sql.text = format!(
-        "select r.object_id as id, {cells} as cells, {rels} as relations, {meta} as meta
+        "select r.object_id as id, {cells} as cells, {rels} as relations, {tags} as tags, {meta} as meta
          from {t} r join object o on o.id = r.object_id {STATE_JOIN}
          where r.object_id = {p}::uuid and o.deleted_at is null{scoped}",
         meta = meta_expr(table),
         cells = cells_expr(table, "r")?,
         rels = relation_exprs(table, "r")?,
+        tags = tags_expr("r.object_id"),
     );
     Ok(sql)
 }
@@ -627,12 +824,13 @@ fn column_of<'a>(table: &'a Table, key: &str) -> AppResult<&'a Column> {
     table.column(id)
 }
 
-/// An update of cells, ready to run, and the relation values the database still has to
-/// check (the target must be a live, readable row of the right kind).
+/// An update of cells: the statement for the columns the table holds itself (none when
+/// only relations change), and the new targets of each relation or file column, which
+/// `relation_set` writes.
 #[derive(Debug)]
 pub(crate) struct CellUpdate {
-    pub(crate) sql: Sql,
-    pub(crate) relations: Vec<(i32, Option<String>)>,
+    pub(crate) sql: Option<Sql>,
+    pub(crate) relations: Vec<(i32, Vec<Uuid>)>,
 }
 
 /// Builds the update for `{ "<column id>": value }`. Values are converted by the column's
@@ -652,12 +850,18 @@ pub(crate) fn update_sql(
                 "rich text is edited in its editor".into(),
             ));
         }
-        let text = checked_text(c, v)?;
-        if c.kind == "relation" {
-            relations.push((c.id, text.clone()));
+        if c.is_list() {
+            relations.push((c.id, checked_targets(c, v)?));
+            continue;
         }
-        let p = sql.bind(text);
+        let p = sql.bind(checked_text(c, v)?);
         sets.push(format!("{} = {p}::{}", ident(&c.pg_name)?, cast(&c.kind)));
+    }
+    if sets.is_empty() {
+        return Ok(CellUpdate {
+            sql: None,
+            relations,
+        });
     }
     let p = sql.bind(Some(row.to_string()));
     sql.text = format!(
@@ -665,24 +869,39 @@ pub(crate) fn update_sql(
         ident(&table.pg_table)?,
         sets.join(", ")
     );
-    Ok(CellUpdate { sql, relations })
+    Ok(CellUpdate {
+        sql: Some(sql),
+        relations,
+    })
 }
 
 /// The values of a new row as `row_create` takes them, keyed by display name, without the
-/// nulls, and the relation values still to be checked.
-pub(crate) type NewRow = (Map<String, Value>, Vec<(i32, Option<String>)>);
+/// nulls, and the targets of its relation and file columns, which the database still has
+/// to check.
+pub(crate) type NewRow = (Map<String, Value>, Vec<(i32, Vec<Uuid>)>);
 
 pub(crate) fn new_row_values(table: &Table, values: &Map<String, Value>) -> AppResult<NewRow> {
     let mut by_name = Map::new();
     let mut relations = Vec::new();
     for (key, v) in values {
         let c = column_of(table, key)?;
-        let text = value_text(&c.kind, v)?;
-        if c.kind == "relation" {
-            relations.push((c.id, text));
+        if c.is_list() {
+            let ids = checked_targets(c, v)?;
+            if !ids.is_empty() {
+                by_name.insert(c.name.clone(), json!(ids));
+                relations.push((c.id, ids));
+            }
+            continue;
         }
-        if !v.is_null() {
-            by_name.insert(c.name.clone(), v.clone());
+        match checked_text(c, v)? {
+            // A choice goes in as its id, whatever form the request gave it in.
+            Some(t) if c.kind == "choice" => {
+                by_name.insert(c.name.clone(), json!(t.parse::<i32>().unwrap_or_default()));
+            }
+            Some(_) if !v.is_null() => {
+                by_name.insert(c.name.clone(), v.clone());
+            }
+            _ => {}
         }
     }
     Ok((by_name, relations))

@@ -62,6 +62,7 @@ async fn data(
                 q: None,
                 cap: None,
                 moves: false,
+                manual: false,
             };
             let page = tables::rows(c, table, &q).await?;
             json!({ "rows": page.data, "total": page.last_row, "last_page": page.last_page,

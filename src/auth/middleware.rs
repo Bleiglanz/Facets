@@ -86,6 +86,12 @@ pub async fn request_id(State(st): State<AppState>, mut req: Request, next: Next
     if let Ok(v) = HeaderValue::from_str(&id) {
         res.headers_mut().insert("x-request-id", v);
     }
+    // How long the request waited for a database connection; read by the load test.
+    if let Ok(v) =
+        HeaderValue::from_str(&format!("pool;dur={:.1}", pool_wait.as_secs_f64() * 1000.0))
+    {
+        res.headers_mut().insert("server-timing", v);
+    }
     res
 }
 

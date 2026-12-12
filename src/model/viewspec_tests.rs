@@ -21,6 +21,13 @@ fn spec(v: Value) -> Spec {
     validate(&table(), &v).unwrap_or_else(|e| panic!("{v}: {e:?}"))
 }
 
+/// The aggregate of a chart's query, without what numbers its series.
+fn inner(text: &str) -> &str {
+    text.strip_prefix(CHART_HEAD)
+        .and_then(|t| t.strip_suffix(CHART_TAIL))
+        .unwrap_or_else(|| panic!("no chart query: {text}"))
+}
+
 fn chart(v: Value) -> ChartSql {
     chart_sql(&table(), &spec(json!({ "chart": v })))
         .unwrap()
@@ -37,7 +44,9 @@ fn sample(kind: &str) -> Value {
         "boolean" => json!(true),
         "date" => json!("2026-02-28"),
         "timestamp" => json!("2026-02-28T10:00:00Z"),
-        "relation" => json!(UUID_A),
+        "person" => json!(UUID_A),
+        "relation" | "file" | "tags" => json!([UUID_A]),
+        "choice" => json!(31),
         _ => json!("open"),
     }
 }
@@ -52,15 +61,103 @@ fn keys() -> Vec<(Value, &'static str)> {
         (json!(6), "timestamp"),
         (json!(7), "richtext"),
         (json!(8), "relation"),
+        (json!(9), "file"),
+        (json!(11), "choice"),
+        (json!(12), "relation"),
         (json!("state"), "state"),
         (json!("created_at"), "timestamp"),
-        (json!("created_by"), "relation"),
+        (json!("created_by"), "person"),
+        (json!("tags"), "tags"),
     ]
 }
 
-const ALL_OPS: [&str; 9] = [
-    "contains", "equals", "empty", "=", "<", ">", "between", "is", "is_not",
+const ALL_OPS: [&str; 15] = [
+    "has_any",
+    "has_all",
+    "has_none",
+    "contains",
+    "equals",
+    "empty",
+    "=",
+    "<",
+    ">",
+    "between",
+    "is",
+    "is_not",
+    "is_empty",
+    "contains_any",
+    "contains_all",
 ];
+
+#[test]
+fn tags_are_filtered_by_any_all_and_none_of_a_list() {
+    const UUID_B: &str = "0190a0b0-0000-7000-8000-00000000000b";
+    let t = table();
+    let where_of = |op: &str, value: Value| {
+        let s = spec(json!({"filters": [{"column": "tags", "op": op, "value": value}]}));
+        where_sql(&t, &s.query()).unwrap()
+    };
+    // The live tags of the row among those named; the list is one bound value.
+    const HIT: &str = "from edge te join tag tg on tg.object_id = te.dst
+    where te.src = r.object_id and te.kind = 'tag' and tg.live and te.dst = any ($1::uuid[])";
+    let (sql, params) = where_of("has_any", json!([UUID_A, UUID_B]));
+    assert_eq!(
+        sql,
+        format!("o.deleted_at is null and exists (select 1 {HIT})")
+    );
+    assert_eq!(params, vec![Some(format!("{{{UUID_A},{UUID_B}}}"))]);
+    let (sql, _) = where_of("has_none", json!([UUID_A]));
+    assert_eq!(
+        sql,
+        format!("o.deleted_at is null and not exists (select 1 {HIT})")
+    );
+    let (sql, params) = where_of("has_all", json!([UUID_A, UUID_B, UUID_A]));
+    assert_eq!(
+        sql,
+        format!("o.deleted_at is null and (select count(*) {HIT}) = cardinality($1::uuid[])")
+    );
+    // Named twice counts once, or "all of" could never hold.
+    assert_eq!(params, vec![Some(format!("{{{UUID_A},{UUID_B}}}"))]);
+    // One id is a list of one; no value is the empty list (nothing has any of nothing).
+    let (_, params) = where_of("has_any", json!(UUID_A));
+    assert_eq!(params, vec![Some(format!("{{{UUID_A}}}"))]);
+    let (_, params) = where_of("has_any", json!(null));
+    assert_eq!(params, vec![Some("{}".to_string())]);
+    // The configuration reads back as it was written.
+    let s = spec(
+        json!({"filters": [{"column": "tags", "op": "has_all", "value": [UUID_A], "label": "urgent"}]}),
+    );
+    assert_eq!(
+        s.to_json()["filters"],
+        json!([{"column": "tags", "op": "has_all", "value": [UUID_A], "label": "urgent"}])
+    );
+
+    // Values that are not ids, and operators of other kinds.
+    for value in [json!("urgent"), json!(["urgent"]), json!(7), json!(true)] {
+        let m = err(json!({"filters": [{"column": "tags", "op": "has_any", "value": value}]}));
+        assert!(
+            m.contains("list of ids") || m.contains("does not fit"),
+            "{value}: {m}"
+        );
+    }
+    assert!(
+        err(json!({"filters": [{"column": "tags", "op": "contains_any", "value": [UUID_A]}]}))
+            .contains("is not an operator for tags")
+    );
+    // Tags are filtered by, and nothing else.
+    assert!(err(json!({"sorts": [{"column": "tags"}]})).contains("not sorted by"));
+    assert!(err(json!({"group_by": "tags"})).contains("group by"));
+    assert!(err(json!({"columns": ["tags"]})).contains("a column of the source"));
+    assert!(err(json!({"date": "tags"})).contains("a column of the source"));
+    assert!(err(json!({"chart": {"type": "bar", "x": "tags"}})).contains("not charted by"));
+    assert!(
+        err(json!({"chart": {"type": "bar", "x": 1, "series": "tags"}})).contains("not charted by")
+    );
+    assert!(
+        err(json!({"chart": {"type": "bar", "x": 1, "y": {"agg": "sum", "column": "tags"}}}))
+            .contains("a column of the source")
+    );
+}
 
 #[test]
 fn every_operator_is_accepted_for_its_kinds_and_refused_for_the_others() {
@@ -68,8 +165,13 @@ fn every_operator_is_accepted_for_its_kinds_and_refused_for_the_others() {
     let (mut accepted, mut refused) = (0, 0);
     for (column, kind) in keys() {
         for op in ALL_OPS {
-            let f =
-                json!({"column": column, "op": op, "value": sample(kind), "value2": sample(kind)});
+            // A second value is a single one, also where the first is a list.
+            let second = if matches!(kind, "relation" | "file" | "tags") {
+                json!(null)
+            } else {
+                sample(kind)
+            };
+            let f = json!({"column": column, "op": op, "value": sample(kind), "value2": second});
             let raw = json!({ "filters": [f] });
             if ops_of(kind).contains(&op) {
                 let s = validate(&t, &raw).unwrap_or_else(|e| panic!("{kind} {op}: {e:?}"));
@@ -77,7 +179,11 @@ fn every_operator_is_accepted_for_its_kinds_and_refused_for_the_others() {
                 let (sql, params) = where_sql(&t, &s.query()).unwrap();
                 assert!(sql.starts_with("o.deleted_at is null and "), "{sql}");
                 assert!(!sql.contains("open") && !sql.contains("2026") && !sql.contains(UUID_A));
-                assert_eq!(params.is_empty(), op == "empty", "{kind} {op}");
+                assert_eq!(
+                    params.is_empty(),
+                    op == "empty" || op == "is_empty",
+                    "{kind} {op}"
+                );
                 accepted += 1;
             } else {
                 let m = err(raw);
@@ -86,7 +192,7 @@ fn every_operator_is_accepted_for_its_kinds_and_refused_for_the_others() {
             }
         }
     }
-    assert_eq!((accepted, refused), (31, 68));
+    assert_eq!((accepted, refused), (45, 180));
     // Operators that do not exist, and a missing one.
     for op in [
         json!("like"),
@@ -111,11 +217,13 @@ fn filter_values_must_fit_the_kind() {
         (json!(5), json!(20260228)),
         (json!(4), json!("yes")),
         (json!(8), json!("not-a-uuid")),
+        (json!(12), json!(7)),
+        (json!(11), json!("low")),
         (json!("created_by"), json!("me")),
     ] {
-        let op = if matches!(column, Value::Number(ref n) if n == &serde_json::Number::from(4) || n == &serde_json::Number::from(8))
-            || column == json!("created_by")
-        {
+        let op = if column == json!(8) || column == json!(12) {
+            "contains_any"
+        } else if column == json!(4) || column == json!(11) || column == json!("created_by") {
             "is"
         } else {
             "="
@@ -142,13 +250,17 @@ fn filter_values_must_fit_the_kind() {
             .contains("two values")
     );
     // The label of a relation filter is a short text.
-    let s = spec(json!({"filters": [{"column": 8, "op": "is", "value": UUID_A, "label": "Acme"}]}));
+    let s = spec(
+        json!({"filters": [{"column": 8, "op": "contains_any", "value": UUID_A, "label": "Acme"}]}),
+    );
     assert_eq!(s.filters[0].label.as_deref(), Some("Acme"));
     assert!(
-        err(json!({"filters": [{"column": 8, "op": "is", "label": "x".repeat(201)}]}))
+        err(json!({"filters": [{"column": 8, "op": "is_empty", "label": "x".repeat(201)}]}))
             .contains("label")
     );
-    assert!(err(json!({"filters": [{"column": 8, "op": "is", "label": 5}]})).contains("label"));
+    assert!(
+        err(json!({"filters": [{"column": 8, "op": "is_empty", "label": 5}]})).contains("label")
+    );
 }
 
 #[test]
@@ -232,11 +344,11 @@ fn pseudo_columns_filter_and_sort_and_only_the_state_groups() {
     assert!(err(json!({"group_by": "created_by"})).contains("group by"));
     // In a chart they are x and series.
     let c = chart(json!({"type": "line", "x": "created_at", "series": "created_by"}));
-    assert!(c.text.starts_with(
+    assert!(inner(&c.text).starts_with(
         "select to_char(o.created_at at time zone 'UTC', 'YYYY-MM-DD') as x, (select p.name from principal p where p.object_id = o.created_by) as s, count(*)::float8 as y, 1 as xo, 1 as so"
     ));
     let c = chart(json!({"type": "bar", "x": "state"}));
-    assert!(c.text.starts_with("select ws.name as x, null::text as s, count(*)::float8 as y, min(ws.position) as xo, 1 as so"));
+    assert!(inner(&c.text).starts_with("select ws.name as x, null::text as s, count(*)::float8 as y, min(ws.position) as xo, 1 as so"));
 }
 
 #[test]
@@ -259,20 +371,23 @@ fn sorts_take_several_keys_and_a_direction() {
 }
 
 #[test]
-fn grouping_is_by_state_text_checkbox_or_relation() {
+fn grouping_is_by_state_text_checkbox_choice_or_single_relation() {
     for (g, k) in [
         (json!("state"), Key::State),
         (json!(1), Key::Col(1)),
         (json!(4), Key::Col(4)),
         (json!(8), Key::Col(8)),
+        (json!(10), Key::Col(10)),
         (json!(11), Key::Col(11)),
     ] {
         assert_eq!(spec(json!({ "group_by": g })).group_by, Some(k));
     }
-    // Numbers, dates, rich text and files do not group.
-    for g in [2, 3, 5, 6, 7, 9] {
+    // Numbers, dates, rich text and files do not group, and neither does a relation that
+    // holds several targets: a card would stand in several columns.
+    for g in [2, 3, 5, 6, 7, 9, 12] {
         assert!(err(json!({ "group_by": g })).contains("group by"), "{g}");
     }
+    assert!(err(json!({ "group_by": "created_by" })).contains("group by"));
     assert_eq!(spec(json!({ "group_by": null })).group_by, None);
     assert_eq!(spec(json!({ "date": 5 })).date, Some(5));
     assert_eq!(spec(json!({ "date": 6 })).date, Some(6));
@@ -285,6 +400,7 @@ fn row(cells: Value, relations: Value, meta: Value) -> RowData {
         id: Uuid::nil(),
         cells,
         relations,
+        tags: json!([]),
         meta,
     }
 }
@@ -300,6 +416,7 @@ fn the_columns_of_a_board_are_the_values_a_card_can_have() {
         key: Some(n.into()),
         label: n.into(),
         category: Some(c.into()),
+        color: None,
     };
     // States: those of the workflow in order, then states of an earlier workflow that
     // rows still hold.
@@ -355,41 +472,57 @@ fn the_columns_of_a_board_are_the_values_a_card_can_have() {
     assert_eq!(keys_of(&g), vec![None, Some("Alpha"), Some("beta")]);
     assert_eq!(g[0].label, "No c1");
 
-    // Text limited to choices: the choices in their order, then stray values; no
-    // column for "none".
-    let rows = vec![
-        row(json!({"11": "odd"}), json!({}), json!({})),
-        row(json!({"11": "high"}), json!({}), json!({})),
-    ];
+    // A choice: a column for rows without one, then every option in the options' order
+    // with its colour, whether or not a row has it.
+    let rows = vec![row(json!({"11": 32}), json!({}), json!({}))];
     let g = groups(&t, Key::Col(11), vec![], &rows).unwrap();
-    assert_eq!(keys_of(&g), vec![Some("low"), Some("high"), Some("odd")]);
+    assert_eq!(keys_of(&g), vec![None, Some("31"), Some("32")]);
+    assert_eq!(
+        g.iter()
+            .map(|x| (x.label.as_str(), x.color.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("No c11", None),
+            ("low", Some("gray")),
+            ("high", Some("red"))
+        ]
+    );
+    assert_eq!(groups(&t, Key::Col(11), vec![], &[]).unwrap().len(), 3);
+    let mut reordered = table();
+    reordered.columns[10].choices.reverse();
+    assert_eq!(
+        keys_of(&groups(&reordered, Key::Col(11), vec![], &rows).unwrap()),
+        vec![None, Some("32"), Some("31")]
+    );
 
-    // A relation: the targets found, by title; unreadable and untitled ones are named.
+    // A relation with one target: the targets found, by title; unreadable and untitled
+    // ones are named. The cell is a list; its first entry is the target.
     let b = "018f0000-0000-7000-8000-00000000000b";
     let c = "018f0000-0000-7000-8000-00000000000c";
     let rows = vec![
         row(
             json!({}),
-            json!({"8": {"id": UUID_A, "title": "Zeta", "access": true}}),
+            json!({"8": [{"id": UUID_A, "title": "Zeta", "access": true}]}),
             json!({}),
         ),
         row(
             json!({}),
-            json!({"8": {"id": b, "title": null, "access": false}}),
+            json!({"8": [{"id": b, "title": null, "access": false}]}),
             json!({}),
         ),
         row(
             json!({}),
-            json!({"8": {"id": c, "title": "", "access": true}}),
+            json!({"8": [{"id": c, "title": "", "access": true}]}),
             json!({}),
         ),
         row(
             json!({}),
-            json!({"8": {"id": UUID_A, "title": "Zeta", "access": true}}),
+            json!({"8": [{"id": UUID_A, "title": "Zeta", "access": true}]}),
             json!({}),
         ),
+        row(json!({}), json!({"8": []}), json!({})),
         row(json!({}), json!({"8": null}), json!({})),
-        row(json!({}), json!({"8": {"title": "no id"}}), json!({})),
+        row(json!({}), json!({"8": [{"title": "no id"}]}), json!({})),
         row(json!({}), json!({}), json!({})),
     ];
     let g = groups(&t, Key::Col(8), vec![], &rows).unwrap();
@@ -398,6 +531,7 @@ fn the_columns_of_a_board_are_the_values_a_card_can_have() {
         vec!["No c8", "No access", "Untitled", "Zeta"]
     );
     assert_eq!(g[3].key.as_deref(), Some(UUID_A));
+    assert!(g.iter().all(|x| x.color.is_none()));
 
     assert!(groups(&t, Key::CreatedAt, vec![], &[]).is_err());
     assert!(groups(&t, Key::Col(99), vec![], &[]).is_err());
@@ -415,7 +549,7 @@ fn each_aggregate_compiles_and_sums_need_a_number_column() {
     for (agg, column, sql, name) in cases {
         let c = chart(json!({"type": "bar", "x": 1, "y": {"agg": agg, "column": column}}));
         assert_eq!(
-            c.text,
+            inner(&c.text),
             format!(
                 "select nullif(r.\"c_1\", '') as x, null::text as s, {sql} as y, 1 as xo, 1 as so {FROM}\n         group by 1, 2 order by xo nulls last, x nulls last, so nulls last, s nulls last limit 2000"
             )
@@ -502,28 +636,60 @@ fn charts_group_by_x_and_optionally_by_a_series() {
     ];
     for (x, label, order) in labels {
         let c = chart(json!({"type": "bar", "x": x}));
-        assert!(c.text.starts_with(&format!("select {label} as x, null::text as s, count(*)::float8 as y, {order} as xo, 1 as so from")), "{}", c.text);
+        assert!(inner(&c.text).starts_with(&format!("select {label} as x, null::text as s, count(*)::float8 as y, {order} as xo, 1 as so from")), "{}", c.text);
     }
-    // A relation groups by the target's title; unreadable targets are "No access".
+    // A relation with one target groups by the target's title, read from the master row
+    // through `edge`; unreadable targets are "No access", rows without a target are empty.
     let c = chart(json!({"type": "bar", "x": 8}));
+    assert!(inner(&c.text).starts_with("select (select coalesce(ot.title, 'No access')"));
     assert!(
         c.text
-            .contains("(select t.\"c_20\" from \"row_2\" t join object ot on ot.id = t.object_id")
+            .contains("from edge e left join object ot on ot.id = e.dst and ot.deleted_at is null")
     );
-    assert!(c.text.contains("'No access') end as x"));
-    let mut t = table();
-    t.columns[7].target_primary = None;
-    let c = chart_sql(
-        &t,
-        &validate(&t, &json!({"chart": {"type": "bar", "x": 8}})).unwrap(),
-    )
-    .unwrap()
-    .unwrap();
-    assert!(c.text.starts_with("select r.\"c_8\"::text as x"));
+    assert!(
+        c.text
+            .contains("where e.src = r.object_id and e.src_column = 8 and e.kind = 'relation'")
+    );
+    assert!(
+        c.text
+            .contains("order by e.position limit 1) as x, null::text as s")
+    );
+    assert!(!c.text.contains("\"c_8\""));
+
+    // A choice groups by the label of its option, in the options' order.
+    let c = chart(json!({"type": "bar", "x": 11}));
+    assert!(inner(&c.text).starts_with(
+        "select (select ch.label from column_choice ch where ch.id = r.\"c_11\") as x, \
+         null::text as s, count(*)::float8 as y, \
+         min((select ch.position from column_choice ch where ch.id = r.\"c_11\")) as xo, 1 as so from"
+    ), "{}", c.text);
+    let c = chart(json!({"type": "bar", "x": 4, "series": 11}));
+    assert!(c.text.contains(
+        "min((select ch.position from column_choice ch where ch.id = r.\"c_11\")) as so"
+    ));
+    assert!(
+        c.text
+            .contains("order by xo nulls last, x nulls last, so nulls last, s nulls last")
+    );
+
+    // One value per row on an axis: no files, no relation with several targets.
+    for (axis, column, what) in [
+        ("x", 9, "file column"),
+        ("x", 12, "several values"),
+        ("series", 9, "file column"),
+        ("series", 12, "several values"),
+        ("x", 7, "rich-text"),
+        ("series", 7, "rich-text"),
+    ] {
+        let mut c = json!({"type": "bar", "x": 1});
+        c[axis] = json!(column);
+        let m = err(json!({ "chart": c }));
+        assert!(m.contains(what) && m.contains(axis), "{axis} {column}: {m}");
+    }
 
     // With a series: a second label; bar and line keep it, pie and number drop it.
     let c = chart(json!({"type": "line", "x": 5, "series": 4}));
-    assert!(c.text.starts_with("select r.\"c_5\"::text as x, case when coalesce(r.\"c_4\", false) then 'Yes' else 'No' end as s, count(*)::float8 as y, 1 as xo, 1 as so"));
+    assert!(inner(&c.text).starts_with("select r.\"c_5\"::text as x, case when coalesce(r.\"c_4\", false) then 'Yes' else 'No' end as s, count(*)::float8 as y, 1 as xo, 1 as so"));
     assert_eq!(
         spec(json!({"chart": {"type": "bar", "x": 1, "series": 4}}))
             .chart
@@ -629,6 +795,21 @@ fn chart_rows_become_labels_and_one_data_list_per_series() {
         (s("b"), s("Yes"), Some(3.0)),
         (None, None, Some(4.0)),
     ];
+    // In an order given, the series stand in it whichever label they first come under.
+    let ordered = chart_data_in(
+        &with_series,
+        "Number of rows",
+        rows.clone(),
+        vec![None, s("No")],
+    );
+    let names: Vec<&str> = ordered["series"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["(empty)", "No", "Yes"]);
+    assert_eq!(ordered["series"][1]["data"], json!([2.0, null, null]));
     assert_eq!(
         chart_data(&with_series, "Number of rows", rows),
         json!({"type": "bar", "y": "Number of rows", "labels": ["a", "b", "(empty)"],
@@ -722,7 +903,7 @@ fn a_specification_is_stored_in_one_canonical_form() {
         "filters": [{"column": "1", "op": "contains", "value": "acme"},
                     {"column": "state", "op": "is", "value": "open"},
                     {"column": 2, "op": "between", "value": 1, "value2": "9"},
-                    {"column": 8, "op": "is", "value": UUID_A, "label": "Acme"}],
+                    {"column": 8, "op": "contains_any", "value": UUID_A, "label": "Acme"}],
         "sorts": [{"column": 2, "dir": "desc"}, {"column": "created_at"}],
         "columns": [1, "2", 3],
         "group_by": "state",
@@ -737,7 +918,7 @@ fn a_specification_is_stored_in_one_canonical_form() {
             "filters": [{"column": 1, "op": "contains", "value": "acme"},
                         {"column": "state", "op": "is", "value": "open"},
                         {"column": 2, "op": "between", "value": 1, "value2": "9"},
-                        {"column": 8, "op": "is", "value": UUID_A, "label": "Acme"}],
+                        {"column": 8, "op": "contains_any", "value": [UUID_A], "label": "Acme"}],
             "sorts": [{"column": 2, "dir": "desc"}, {"column": "created_at", "dir": "asc"}],
             "columns": [1, 2, 3],
             "group_by": "state",
@@ -770,13 +951,22 @@ fn names_renderers_and_the_start_of_a_new_view() {
 
     let t = table();
     assert_eq!(starting_config(&t, "grid"), json!({}));
-    // The first column that can group is not the primary one.
-    assert_eq!(starting_config(&t, "board"), json!({"group_by": 4}));
+    // A select column is what a board groups by first; without one, the first other column
+    // that can group and is not the title.
+    assert_eq!(starting_config(&t, "board"), json!({"group_by": 11}));
     assert_eq!(starting_config(&t, "calendar"), json!({"date": 5}));
     assert_eq!(
         starting_config(&t, "chart"),
-        json!({"chart": {"type": "bar", "x": 4, "y": {"agg": "count"}}})
+        json!({"chart": {"type": "bar", "x": 11, "y": {"agg": "count"}}})
     );
+    let mut plain = table();
+    plain.columns.retain(|c| c.kind != "choice");
+    assert_eq!(starting_config(&plain, "board"), json!({"group_by": 4}));
+    plain.columns.retain(|c| c.id != 4);
+    assert_eq!(starting_config(&plain, "board"), json!({"group_by": 8}));
+    // A relation with several targets and a file column never start a board.
+    plain.columns.retain(|c| c.id != 8 && c.id != 10);
+    assert_eq!(starting_config(&plain, "board"), json!({}));
     assert_eq!(
         starting_config(&tickets(), "board"),
         json!({"group_by": "state"})
@@ -876,7 +1066,7 @@ proptest! {
                             {"column": 7, "op": "contains", "value": text},
                             {"column": "state", "op": "is", "value": text},
                             {"column": 2, "op": "between", "value": n, "value2": n},
-                            {"column": 8, "op": "is", "value": UUID_A, "label": label}],
+                            {"column": 8, "op": "contains_any", "value": UUID_A, "label": label}],
                 "chart": {"type": "bar", "x": 1, "y": {"agg": "sum", "column": 2}, "series": 4},
             });
             let s = validate(&t, &raw).unwrap();
@@ -898,32 +1088,36 @@ proptest! {
     /// pattern; with a catalog name that does not match, nothing is compiled.
     #[test]
     fn identifiers_of_a_chart_come_from_the_catalog_only(
-        names in proptest::collection::vec("[a-z_][a-z0-9_]{0,12}|[ -~]{1,8}", 5),
-        kind in 0usize..4, agg in 0usize..5, series in any::<bool>(),
+        names in proptest::collection::vec("[a-z_][a-z0-9_]{0,12}|[ -~]{1,8}", 4),
+        kind in 0usize..4, agg in 0usize..5, series in any::<bool>(), by_choice in any::<bool>(),
     ) {
         let mut t = table();
         t.pg_table = names[0].clone();
         t.columns = vec![
             Column { pg_name: names[1].clone(), ..col(1, "text") },
             Column { pg_name: names[2].clone(), ..col(2, "integer") },
-            Column { pg_name: names[3].clone(), ..relation(8, &names[4], Some("c_20")) },
+            // The name of a relation column is never written: its values are in `edge`.
+            Column { pg_name: "not\" a name".into(), ..relation(8) },
+            Column { pg_name: names[3].clone(), choices: vec![choice(31, "low", "gray")], ..col(11, "choice") },
         ];
+        let x = if by_choice { 11 } else { 8 };
         let chart_type = ["bar", "line", "pie", "number"][kind];
         let aggregate = ["count", "sum", "avg", "min", "max"][agg];
         let series = if series { json!(1) } else { json!(null) };
         let raw = json!({
             "filters": [{"column": 1, "op": "contains", "value": "x"}],
-            "chart": {"type": chart_type, "x": 8,
+            "chart": {"type": chart_type, "x": x,
                       "y": {"agg": aggregate, "column": 2},
                       "series": series},
         });
         let s = validate(&t, &raw).unwrap();
-        let used: Vec<&String> = match (kind, agg) {
-            (3, 0) => vec![&names[0], &names[1]],
-            (3, _) => vec![&names[0], &names[1], &names[2]],
-            (_, 0) => vec![&names[0], &names[1], &names[3], &names[4]],
-            _ => names.iter().collect(),
-        };
+        let mut used: Vec<&String> = vec![&names[0], &names[1]];
+        if agg != 0 {
+            used.push(&names[2]);
+        }
+        if kind != 3 && by_choice {
+            used.push(&names[3]);
+        }
         let all_valid = used.iter().all(|n| valid_identifier(n));
         match chart_sql(&t, &s) {
             Ok(Some(c)) => {
@@ -938,4 +1132,122 @@ proptest! {
             Err(_) => prop_assert!(!all_valid, "{:?}", names),
         }
     }
+}
+
+#[test]
+fn a_filter_on_a_choice_names_an_option_of_that_column() {
+    let s = spec(json!({"filters": [
+        {"column": 11, "op": "is", "value": 31},
+        {"column": 11, "op": "is_not", "value": "32"},
+        {"column": 11, "op": "is_empty"},
+        {"column": 11, "op": "is"},
+    ]}));
+    let (sql, params) = where_sql(&table(), &s.query()).unwrap();
+    assert_eq!(
+        sql,
+        "o.deleted_at is null and r.\"c_11\" = $1::int and r.\"c_11\" is distinct from $2::int \
+         and r.\"c_11\" is null and r.\"c_11\" is null"
+    );
+    assert_eq!(params, vec![Some("31".to_string()), Some("32".to_string())]);
+    // An id that is no option of this column (removed since, or another column's).
+    for value in [json!(33), json!(0), json!(-1)] {
+        let m = err(json!({"filters": [{"column": 11, "op": "is", "value": value}]}));
+        assert_eq!(m, "a filter: the value is not an option of C11");
+    }
+}
+
+#[test]
+fn a_filter_on_a_relation_takes_a_list_and_is_stored_as_one() {
+    let b = "018f0000-0000-7000-8000-00000000000b";
+    let s = spec(json!({"filters": [
+        {"column": 12, "op": "contains_all", "value": [b, UUID_A, b], "label": "Beta, Alpha"},
+        {"column": 8, "op": "contains_any", "value": UUID_A},
+        {"column": 9, "op": "is_empty"},
+    ]}));
+    // Without duplicates, and one id as a list of one.
+    assert_eq!(
+        s.to_json()["filters"],
+        json!([
+            {"column": 12, "op": "contains_all", "value": [b, UUID_A], "label": "Beta, Alpha"},
+            {"column": 8, "op": "contains_any", "value": [UUID_A]},
+            {"column": 9, "op": "is_empty"},
+        ])
+    );
+    // The canonical form validates to itself.
+    assert_eq!(spec(s.to_json()).to_json(), s.to_json());
+    let (sql, params) = where_sql(&table(), &s.query()).unwrap();
+    assert_eq!(
+        sql.matches("from edge e where e.src = r.object_id").count(),
+        3
+    );
+    assert_eq!(
+        params,
+        vec![
+            Some(format!("{{{b},{UUID_A}}}")),
+            Some(format!("{{{UUID_A}}}"))
+        ]
+    );
+    // A list is a value of relation and file columns only, and holds ids only.
+    assert!(
+        err(json!({"filters": [{"column": 1, "op": "equals", "value": [UUID_A]}]}))
+            .contains("must be text")
+    );
+    assert!(
+        err(json!({"filters": [{"column": 12, "op": "contains_any", "value": ["x"]}]}))
+            .contains("list of ids")
+    );
+    assert!(
+        err(json!({"filters": [{"column": 12, "op": "contains_any", "value": {"id": UUID_A}}]}))
+            .contains("must be text")
+    );
+    // The old single-valued "is" is gone for relations; "created by" keeps it.
+    assert!(
+        err(json!({"filters": [{"column": 8, "op": "is", "value": UUID_A}]}))
+            .contains("not an operator")
+    );
+    assert!(
+        validate(
+            &table(),
+            &json!({"filters": [{"column": "created_by", "op": "is", "value": UUID_A}]})
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_chart_by_a_choice_carries_the_colours_of_the_options() {
+    let t = table();
+    let s = spec(json!({"chart": {"type": "bar", "x": 11}}));
+    let c = s.chart.clone().unwrap();
+    let rows = vec![
+        (Some("low".to_string()), None, Some(2.0)),
+        (Some("high".to_string()), None, Some(1.0)),
+        (None, None, Some(4.0)),
+    ];
+    let data = with_colors(&t, &c, chart_data(&c, "Number of rows", rows));
+    assert_eq!(data["labels"], json!(["low", "high", "(empty)"]));
+    assert_eq!(data["colors"], json!(["gray", "red", null]));
+    assert!(data["series"][0].get("color").is_none());
+
+    // As the series: one colour per series; the x axis keeps the palette.
+    let s = spec(json!({"chart": {"type": "bar", "x": 4, "series": 11}}));
+    let c = s.chart.clone().unwrap();
+    let rows = vec![
+        (Some("Yes".to_string()), Some("high".to_string()), Some(1.0)),
+        (Some("Yes".to_string()), None, Some(1.0)),
+    ];
+    let data = with_colors(&t, &c, chart_data(&c, "Number of rows", rows));
+    assert!(data.get("colors").is_none());
+    assert_eq!(data["series"][0]["color"], json!("red"));
+    assert!(data["series"][1].get("color").is_none());
+
+    // Any other column: nothing is added.
+    let s = spec(json!({"chart": {"type": "bar", "x": 1, "series": "state"}}));
+    let c = s.chart.clone().unwrap();
+    let plain = chart_data(
+        &c,
+        "y",
+        vec![(Some("a".into()), Some("open".into()), Some(1.0))],
+    );
+    assert_eq!(with_colors(&t, &c, plain.clone()), plain);
 }

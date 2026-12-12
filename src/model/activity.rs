@@ -20,7 +20,8 @@ pub struct Entry {
     pub place_title: Option<String>,
     /// The entry is about a comment posted on the object.
     pub is_comment: bool,
-    /// The person a relation column was set to (the assignee of a ticket).
+    /// What a relation or choice column was set to: the titles of the targets the caller
+    /// can read (the assignee of a ticket), or the label of the option.
     pub person_name: Option<String>,
     /// For "derive": what was made from the object ("ticket", "document").
     pub made_facet: Option<String>,
@@ -34,7 +35,20 @@ pub async fn list(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Entry>> {
                 gp.name as principal_name,
                 pl.title as place_title,
                 op.object_id <> $1 as is_comment,
-                sp.name as person_name,
+                case when op.kind = 'set' and c.kind in ('relation', 'file')
+                          and jsonb_typeof(op.new) = 'array' then
+                       (select string_agg(nullif(t.title, ''), ', ' order by x.ord)
+                        from jsonb_array_elements_text(op.new) with ordinality x (id, ord)
+                        join object t on t.id = x.id::uuid)
+                     when op.kind = 'set' and c.kind = 'choice' and jsonb_typeof(op.new) = 'number' then
+                       (select ch.label from column_choice ch where ch.id = (op.new #>> '{}')::int)
+                     when op.kind = 'set' and op.column_id is null
+                          and jsonb_typeof(op.new -> 'tags') = 'array' then
+                       -- The tags the caller can read; row level security hides the rest.
+                       (select string_agg(tg.name, ', ' order by x.ord)
+                        from jsonb_array_elements_text(op.new -> 'tags') with ordinality x (id, ord)
+                        join tag tg on tg.object_id = x.id::uuid)
+                end as person_name,
                 df.name as made_facet
          from op
          left join principal p on p.object_id = op.actor
@@ -46,9 +60,6 @@ pub async fn list(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Entry>> {
               and gp.object_id = case when op.kind = 'acl' then (op.new ->> 'principal')::uuid end
          left join node pl on op.kind = 'move'
               and pl.id = case when op.kind = 'move' then (op.new #>> '{}')::uuid end
-         left join principal sp on op.kind = 'set' and c.kind = 'relation'
-              and sp.object_id = case when (op.new #>> '{}') ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-                                      then (op.new #>> '{}')::uuid end
          left join object dob on op.kind = 'derive'
               and dob.id = case when (op.new #>> '{}') ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
                                 then (op.new #>> '{}')::uuid end
@@ -68,6 +79,15 @@ pub async fn list(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Entry>> {
     .await?)
 }
 
+/// A value that says "empty": none, null, or a list without entries.
+fn nothing(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => true,
+        Some(Value::Array(a)) => a.is_empty(),
+        _ => false,
+    }
+}
+
 /// What happened, in words ("changed Title", "moved to Projects", …).
 pub fn describe(e: &Entry) -> String {
     match e.kind.as_str() {
@@ -75,11 +95,19 @@ pub fn describe(e: &Entry) -> String {
         "create" => "created this".into(),
         "set" => match (&e.column_name, &e.person_name) {
             (Some(c), Some(who)) if c == "Assignee" => format!("assigned to {who}"),
-            (Some(c), None) if c == "Assignee" && e.new.as_ref().is_none_or(Value::is_null) => {
+            (Some(c), None) if c == "Assignee" && nothing(e.new.as_ref()) => {
                 "removed the assignee".into()
             }
             (Some(c), Some(who)) => format!("set {c} to {who}"),
             (Some(c), None) => format!("changed {c}"),
+            (None, names) if e.new.as_ref().is_some_and(|n| n.get("tags").is_some()) => match names
+            {
+                Some(names) => format!("set the tags to {names}"),
+                None if nothing(e.new.as_ref().and_then(|n| n.get("tags"))) => {
+                    "removed the tags".into()
+                }
+                None => "changed the tags".into(),
+            },
             (None, _) => "changed a value".into(),
         },
         "derive" => match e.made_facet.as_deref() {

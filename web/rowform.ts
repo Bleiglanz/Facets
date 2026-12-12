@@ -2,16 +2,26 @@
 // change at once, a relation picker, the title as the primary column, and live refresh.
 
 import { $$, HttpError, iconMarkup, request, toastError } from "./ui";
-import iOpenLink from "./icons/arrow-up-right.svg";
+import iPlus from "./icons/plus.svg";
+import iPencil from "./icons/pencil.svg";
+import { choiceChip, openChoicePicker, type Choice } from "./choice";
 import { onLive, onResync } from "./live";
 import { applyTitle } from "./tree";
-import { openRelationPicker, relationChip, toLocalInput, type RelationValue } from "./relation";
+import { openRelationPicker, relationChips, toLocalInput, type RelationValue } from "./relation";
 import { attachDatePicker, parseTyped, toDisplay } from "./datepicker";
 
 interface RowData {
   id: string;
   cells: Record<string, unknown>;
-  relations: Record<string, RelationValue | null>;
+  relations: Record<string, RelationValue[] | null>;
+}
+
+function parse<T>(json: string | undefined, fallback: T): T {
+  try {
+    return json ? (JSON.parse(json) as T) : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function formOf(el: Element): HTMLElement | null {
@@ -69,32 +79,22 @@ function fill(form: HTMLElement, row: RowData) {
     else input.value = v == null ? "" : String(v);
     input.dataset.saved = isNumber(input) ? input.dataset.value! : input.value;
   }
-  for (const select of $$<HTMLSelectElement>("select[data-col]", form)) {
-    const v = row.cells[select.dataset.col!];
-    if (select !== document.activeElement && v != null) select.value = String(v);
+  for (const picker of $$<HTMLElement>("[data-choice]", form)) {
+    const v = row.cells[picker.dataset.col!];
+    const btn = picker.querySelector<HTMLElement>(".choice-picker__value")!;
+    const chosen = parse<Choice[]>(picker.dataset.choices, []).find((c) => c.id === Number(v)) ?? null;
+    if (v != null && !chosen) continue; // an option made since the page was drawn
+    if (chosen) btn.dataset.value = String(chosen.id);
+    else delete btn.dataset.value;
+    btn.innerHTML = choiceChip(chosen) || `<span class="faint">Empty</span>`;
   }
   for (const picker of $$<HTMLElement>("[data-relation]", form)) {
-    const col = picker.dataset.col!;
-    const v = row.relations[col] ?? null;
-    const btn = picker.querySelector<HTMLElement>(".relation-picker__value")!;
-    btn.dataset.value = v?.id ?? "";
-    btn.dataset.title = v?.title ?? "";
-    btn.dataset.access = v ? String(v.access) : "";
+    const values = row.relations[picker.dataset.col!] ?? [];
+    picker.dataset.values = JSON.stringify(values);
     const isFile = picker.hasAttribute("data-file-col");
-    btn.innerHTML = relationChip(v, null) || `<span class="faint">Empty</span>`;
-    picker.querySelector(".relation-picker__open")?.remove();
-    if (v?.access && isFile) {
-      btn.insertAdjacentHTML(
-        "afterend",
-        `<a class="icon-btn icon-btn--xs relation-picker__open" href="/f/${v.id}/page" aria-label="Open file" data-tooltip="Open file">${iconMarkup(iOpenLink)}</a>`,
-      );
-    }
-    if (v?.access && picker.dataset.target) {
-      btn.insertAdjacentHTML(
-        "afterend",
-        `<a class="icon-btn icon-btn--xs relation-picker__open" href="/t/${picker.dataset.target}/r/${v.id}" aria-label="Open linked row" data-tooltip="Open linked row">${iconMarkup(iOpenLink)}</a>`,
-      );
-    }
+    picker.querySelector<HTMLElement>(".relation-picker__chips")!.innerHTML = relationChips(values, isFile ? null : (picker.dataset.target ?? null), isFile);
+    const btn = picker.querySelector<HTMLButtonElement>(".relation-picker__value")!;
+    btn.innerHTML = !values.length ? `<span class="faint">Empty</span>` : btn.disabled ? "" : iconMarkup(picker.hasAttribute("data-multi") ? iPlus : iPencil);
   }
   const title = form.querySelector<HTMLTextAreaElement>("textarea[data-row-title]");
   // Not while it has focus, and not while what was typed is still waiting to be saved.
@@ -187,14 +187,27 @@ export function initRowFormEvents() {
     fill(form, fresh);
   });
 
-  // A choice (the priority of a ticket) is saved when it is made.
-  document.addEventListener("change", async (ev) => {
-    const select = ev.target as HTMLSelectElement;
-    if (!select.matches?.("[data-rowform] select[data-col]")) return;
-    const form = formOf(select)!;
+  // A choice (the priority of a ticket, a select column) is saved when it is made.
+  document.addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-rowform] .choice-picker__value");
+    if (!btn || btn.disabled) return;
+    ev.preventDefault();
+    const form = formOf(btn)!;
     if (!editable(form)) return;
-    const fresh = await patch(form, { [select.dataset.col!]: select.value });
-    if (fresh) fill(form, fresh);
+    const picker = btn.closest<HTMLElement>("[data-choice]")!;
+    const value = btn.dataset.value ? Number(btn.dataset.value) : null;
+    openChoicePicker(
+      btn,
+      parse<Choice[]>(picker.dataset.choices, []),
+      value,
+      async (id) => {
+        btn.focus();
+        if (id === value) return;
+        const fresh = await patch(form, { [picker.dataset.col!]: id });
+        if (fresh) fill(form, fresh);
+      },
+      () => btn.focus(),
+    );
   });
 
   // Numbers: raw while editing, grouped otherwise.
@@ -252,15 +265,18 @@ export function initRowFormEvents() {
     ev.preventDefault();
     const form = formOf(btn)!;
     const picker = btn.closest<HTMLElement>("[data-relation]")!;
-    const current: RelationValue | null = btn.dataset.value
-      ? { id: btn.dataset.value, title: btn.dataset.title ?? "", access: btn.dataset.access !== "false" }
-      : null;
-    openRelationPicker(btn, form.dataset.table!, picker.dataset.col!, current, async (v) => {
-      const fresh = await patch(form, { [picker.dataset.col!]: v?.id ?? null });
-      if (fresh) fill(form, fresh);
-      btn.focus();
-    }, () => btn.focus(), picker.hasAttribute("data-file-col") ? { row: form.dataset.row! } : null,
-    { people: picker.hasAttribute("data-people"), targetName: picker.dataset.targetName });
+    openRelationPicker(btn, form.dataset.table!, picker.dataset.col!, parse<RelationValue[]>(picker.dataset.values, []), {
+      multi: picker.hasAttribute("data-multi"),
+      file: picker.hasAttribute("data-file-col") ? { row: form.dataset.row! } : null,
+      people: picker.hasAttribute("data-people"),
+      targetName: picker.dataset.targetName,
+      onChange: async (values) => {
+        const fresh = await patch(form, { [picker.dataset.col!]: values.map((v) => v.id) });
+        if (fresh) fill(form, fresh);
+        btn.focus();
+      },
+      onClose: () => btn.focus(),
+    });
   });
 
   onLive((e) => {

@@ -6,6 +6,9 @@
 # otherwise a postgres:18 container (docker or podman).
 #   scripts/dev-db.sh          start
 #   scripts/dev-db.sh stop     stop
+#   scripts/dev-db.sh --reset  start, then drop the facets database and create it empty
+#                              (there is no upgrade from an earlier schema: run
+#                              `cargo run -- migrate` and `set-password system` afterwards)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -58,6 +61,18 @@ for _ in $(seq 1 60); do
   psql "$ADMIN_URL" -tAc 'select 1' >/dev/null 2>&1 && break
   sleep 0.5
 done
+
+if [ "${1:-}" = "--reset" ] && psql "$ADMIN_URL" -tAc "select 1 from pg_roles where rolname = 'facets_owner'" | grep -q 1; then
+  # The roles stay; the database, its settings and its schema are made anew.
+  psql "$ADMIN_URL" -X -q -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+drop database if exists facets with (force);
+create database facets owner facets_owner;
+alter role facets_owner in database facets set search_path = facets;
+alter role facets_app   in database facets set search_path = facets;
+\c facets facets_owner
+create schema facets authorization facets_owner;
+SQL
+fi
 
 if ! psql "$ADMIN_URL" -tAc "select 1 from pg_database where datname = 'facets'" | grep -q 1; then
   PGHOST=127.0.0.1 PGPORT="$PORT" POSTGRES_USER=postgres POSTGRES_DB=postgres \

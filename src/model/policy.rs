@@ -84,9 +84,9 @@ pub fn can_read(rights: i32) -> bool {
 // Navigable spaces
 // ---------------------------------------------------------------------------
 
-/// The system spaces that hold people and direct messages. They are spaces in the data
-/// model and never places to navigate to, file things in or pick from.
-pub const HIDDEN_SPACES: [&str; 2] = ["directory", "direct"];
+/// The system spaces that hold people, direct messages and templates. They are spaces in
+/// the data model and never places to navigate to, file things in or pick from.
+pub const HIDDEN_SPACES: [&str; 3] = ["directory", "direct", "templates"];
 
 /// A space as the navigable-spaces rule sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]

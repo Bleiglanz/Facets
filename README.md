@@ -19,9 +19,10 @@ live in one sidebar tree and share one data model.
   state changes, and "Make a ticket from this".
 - **Sharing** works on any space, document, table, row, channel or ticket, for users and
   groups, with the levels view, comment, edit and full access.
-- Also included: workflows with an editor for the administrator, full-text search over
-  documents, tickets and messages, a quick-open palette (`Ctrl/Cmd+K`), an activity list
-  per object, and a trash with restore.
+- Also included: workflows with an editor for the administrator, search over titles and
+  over the text of documents, tickets and messages (German and English word forms, small
+  typing errors, results while typing), a quick-open palette (`Ctrl/Cmd+K`), an activity
+  list per object, and a trash with restore.
 
 It is one Rust binary with the web assets and database migrations built in, plus
 PostgreSQL 18. Row-level security in the database enforces permissions.
@@ -39,6 +40,7 @@ PostgreSQL 18. Row-level security in the database enforces permissions.
 - [Upgrading](#upgrading)
 - [Development](#development)
 - [Verification](#verification)
+- [Load test](#load-test)
 - [Diagnostics](#diagnostics)
 - [Limits](#limits)
 - [Licences](#licences)
@@ -113,6 +115,20 @@ Everything else updates through one server-sent event stream per page. The datab
 announces each change with `NOTIFY`; the server holds one listening connection and passes
 an event on only to the pages whose user may read the object it concerns.
 
+A page that loses its stream catches up. Every event carries an id: a token of this start
+of the server and a running number. The server keeps the last 10,000 events in memory; a
+stream that comes back with the id it saw last is sent what it missed and may read, up to
+500 events. When the server cannot know what was missed (it was restarted, the events are
+no longer kept, or its listening connection to PostgreSQL was interrupted) it sends
+`resync` instead, and the page fetches what it shows again.
+
+A message list does not answer each event with a request of its own. It collects the
+messages its events name for 150 ms, plus up to 200 ms that differ from reader to reader,
+and asks for them in one request (`/ui/messages/{container}/changed`). The rendered text
+of a message is kept in memory by message and edit time and shared by all readers; the
+controls around it, and the text of a message that mentions someone, are rendered for
+each reader.
+
 ### Views
 
 A saved view is a specification (columns, filters, sorts, grouping, aggregates) stored as
@@ -142,9 +158,62 @@ really is PNG, JPEG, GIF or WebP is shown inline, whatever type the upload claim
 - Message content is a closed set of nodes and marks, validated and rendered by the
   server.
 
+### Tags
+
+A tag is an object of its own in a space, with a name that is unique within the space and
+one of eight colours. It can be put on everything: spaces, documents, tables, rows,
+tickets, channels, files and, by their author, messages. The link is an edge of kind `tag`
+(`sql/05_tags.sql`), not a column, so no table needs a tag column. `tags_set` replaces the
+tags of an object and keeps the ones the caller cannot see; a tag of a space someone cannot
+read stays invisible to them everywhere.
+
+The tag button under a title opens a picker that also creates a tag. A tag's page
+(`/g/<id>`) lists what carries it by kind, the Tags tab of a space lists its tags with
+their use, `#name` in the palette finds a tag, the search page narrows its results by one,
+and every grid, board, calendar and chart filters by tags ("has any of", "has all of",
+"has none of"). A deleted tag disappears from everything and comes back with its uses when
+it is restored from the trash.
+
+### Templates and copies
+
+`object_copy` (`sql/06_templates.sql`) makes a deep copy of a document (with the pages below
+it), a table (columns, options and saved views, with every id in a view's configuration
+replaced by the one of the copy; rows only when asked) or a space (recursively, with its
+channels but without messages and tickets). Relations between copied rows point to the
+copies, permissions are not copied, and what the caller cannot read is left out. "Duplicate"
+in the "⋯" menu is this function with the rows included.
+
+A template is a named blueprint kept in a hidden space that everyone can read. "Save as
+template" copies a document, a table (without rows) or a space into it; "From template…" in
+the "+" menus and on a space's page opens the gallery and copies the chosen blueprint to
+where the menu belongs. Whoever saved a template can rename it, edit its blueprint like any
+other page, and delete it. Five templates ship with the application (Project, CRM, Meeting
+notes, Decision record, Inventory); they are JSON in the binary (`src/builtin/templates.json`)
+and are installed at the first start through the same public functions.
+
+### Search
+
+Titles are found by trigrams (`pg_trgm`): a part of a title, its first letters while
+typing, or a word with a wrong letter. Text is found by PostgreSQL full-text search in the
+German and the English analysis at once, because content is mixed: "Rechnung" finds
+"Rechnungen", "invoice" finds "invoices", "Häuser" finds "Haus". Title matches stand
+before text matches. Inputs shorter than three characters match the start of titles only.
+
+The operators behind this are not leakproof, so PostgreSQL will not use an index for them
+through row level security. The two candidate functions `search_titles` and `search_text`
+(`sql/04_search.sql`) therefore run as the schema owner, use the indexes, and apply the
+rule of the read policy themselves; they return ids and a rank only, and everything shown
+is read through row level security as everywhere else.
+
+`cargo test --test search_perf -- --ignored --nocapture` generates 50,000 documents and
+measures palette queries (it takes several minutes and is not part of `scripts/verify.sh`).
+
 ## Requirements
 
-- PostgreSQL 18.
+- PostgreSQL 18 with the `pg_trgm` extension available (it is part of the standard
+  distribution and of the official container image). The migration creates it as the
+  database owner; where that is refused, create it once as a superuser:
+  `create extension pg_trgm schema facets;`.
 - Docker with Compose, or the release binary and a systemd host.
 - Building from source needs Rust (stable, edition 2024) and Node.js 22 or later.
 
@@ -273,6 +342,38 @@ or snapshot the disk, to survive the loss of the machine.
 The server refuses to start while migrations are pending and it has no owner connection to
 apply them. Migrations are versioned and are applied once each.
 
+### From a database made before schema v2
+
+Schema v2 (11 December 2026) is a new baseline, not a migration: **there is no upgrade from
+an earlier database, and its content cannot be carried over.** `facets migrate` and
+`facets serve` recognise such a database and stop with a message that says so; nothing is
+changed in it. To move on, the database and the files are created anew:
+
+```
+# 1. Keep a last backup of the old instance (see "Backup"), if anything in it matters.
+# 2. Stop everything and remove both volumes: the database and the stored files.
+docker compose -f deploy/compose.yaml down -v
+# 3. Start as for a first installation: the empty volume gets roles, database and schema
+#    from deploy/init-db.sh, and the application applies the schema on start.
+docker compose -f deploy/compose.yaml up -d --build
+# 4. Set the master password again; users, spaces and content start empty.
+docker compose -f deploy/compose.yaml exec app facets set-password system
+```
+
+Where the PostgreSQL server is shared and its volume has to stay, drop and recreate the
+database alone as a superuser, and empty the files directory (`FILES_DIR`):
+
+```sql
+drop database facets with (force);
+create database facets owner facets_owner;
+alter role facets_owner in database facets set search_path = facets;
+alter role facets_app   in database facets set search_path = facets;
+\c facets facets_owner
+create schema facets authorization facets_owner;
+```
+
+For development, `scripts/dev-db.sh --reset` drops and recreates the development database.
+
 ## Development
 
 ```
@@ -289,7 +390,7 @@ The layout of the code:
 
 | Path | Content |
 |---|---|
-| `sql/` | The migrations `01`–`07` (schema, row-level security, functions) and the smoke test `99_smoke.sql` |
+| `sql/` | The schema v2 baseline `01_core.sql`, `02_facets.sql`, `03_seed.sql` (schema, row-level security, functions, starter content), the migrations after it from `04` on, and the smoke test `99_smoke.sql` |
 | `src/model/` | Queries, one module per kind of object |
 | `src/routes/` | HTTP handlers: pages, htmx fragments under `/ui/`, the JSON API under `/api/` |
 | `src/views/` | maud templates |
@@ -307,7 +408,8 @@ The layout of the code:
 Rules that hold throughout the code:
 
 - Queries are sqlx runtime queries, so the build needs no database.
-- Never edit an applied migration; add the next numbered file and a check in
+- The baseline files `sql/01` to `sql/03` and every applied migration are never edited; a
+  database change is the next numbered file from `sql/04_…` on, with a check in
   `sql/99_smoke.sql`.
 - An empty result means "not found or not allowed" and is answered with 404.
 - Permission behaviour is tested with ordinary users, because the master sees everything.
@@ -335,10 +437,25 @@ It prints `VERIFY OK` as its last line only when every step passed. A run takes 
 minutes: the two quiet-period tests replay a browser session with real idle gaps (five
 rounds of about 100 seconds each).
 
+## Load test
+
+```sh
+scripts/dev-db.sh        # PostgreSQL 18 for development
+scripts/loadtest.sh      # seeds its own database, runs 100 to 2,000 users and a fault run
+```
+
+`tools/loadtest` creates the data set through the application, simulates users who hold an
+event stream and open pages, post, edit cells, open a dashboard, type in a shared document
+and search, and writes the numbers to `target/loadtest/results.md`. A full run takes about
+50 minutes; `LOAD_STEPS=100 LOAD_SECS=60 scripts/loadtest.sh` is a short one. It is not part
+of `scripts/verify.sh` and never fails a build. The measurements of this version, the first
+limit and its cause are in [docs/loadtest.md](docs/loadtest.md).
+
 ## Diagnostics
 
 Every request is logged with its duration (`ms`) and the time it waited for a database
-connection (`pool_wait_ms`). The server also logs:
+connection (`pool_wait_ms`); the response carries that wait as `Server-Timing: pool;dur=…`.
+The server also logs:
 
 - the pool gauges (size, idle, waiting) when a wait for a connection exceeds 200 ms;
 - a snapshot of `pg_stat_activity` when a request runs longer than a second;

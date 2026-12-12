@@ -12,6 +12,7 @@ pub mod live;
 pub mod migrate;
 pub mod migrate_plan;
 pub mod model;
+pub mod render_cache;
 pub mod routes;
 pub mod server;
 pub mod shutdown;

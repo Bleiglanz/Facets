@@ -17,14 +17,19 @@ use uuid::Uuid;
 pub use super::text::ticket_number as number;
 
 /// "Pages | Tickets" on a space page.
-pub fn space_tabs(space: Uuid, tickets_active: bool, pages: usize, tickets: i64) -> Markup {
+/// The tabs of a space page. `active` is "tickets", "tags" or anything else for the pages.
+pub fn space_tabs(space: Uuid, active: &str, pages: usize, tickets: i64, tags: usize) -> Markup {
+    let on = |tab: &str| (active == tab).then_some("page");
     html! {
         nav class="tabs" aria-label="Sections of this space" {
-            a class="tab" href={"/s/" (space)} aria-current=[(!tickets_active).then_some("page")] {
+            a class="tab" href={"/s/" (space)} aria-current=[(!matches!(active, "tickets" | "tags")).then_some("page")] {
                 (icon("file-text")) "Pages" span class="tab__count" { (pages) }
             }
-            a class="tab" href={"/s/" (space) "?tab=tickets"} aria-current=[tickets_active.then_some("page")] {
+            a class="tab" href={"/s/" (space) "?tab=tickets"} aria-current=[on("tickets")] {
                 (icon("ticket")) "Tickets" span class="tab__count" data-ticket-count=(space) { (tickets) }
+            }
+            a class="tab" href={"/s/" (space) "?tab=tags"} aria-current=[on("tags")] {
+                (icon("tags")) "Tags" span class="tab__count" { (tags) }
             }
         }
     }
@@ -48,16 +53,11 @@ pub fn tickets_tab(shown: &super::viewbar::Shown<'_>) -> Markup {
     }
 }
 
-fn priority_mark(p: &str) -> Markup {
-    let ic = match p {
-        "urgent" => "circle-alert",
-        "high" => "signal-high",
-        "low" => "signal-low",
-        _ => "signal-medium",
-    };
+/// The priority of a ticket: its option's label, in the option's colour.
+fn priority_mark(label: &str, color: &str) -> Markup {
     html! {
-        span class={"priority priority--" (p)} title={"Priority: " (p)} {
-            (icon_class(ic, "icon icon--sm")) span class="sr-only" { "Priority " (p) }
+        span class="chip chip--tag priority" data-color=(super::choice_color(color)) title={"Priority: " (label)} {
+            span class="sr-only" { "Priority " } (label)
         }
     }
 }
@@ -90,7 +90,9 @@ pub fn card(c: &Card, show_state: bool) -> Markup {
             }
             span class="ticket-card__title" { (display_title(&c.title)) }
             span class="ticket-card__meta" {
-                (priority_mark(&c.priority))
+                @if let Some(p) = &c.priority {
+                    (priority_mark(p, c.priority_color.as_deref().unwrap_or("gray")))
+                }
                 @if let Some(d) = c.due { (due_mark(d, done)) }
                 span class="ticket-card__spacer" {}
                 @if let (Some(id), Some(name)) = (c.assignee_id, &c.assignee) { (avatar(id, name, "sm")) }
@@ -110,6 +112,9 @@ fn ticket_body(table: &Table, row: &RowData, head: &Head, transitions: &[Transit
                 }
                 span class="ticket__by faint" {
                     "Created by " (head.creator.as_deref().unwrap_or("someone")) " " (time_ago(head.created_at))
+                    @if head.updated_at > head.created_at {
+                        " · edited " @if let Some(by) = &head.editor { "by " (by) " " } (time_ago(head.updated_at))
+                    }
                 }
             }
             (row_body(table, row, head.rights))

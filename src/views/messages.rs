@@ -25,6 +25,26 @@ fn clock(t: time::OffsetDateTime) -> String {
     format!("{:02}:{:02}", t.hour(), t.minute())
 }
 
+/// The rendering of a message's content that every reader shares, if it has one.
+fn shared_body(m: &Message) -> Option<std::sync::Arc<str>> {
+    let stamp = m.edited_at.unwrap_or(m.created_at).unix_timestamp_nanos();
+    super::message_html::shared(m.id, stamp, &m.content, &m.body)
+}
+
+/// The ids whose names the rendering of these messages needs: the mentions of those whose
+/// content is not shared by all readers.
+pub fn mentioned(messages: &[Message]) -> Vec<Uuid> {
+    let mut ids = Vec::new();
+    for m in messages.iter().filter(|m| shared_body(m).is_none()) {
+        for id in crate::model::messages::mentioned(std::slice::from_ref(m)) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
 pub fn message(m: &Message, refs: &Refs, viewer: Viewer) -> Markup {
     let name = m.author_name.as_deref().unwrap_or("Someone");
     let own = m.author == viewer.id;
@@ -41,12 +61,16 @@ pub fn message(m: &Message, refs: &Refs, viewer: Viewer) -> Markup {
                     time class="msg__time" datetime=(iso(m.created_at)) data-clock { (clock(m.created_at)) }
                 }
                 div class="msg__body rich" {
-                    (rich(&m.content, &m.body, refs))
+                    @match shared_body(m) {
+                        Some(html) => (maud::PreEscaped(&*html)),
+                        None => (rich(&m.content, &m.body, refs)),
+                    }
                     @if m.edited_at.is_some() {
                         span class="msg__edited" title=[m.edited_at.map(super::absolute_date)] { "(edited)" }
                     }
                 }
                 (super::files::message_files(&m.files))
+                (super::tags::message_line(m.id, &m.tags))
                 @if !m.made.is_empty() {
                     div class="msg__made" data-made {
                         span class="faint" { "Made from this:" }
@@ -76,6 +100,10 @@ pub fn message(m: &Message, refs: &Refs, viewer: Viewer) -> Markup {
                 @if own {
                     button type="button" class="icon-btn icon-btn--xs" data-msg-action="edit"
                         aria-label="Edit message" data-tooltip="Edit" { (icon("pencil")) }
+                }
+                @if own && viewer.rights.can_post() {
+                    button type="button" class="icon-btn icon-btn--xs" data-msg-action="tags"
+                        aria-haspopup="dialog" aria-label="Tags" data-tooltip="Tags" { (icon("tag")) }
                 }
                 button type="button" class="icon-btn icon-btn--xs" data-msg-action="ticket"
                     aria-label="Make a ticket from this" data-tooltip="Make a ticket" { (icon("ticket")) }

@@ -14,13 +14,25 @@ pub struct TreeNode {
     pub title: String,
     pub has_children: bool,
     pub rights: i32,
+    /// The place among its siblings (`object.position`), for reordering.
+    pub position: f64,
 }
 
+/// Siblings in their manual order, then by title.
+const SIBLING_ORDER: &str = "n.position, lower(n.title), n.id";
+
+// "Has children" asks for the first child in the order of the index on (container_id,
+// id). Without that order PostgreSQL expects an average container (thousands of objects
+// once a large table exists), reads the whole of `object` for every sibling to find one,
+// and never finds it for a page that has none (found by the load test of part 4: 3 s for
+// a space of 250 pages beside a table of 100,000 rows, 20 ms with the order).
 const TREE_COLS: &str = "n.id, n.container_id, n.facet, coalesce(n.title, '') as title,
     (n.facet <> 'datatable' and exists (
-        select 1 from node c where c.container_id = n.id and c.deleted_at is null
-          and c.facet in ('space', 'document', 'datatable', 'channel'))) as has_children,
-    my_rights(n.id) as rights";
+        select 1 from (
+          select c.id from node c where c.container_id = n.id and c.deleted_at is null
+            and c.facet in ('space', 'document', 'datatable', 'channel')
+          order by c.container_id, c.id limit 1) first_child)) as has_children,
+    my_rights(n.id) as rights, n.position";
 
 /// The spaces that can be navigated to and picked from (implementation3.md section 1.3):
 /// the one function behind the sidebar tree, the move dialog, the "make a ticket or
@@ -62,7 +74,7 @@ pub async fn roots(conn: &mut PgConnection) -> AppResult<Vec<TreeNode>> {
         "select {TREE_COLS} from node n
          where n.container_id is null and n.deleted_at is null and n.facet = 'space'
            and n.id = any($1)
-         order by (n.id = (select object_id from core_ref where name = 'home')) desc, n.created_at, n.id"
+         order by (n.id = (select object_id from core_ref where name = 'home')) desc, {SIBLING_ORDER}"
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(spaces)
@@ -81,7 +93,7 @@ pub async fn orphans(conn: &mut PgConnection) -> AppResult<Vec<TreeNode>> {
            and not exists (select 1 from object o where o.id = n.container_id)
            and not exists (select 1 from channel d where d.object_id = n.id and d.is_direct)
            and {}
-         order by n.title, n.id",
+         order by lower(n.title), n.id",
         only_navigable("n", 1)
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -97,7 +109,7 @@ pub async fn children(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<TreeNo
          where n.container_id = $1 and n.deleted_at is null
            and n.facet in ('space', 'document', 'datatable', 'channel')
            and {}
-         order by n.created_at, n.id",
+         order by {SIBLING_ORDER}",
         only_navigable("n", 2)
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -139,6 +151,8 @@ pub struct Node {
     pub changed_at: Option<OffsetDateTime>,
     pub changed_by: Option<String>,
     pub rights: i32,
+    /// The tags the caller can read, for the tag line under the title.
+    pub tags: sqlx::types::Json<Vec<crate::model::tags::Tag>>,
 }
 
 impl Node {
@@ -155,22 +169,19 @@ impl Node {
 
 /// A navigation node with what its page shows. None when unknown or unreadable.
 pub async fn get(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Node>> {
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select n.id, n.container_id, n.facet, coalesce(n.title, '') as title, n.created_at,
                 n.created_by, cp.name as creator, n.deleted_at,
                 ws.name as state, ws.category as state_category,
-                last.ts as changed_at, last.actor_name as changed_by,
-                my_rights(n.id) as rights
+                n.updated_at as changed_at, up.name as changed_by,
+                my_rights(n.id) as rights, {tags} as tags
          from node n
          left join workflow_state ws on ws.workflow_id = n.workflow_id and ws.id = n.state_id
          left join principal cp on cp.object_id = n.created_by
-         left join lateral (
-             select op.ts, p.name as actor_name from op
-             left join principal p on p.object_id = op.actor
-             where op.object_id = n.id
-             order by op.ts desc, op.seq desc limit 1) last on true
+         left join principal up on up.object_id = n.updated_by
          where n.id = $1",
-    )
+        tags = crate::model::rowsql::tags_expr("n.id"),
+    )))
     .bind(id)
     .fetch_optional(conn)
     .await?)
@@ -194,22 +205,19 @@ pub struct Child {
     pub changed_by: Option<String>,
 }
 
-/// The children of a space for its page, with state and last change.
+/// The children of a space for its page, with state and last change, in the order of the
+/// sidebar.
 pub async fn space_children(conn: &mut PgConnection, id: Uuid) -> AppResult<Vec<Child>> {
-    Ok(sqlx::query_as(
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "select n.id, n.facet, coalesce(n.title, '') as title, ws.name as state,
-                ws.category as state_category, last.ts as changed_at, last.actor_name as changed_by
+                ws.category as state_category, n.updated_at as changed_at, up.name as changed_by
          from node n
          left join workflow_state ws on ws.workflow_id = n.workflow_id and ws.id = n.state_id
-         left join lateral (
-             select op.ts, p.name as actor_name from op
-             left join principal p on p.object_id = op.actor
-             where op.object_id = n.id
-             order by op.ts desc, op.seq desc limit 1) last on true
+         left join principal up on up.object_id = n.updated_by
          where n.container_id = $1 and n.deleted_at is null
            and n.facet in ('space', 'document', 'datatable', 'channel')
-         order by n.created_at, n.id",
-    )
+         order by {SIBLING_ORDER}"
+    )))
     .bind(id)
     .fetch_all(conn)
     .await?)
@@ -425,6 +433,24 @@ pub async fn restore(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+/// Puts an object at `position` among its siblings: between two of them, the mean of their
+/// positions. The database checks the write right.
+pub async fn reorder(conn: &mut PgConnection, id: Uuid, position: f64) -> AppResult<()> {
+    if !position.is_finite() {
+        return Err(AppError::BadRequest("not a position".into()));
+    }
+    let (facet, deleted) = visible_facet(conn, id).await?;
+    if deleted || facet == "principal" || facet == "message" {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query("select object_reorder($1, $2)")
+        .bind(id)
+        .bind(position)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 pub async fn set_state(conn: &mut PgConnection, id: Uuid, state: &str) -> AppResult<()> {
     let (_, deleted) = visible_facet(conn, id).await?;
     if deleted {
@@ -478,7 +504,8 @@ pub async fn places(conn: &mut PgConnection) -> AppResult<Vec<Place>> {
          from node n
          where n.deleted_at is null and n.facet in ('space', 'document')
            and {}
-         order by n.created_at, n.id",
+           and not in_templates(n.id)
+         order by {SIBLING_ORDER}",
         only_navigable("n", 1)
     );
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -498,25 +525,23 @@ pub struct TrashItem {
     pub container_title: Option<String>,
 }
 
-/// Deleted objects the caller may restore: only the roots of each deletion.
+/// Deleted objects the caller may restore: only the roots of each deletion. Title, who
+/// deleted and when come from the master row, for rows of user tables too.
 pub async fn trash(conn: &mut PgConnection) -> AppResult<Vec<TrashItem>> {
     Ok(sqlx::query_as(
         "select o.id,
                 case when f.is_system then f.name else 'row' end as facet,
                 case when f.is_system then null else f.owner_object end as table_id,
-                case when k.number is not null then 'T-' || k.number || ' ' || coalesce(n.title, '')
-                     else coalesce(n.title, sv.name) end as title,
+                case when k.number is not null then 'T-' || k.number || ' ' || o.title
+                     else o.title end as title,
                 o.deleted_at,
-                (select p.name from op join principal p on p.object_id = op.actor
-                 where op.object_id = o.id and op.kind = 'delete'
-                 order by op.ts desc limit 1) as deleted_by,
+                dp.name as deleted_by,
                 cn.title as container_title
          from object o
          join facet_def f on f.id = o.facet_id
-         left join node n on n.id = o.id
          left join node cn on cn.id = o.container_id
          left join ticket k on k.object_id = o.id
-         left join saved_view sv on sv.object_id = o.id
+         left join principal dp on dp.object_id = o.deleted_by
          where o.deleted_at is not null
            and f.name not in ('principal', 'message')
            and not exists (select 1 from object c

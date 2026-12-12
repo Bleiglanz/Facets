@@ -167,12 +167,18 @@ pub async fn delete(db: Db, Path(id): Path<Uuid>) -> AppResult<Response> {
             .fetch_optional(&mut *c)
             .await?
             .flatten();
+    let facet = nodes::visible_facet(&mut c, id)
+        .await
+        .map(|(f, _)| f)
+        .unwrap_or_default();
     nodes::delete(&mut c, id).await?;
     let container_url = match container {
         Some(cid) => nodes::get(&mut c, cid)
             .await?
             .map(|n| match n.facet.as_str() {
                 "datatable" => format!("/t/{cid}"),
+                // A template lies in the templates space, which is no place to go to.
+                "space" if facet == "template" => "/templates".into(),
                 f => node_url(f, cid),
             }),
         None => None,
@@ -186,6 +192,22 @@ pub async fn delete(db: Db, Path(id): Path<Uuid>) -> AppResult<Response> {
 pub async fn restore(db: Db, Path(id): Path<Uuid>) -> AppResult<Response> {
     nodes::restore(&mut *db.conn().await?, id).await?;
     Ok(Json(serde_json::json!({ "id": id })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct ReorderForm {
+    position: f64,
+}
+
+/// `POST /ui/nodes/{id}/reorder`: a new place among the siblings (a tree entry, or a card
+/// within its column of a board).
+pub async fn reorder(
+    db: Db,
+    Path(id): Path<Uuid>,
+    Form(f): Form<ReorderForm>,
+) -> AppResult<StatusCode> {
+    nodes::reorder(&mut *db.conn().await?, id, f.position).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
