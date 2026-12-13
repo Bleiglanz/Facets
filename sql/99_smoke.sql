@@ -1888,5 +1888,92 @@ begin
 end $$;
 
 reset role;
+
+-- ---- Catalog probes of docs/security-review.md, section 1 ---------------------------------
+-- Run as the owner. They hold for everything this file created above as well (tables of
+-- users, their views), which is the point: a new table or function must not open a door.
+do $$
+declare
+  v text;
+begin
+  -- Probe 1: no security definer function without a pinned search_path.
+  select string_agg(p.proname, ', ') into v
+  from pg_proc p
+  where p.pronamespace = current_schema()::regnamespace and p.prosecdef
+    and not exists (select 1 from unnest(coalesce(p.proconfig, '{}')) c where c like 'search_path=%');
+  assert v is null, 'security definer without search_path: ' || v;
+
+  -- Probe 2: readable without row level security are only the catalog, the workflows,
+  -- core_ref, membership, session and the migration list.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
+    and not c.relispartition and not c.relrowsecurity
+    and has_any_column_privilege('app_user', c.oid, 'select')
+    and c.relname not in ('facet_def', 'column_def', 'column_choice', 'workflow', 'workflow_state',
+                          'workflow_transition', 'container_workflow', 'core_ref', 'membership',
+                          'session', 'schema_migration');
+  assert v is null, 'readable without row level security: ' || v;
+
+  -- Probe 3: direct writes, column grants included (the checklist's query misses those).
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
+    and not c.relispartition
+    and (has_any_column_privilege('app_user', c.oid, 'insert')
+         or has_any_column_privilege('app_user', c.oid, 'update')
+         or has_table_privilege('app_user', c.oid, 'delete'))
+    and c.relname !~ '^row_[0-9]+$'
+    and c.relname not in ('space', 'document', 'channel', 'ticket', 'read_marker', 'session',
+                          'notification', 'tag', 'template');
+  assert v is null, 'writable by the application role: ' || v;
+  -- ... and each of them except session is guarded by row level security.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
+    and not c.relispartition and not c.relrowsecurity and c.relname <> 'session'
+    and (has_any_column_privilege('app_user', c.oid, 'insert')
+         or has_any_column_privilege('app_user', c.oid, 'update')
+         or has_table_privilege('app_user', c.oid, 'delete'));
+  assert v is null, 'writable without row level security: ' || v;
+
+  -- Probe 4: every view runs with the caller's rights.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind = 'v'
+    and not coalesce('security_invoker=true' = any (c.reloptions), false);
+  assert v is null, 'view without security_invoker: ' || v;
+
+  -- Probe 5: no partition is reachable directly.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relispartition
+    and has_any_column_privilege('app_user', c.oid, 'select');
+  assert v is null, 'partition readable directly: ' || v;
+
+  -- Probe 6: row level security without a read policy.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
+    and has_any_column_privilege('app_user', c.oid, 'select')
+    and not exists (select 1 from pg_policy p where p.polrelid = c.oid and p.polcmd in ('r', '*'));
+  assert v is null, 'row level security without a read policy: ' || v;
+
+  -- Probe 8: the internal helpers stay closed to the application role.
+  select string_agg(n, ', ') into v
+  from unnest(array['acl_recompute', 'acl_rematerialize', 'facet_secure', 'facet_view_refresh',
+                    'mention_people', 'notification_add', 'object_create', 'object_guard_structural',
+                    'principal_has_right', 'refs_replace']) n
+  where exists (select 1 from pg_proc p
+                where p.pronamespace = current_schema()::regnamespace and p.proname = n
+                  and has_function_privilege('app_user', p.oid, 'execute'));
+  assert v is null, 'internal function callable by the application role: ' || v;
+
+  -- Probe 9: no schema changes, no credentials, no ACL entries.
+  assert not has_schema_privilege('app_user', current_schema(), 'create'), 'app_user may create in the schema';
+  assert not has_any_column_privilege('app_user', 'credential', 'select'), 'app_user reads credentials';
+  assert not has_any_column_privilege('app_user', 'acl_entry', 'select'), 'app_user reads acl entries';
+end $$;
+
 select 'all checks passed' as result;
 rollback;
