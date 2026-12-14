@@ -1,11 +1,12 @@
 # Applies the pending migrations of Facets, as the schema owner, before the server starts.
 # facets.service requires this unit, so every start and restart of the server runs it.
-#   install -m 0640 -o root -g facets /dev/null /etc/facets/migrate.env
+#   install -m 0600 -o root -g root /dev/null /etc/facets/migrate.env
 #   then put one line into it:
 #     MIGRATE_DATABASE_URL=postgres://facets_owner:<password>@localhost:5432/facets
-# The owner's password is in this file only: the running server (facets.service, with
-# /etc/facets/facets.env) connects as the application role and cannot read it from its
-# own environment.
+# The owner's password is in this file only, and the file is readable by root alone:
+# systemd reads it as root before it starts this unit as the service user. The running
+# server (facets.service, with /etc/facets/facets.env) connects as the application role
+# and can read the password neither from its own environment nor from this file.
 
 [Unit]
 Description=Facets database migrations
