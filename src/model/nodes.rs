@@ -187,6 +187,25 @@ pub async fn get(conn: &mut PgConnection, id: Uuid) -> AppResult<Option<Node>> {
     .await?)
 }
 
+/// NotFound unless the object exists, is not deleted and the caller can read it. For
+/// requests that name an object they are about to hand to a function: the function says
+/// "permission denied" for an object the caller cannot see, and an object that cannot be
+/// seen must answer like one that does not exist (404). The function still decides about
+/// every other right.
+pub async fn must_read(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
+    let readable: bool = sqlx::query_scalar(
+        "select exists (select 1 from object where id = $1 and deleted_at is null)",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await?;
+    if readable {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
 /// A live (not deleted) node of the given facet, or None.
 pub async fn get_live(conn: &mut PgConnection, id: Uuid, facet: &str) -> AppResult<Option<Node>> {
     Ok(get(conn, id)

@@ -86,11 +86,24 @@ async fn the_application_role_cannot_create_objects_directly() {
         "the creation function is internal: {err}"
     );
     drop(tx);
-    // The partitions of the months ahead are made by the application itself.
-    sqlx::query("select partitions_ensure(3)")
+    // The partitions of the months ahead are made by the application itself, as the
+    // master; without a principal the function refuses.
+    let refused = sqlx::query("select partitions_ensure(3)")
         .execute(&pool)
         .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("permission denied"),
+        "{refused}"
+    );
+    let mut tx = facets::db::begin_as(&pool, facets::auth::SYSTEM)
+        .await
         .unwrap();
+    sqlx::query("select partitions_ensure(3)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     pool.close().await;
     drop_db(&db.name).await;
 }

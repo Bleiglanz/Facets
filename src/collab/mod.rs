@@ -7,6 +7,7 @@
 
 pub mod doc;
 pub mod protocol;
+pub mod schema;
 
 use crate::db::{AppError, AppResult, begin_as, finish};
 use crate::shutdown::Shutdown;
@@ -38,6 +39,11 @@ pub const CLOSE_LAGGED: u16 = 4002;
 /// Close code: the session behind the connection is over; the client must not reconnect
 /// (it asks the server whether it is still signed in).
 pub const CLOSE_SESSION_OVER: u16 = 4401;
+/// The update would make the document larger than `protocol::MAX_STATE`. The client's
+/// change is not kept; it starts over from the server's state.
+pub const CLOSE_TOO_LARGE: u16 = 4413;
+/// The largest WebSocket message a client may send: a whole document and some room.
+pub const MAX_MESSAGE: usize = protocol::MAX_STATE + 64 * 1024;
 
 #[derive(Clone)]
 enum Out {
@@ -70,6 +76,9 @@ enum Cmd {
 pub struct Room {
     pub key: Key,
     awareness: StdMutex<Awareness>,
+    /// Who announced which presence id, and the size of the state. Locked after
+    /// `awareness`, never before it.
+    shared: StdMutex<protocol::Shared>,
     tx: broadcast::Sender<Out>,
     state: StdMutex<RoomState>,
     changed: Notify,
@@ -234,9 +243,18 @@ impl Rooms {
         let mut tx = begin_as(&self.pool, principal).await?;
         let loaded = load_value(&mut tx, key).await;
         let (state, text) = finish(tx, loaded).await?;
+        let size = state.as_ref().map_or(0, Vec::len);
         let ydoc = match state {
-            Some(bytes) => doc::load(&bytes)
-                .map_err(|e| AppError::internal(&format!("stored rich text: {e}")))?,
+            Some(bytes) => {
+                let d = doc::load(&bytes)
+                    .map_err(|e| AppError::internal(&format!("stored rich text: {e}")))?;
+                // What was stored before the server checked documents is checked now.
+                if schema::repair(&d) {
+                    tracing::warn!(object = %key.0, column = key.1,
+                        "stored rich text held content outside the editor's schema; removed");
+                }
+                d
+            }
             None => {
                 let d = yrs::Doc::new();
                 doc::fragment(&d);
@@ -251,6 +269,10 @@ impl Rooms {
         let room = Arc::new(Room {
             key,
             awareness: StdMutex::new(Awareness::new(ydoc)),
+            shared: StdMutex::new(protocol::Shared {
+                size,
+                ..Default::default()
+            }),
             tx,
             state: StdMutex::new(RoomState::default()),
             changed: Notify::new(),
@@ -464,15 +486,18 @@ async fn access(pool: &PgPool, principal: Uuid, object: Uuid) -> AppResult<Acces
 ///
 /// `can_write` is what the principal could do when the connection was accepted. It is not
 /// relied on: the rights are read again when a change is logged for the object or one of
-/// its containers (`changes`), and at least every five seconds while frames arrive
-/// (`protocol::recheck_due`). When they differ, the connection is closed with
-/// [`CLOSE_RIGHTS`] and nothing more of it is applied.
+/// its containers (`changes`), before a frame is applied when one was logged meanwhile,
+/// and every five seconds in any case (`protocol::RECHECK_EVERY`), also for a connection
+/// that only listens: leaving a group changes rights without a change of the object. When
+/// they differ, the connection is closed with [`CLOSE_RIGHTS`] and nothing more of it is
+/// applied or sent to it.
 #[allow(clippy::too_many_arguments)]
 pub async fn serve(
     rooms: Arc<Rooms>,
     socket: WebSocket,
     key: Key,
     principal: Uuid,
+    name: String,
     can_write: bool,
     shutdown: Shutdown,
     mut slot: crate::hub::Slot,
@@ -488,6 +513,17 @@ pub async fn serve(
         }
     };
     let id = rooms.next_conn.fetch_add(1, Ordering::Relaxed);
+    let conn = protocol::Conn {
+        id,
+        principal,
+        name,
+        can_write,
+    };
+    let mut recheck = tokio::time::interval_at(
+        tokio::time::Instant::now() + protocol::RECHECK_EVERY,
+        protocol::RECHECK_EVERY,
+    );
+    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut rx = room.tx.subscribe();
     let mut clients: HashSet<ClientID> = HashSet::new();
 
@@ -554,7 +590,18 @@ pub async fn serve(
                         let _ = sink.send(close(CLOSE_RIGHTS, "rights changed")).await;
                         break;
                     }
-                    match handle(&room, id, &data, principal, can_write, &mut clients) {
+                    match handle(&room, &conn, &data, &mut clients) {
+                        Err(protocol::Refused::TooLarge) => {
+                            tracing::warn!(object = %key.0, principal = %principal,
+                                "an update would make the document too large; refused");
+                            let _ = sink.send(close(CLOSE_TOO_LARGE, "too large")).await;
+                            break;
+                        }
+                        Err(protocol::Refused::Invalid(e)) => {
+                            tracing::debug!(error = %e, "invalid y-sync message");
+                            let _ = sink.send(close(1003, "invalid message")).await;
+                            break;
+                        }
                         Ok(replies) => {
                             for r in replies {
                                 if sink.send(WsMessage::Binary(r.into())).await.is_err() {
@@ -562,11 +609,6 @@ pub async fn serve(
                                     break;
                                 }
                             }
-                        }
-                        Err(e) => {
-                            tracing::debug!(error = %e, "invalid y-sync message");
-                            let _ = sink.send(close(1003, "invalid message")).await;
-                            break;
                         }
                     }
                 }
@@ -606,6 +648,12 @@ pub async fn serve(
                     break;
                 }
             }
+            _ = recheck.tick() => {
+                if !still_allowed!() {
+                    let _ = sink.send(close(CLOSE_RIGHTS, "rights changed")).await;
+                    break;
+                }
+            }
             _ = shutdown.wait() => {
                 let _ = sink.send(close(1012, "restarting")).await;
                 break;
@@ -620,7 +668,11 @@ pub async fn serve(
 
     room.state.lock().unwrap().writers.retain(|w| w.0 != id);
     // Remove this connection's presence and tell the others.
-    let farewell = protocol::leave(&mut room.awareness.lock().unwrap(), &clients);
+    let farewell = {
+        let mut aw = room.awareness.lock().unwrap();
+        let mut shared = room.shared.lock().unwrap();
+        protocol::leave(&mut aw, &mut shared, id, &clients)
+    };
     if let Some(data) = farewell {
         let _ = room.tx.send(Out::Msg {
             from: id,
@@ -633,27 +685,30 @@ pub async fn serve(
 /// Handles one binary frame (possibly several messages); returns the direct replies.
 fn handle(
     room: &Arc<Room>,
-    id: u64,
+    conn: &protocol::Conn,
     data: &[u8],
-    principal: Uuid,
-    can_write: bool,
     clients: &mut HashSet<ClientID>,
-) -> Result<Vec<Vec<u8>>, String> {
+) -> Result<Vec<Vec<u8>>, protocol::Refused> {
     let out = {
         let mut aw = room.awareness.lock().unwrap();
-        protocol::handle_frame(&mut aw, data, can_write, clients)?
+        let mut shared = room.shared.lock().unwrap();
+        protocol::handle_frame(&mut aw, &mut shared, conn, clients, data)?
     };
+    if out.repaired {
+        tracing::warn!(object = %room.key.0, column = room.key.1, principal = %conn.principal,
+            "an update held content outside the editor's schema; removed");
+    }
     if out.changed {
         {
             let mut s = room.state.lock().unwrap();
             s.version += 1;
-            s.last_writer = Some(principal);
+            s.last_writer = Some(conn.principal);
         }
         room.changed.notify_one();
     }
     for data in out.broadcast {
         let _ = room.tx.send(Out::Msg {
-            from: id,
+            from: conn.id,
             data: Arc::new(data),
         });
     }

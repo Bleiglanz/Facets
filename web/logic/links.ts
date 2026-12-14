@@ -45,3 +45,29 @@ export function typedLink(text: string): string | null {
   const t = text.trim();
   return BARE_HOST.test(t) ? linkTarget("https://" + t) : null;
 }
+
+/** How every link of a document opens. The document cannot say otherwise. */
+export const LINK_TARGET = "_blank";
+export const LINK_REL = "noopener noreferrer nofollow";
+
+/**
+ * The attributes a link is shown with: its address when `linkTarget` allows it, the fixed
+ * way of opening, and its title. Whatever else the stored link carries (a `class` that
+ * dresses it as a button, a `rel` without "noopener", another `target`) is dropped.
+ */
+export function linkAttributes(stored: { href?: unknown; title?: unknown }): Record<string, string> {
+  const out: Record<string, string> = {
+    href: linkTarget(typeof stored.href === "string" ? stored.href : null) ?? "",
+    target: LINK_TARGET,
+    rel: LINK_REL,
+  };
+  if (typeof stored.title === "string" && stored.title) out.title = stored.title.slice(0, 1000);
+  return out;
+}
+
+const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Whether a value from a document is an object id: the only thing that may go into an address. */
+export function isId(value: unknown): value is string {
+  return typeof value === "string" && ID.test(value);
+}

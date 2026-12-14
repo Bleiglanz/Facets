@@ -2,16 +2,21 @@
 #   install -m 0755 target/release/facets /usr/local/bin/facets
 #   useradd --system --no-create-home --shell /usr/sbin/nologin facets
 #   install -d -m 0750 /etc/facets && cp .env.example /etc/facets/facets.env  (then edit;
-#     set FILES_DIR=/var/lib/facets/files, the directory this unit creates and may write)
-#   cp deploy/facets.service /etc/systemd/system/ && systemctl daemon-reload
-#   sudo -u facets env $(cat /etc/facets/facets.env | xargs) facets migrate
+#     set FILES_DIR=/var/lib/facets/files, the directory this unit creates and may write;
+#     remove MIGRATE_DATABASE_URL: it belongs into /etc/facets/migrate.env, see
+#     deploy/facets-migrate.service)
+#   cp deploy/facets.service deploy/facets-migrate.service /etc/systemd/system/
+#   systemctl daemon-reload
 #   systemctl enable --now facets
+# Starting this unit runs facets-migrate.service first, which applies pending migrations
+# as the schema owner. This unit never holds the owner's password.
 # Facets is a single process; run exactly one instance per database.
 
 [Unit]
 Description=Facets team workspace
 Wants=network-online.target
-After=network-online.target postgresql.service
+Requires=facets-migrate.service
+After=network-online.target postgresql.service facets-migrate.service
 
 [Service]
 Type=exec

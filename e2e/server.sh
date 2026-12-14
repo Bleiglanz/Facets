@@ -12,4 +12,5 @@ printf '%s\n' "${E2E_MASTER_PASSWORD:-master-password-123}" | target/debug/facet
 export FILES_DIR="${FILES_DIR:-target/e2e-files-${E2E_DB:-facets_e2e}}"
 export RUST_LOG="${RUST_LOG:-warn}"
 export PUBLIC_URL="http://127.0.0.1:$PORT" BIND_ADDR="127.0.0.1:$PORT" LOG_FORMAT=text
-exec target/debug/facets serve
+# The server runs without the owner's connection, as in production.
+exec env -u MIGRATE_DATABASE_URL target/debug/facets serve

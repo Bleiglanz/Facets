@@ -285,6 +285,17 @@ async fn each_kind_of_notification_reaches_the_right_people() {
         .unwrap();
     assert_eq!(r.status(), 303);
     assert_eq!(r.headers()["location"], format!("/m/{m1}"));
+    // Following the link changes nothing (a GET has no effect); the page marks the
+    // notification read with a request of its own.
+    assert_eq!(badge(&app, &bob).await, 6);
+    let read = format!("/ui/inbox/{mention}/read");
+    let r = cy.post(app.url(&read)).send().await.unwrap();
+    assert_eq!(r.status(), 404, "not Cy's notification");
+    assert_eq!(badge(&app, &bob).await, 6);
+    for _ in 0..2 {
+        let r = bob.post(app.url(&read)).send().await.unwrap();
+        assert_eq!(r.status(), 204);
+    }
     assert_eq!(badge(&app, &bob).await, 5);
     let (_, page) = get_text(&app, &bob, "/ui/inbox").await;
     assert_eq!(page.matches("is-unread").count(), 5);

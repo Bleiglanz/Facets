@@ -16,10 +16,12 @@ grant app_user to facets_owner;                 -- needed by sql/99_smoke.sql
 create database facets owner facets_owner;
 alter role facets_owner in database facets set search_path = facets;
 alter role facets_app   in database facets set search_path = facets;
--- Safety nets: a transaction left open by mistake is ended, and a lock wait gives up, so
--- neither can hold up other requests for long.
+-- Safety nets: a transaction left open by mistake is ended, a lock wait gives up and a
+-- statement that runs too long is cancelled, so none of them can hold up other requests
+-- for long. On an existing installation, run the three lines once as a superuser.
 alter role facets_app set idle_in_transaction_session_timeout = '15s';
 alter role facets_app set lock_timeout = '5s';
+alter role facets_app set statement_timeout = '10s';
 \c facets facets_owner
 create schema facets authorization facets_owner;
 SQL

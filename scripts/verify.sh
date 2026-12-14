@@ -3,7 +3,8 @@
 # VERIFY OK as its last line only if every step passed.
 #
 # Needs TEST_ADMIN_URL: a superuser connection to PostgreSQL 18 (scripts/dev-db.sh starts
-# one; its default is used when the variable is unset).
+# one; its default is used when the variable is unset). The last step asks the advisory
+# databases of the two package registries and so needs the network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -67,6 +68,16 @@ elif command -v podman >/dev/null 2>&1; then
 else
   echo "DOCKER SKIPPED"
 fi
+
+# Known vulnerabilities in what the build depends on (security review, decision D13).
+# Both fail on a vulnerability; cargo audit only reports crates that are unmaintained.
+step "10. dependency audits: cargo audit, npm audit"
+if ! cargo audit --version >/dev/null 2>&1; then
+  echo "cargo-audit is missing: cargo install cargo-audit --locked"
+  exit 1
+fi
+cargo audit
+npm audit
 
 echo
 echo "VERIFY OK"

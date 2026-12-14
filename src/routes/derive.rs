@@ -56,6 +56,9 @@ pub async fn make(db: Db, Path(id): Path<Uuid>, Form(f): Form<Make>) -> AppResul
         return Err(AppError::BadRequest("unknown kind".into()));
     }
     let mut c = db.conn().await?;
+    // What cannot be seen is not found, the source like the place for the result.
+    crate::model::nodes::must_read(&mut c, id).await?;
+    crate::model::nodes::must_read(&mut c, f.container).await?;
     let made: Uuid = sqlx::query_scalar(
         "select object_derive($1, (select id from facet_def where name = $2), $3)",
     )

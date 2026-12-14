@@ -52,17 +52,19 @@ fn init_logging() {
 
 async fn serve() -> Result<()> {
     let cfg = Config::from_env()?;
-    if let Some(url) = &cfg.migrate_database_url {
-        let applied = migrate::run(url).await?;
-        if !applied.is_empty() {
-            tracing::info!(files = ?applied, "migrations applied");
-        }
+    if cfg.migrate_url_set {
+        // The server works as the application role only (security review, D12).
+        tracing::warn!(
+            "MIGRATE_DATABASE_URL is set but `facets serve` does not use it: remove the \
+             owner's connection from the environment of the running server and apply \
+             migrations with `facets migrate`"
+        );
     }
     let pool = db::connect(&cfg.database_url, cfg.db_max_connections).await?;
     let pending = migrate::pending(&pool).await?;
     if !pending.is_empty() {
         bail!(
-            "migrations are pending ({}): run `facets migrate` or set MIGRATE_DATABASE_URL",
+            "migrations are pending ({}): run `facets migrate`",
             pending.join(", ")
         );
     }

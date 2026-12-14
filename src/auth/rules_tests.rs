@@ -448,12 +448,13 @@ fn after_login_only_local_paths_are_followed() {
 }
 
 #[test]
-fn the_client_address_is_the_peer_or_what_the_local_proxy_appended() {
+fn the_client_address_is_the_peer_unless_a_proxy_is_trusted() {
     let peer = |s: &str| s.parse::<SocketAddr>().unwrap();
     let ip = |s: &str| s.parse::<IpAddr>().unwrap();
-    let cases = [
+    // Behind a reverse proxy (TRUST_FORWARDED_FOR): the last entry is the proxy's.
+    let trusted = [
         ("127.0.0.1:5000", Some("203.0.113.7"), "203.0.113.7"),
-        // The last entry is the proxy's; earlier ones are whatever the client sent.
+        // Earlier entries are whatever the client sent.
         (
             "127.0.0.1:5000",
             Some("10.0.0.1, 203.0.113.7"),
@@ -465,26 +466,47 @@ fn the_client_address_is_the_peer_or_what_the_local_proxy_appended() {
             "198.51.100.2",
         ),
         ("[::1]:5000", Some("2001:db8::7"), "2001:db8::7"),
+        // The proxy may be on another host (a container network).
+        ("172.18.0.1:5000", Some("203.0.113.7"), "203.0.113.7"),
         ("127.0.0.1:5000", None, "127.0.0.1"),
         ("127.0.0.1:5000", Some("unknown"), "127.0.0.1"),
         ("127.0.0.1:5000", Some(""), "127.0.0.1"),
         ("127.0.0.1:5000", Some("203.0.113.7, garbage"), "127.0.0.1"),
-        // A peer that is not the local proxy is not believed.
+    ];
+    for (p, forwarded, want) in trusted {
+        assert_eq!(
+            client_ip(peer(p), forwarded, true),
+            ip(want),
+            "{p} {forwarded:?}"
+        );
+    }
+    // Without the setting the header is the client's own claim, from loopback too.
+    let untrusted = [
+        ("127.0.0.1:5000", Some("203.0.113.7"), "127.0.0.1"),
+        ("[::1]:5000", Some("2001:db8::7"), "::1"),
         ("198.51.100.9:5000", Some("203.0.113.7"), "198.51.100.9"),
         ("198.51.100.9:5000", None, "198.51.100.9"),
     ];
-    for (p, forwarded, want) in cases {
-        assert_eq!(client_ip(peer(p), forwarded), ip(want), "{p} {forwarded:?}");
+    for (p, forwarded, want) in untrusted {
+        assert_eq!(
+            client_ip(peer(p), forwarded, false),
+            ip(want),
+            "{p} {forwarded:?}"
+        );
     }
     use axum::http::header::{HeaderMap, HeaderValue};
     let mut h = HeaderMap::new();
     h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.7"));
     assert_eq!(
-        crate::routes::auth::client_ip(peer("127.0.0.1:1"), &h),
+        crate::routes::auth::client_ip(peer("127.0.0.1:1"), &h, true),
         ip("203.0.113.7")
     );
     assert_eq!(
-        crate::routes::auth::client_ip(peer("127.0.0.1:1"), &HeaderMap::new()),
+        crate::routes::auth::client_ip(peer("127.0.0.1:1"), &h, false),
+        ip("127.0.0.1")
+    );
+    assert_eq!(
+        crate::routes::auth::client_ip(peer("127.0.0.1:1"), &HeaderMap::new(), true),
         ip("127.0.0.1")
     );
 }

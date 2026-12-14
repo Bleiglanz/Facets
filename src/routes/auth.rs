@@ -23,9 +23,20 @@ pub struct NextQuery {
 }
 
 /// The client address of a request (see `rules::client_ip`).
-pub fn client_ip(peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
+pub fn client_ip(peer: SocketAddr, headers: &HeaderMap, trust_forwarded: bool) -> IpAddr {
     let forwarded = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    rules::client_ip(peer, forwarded)
+    rules::client_ip(peer, forwarded, trust_forwarded)
+}
+
+/// The longest name a login is tried with. Longer input names nobody, and is not kept.
+pub const MAX_USERNAME: usize = 200;
+
+fn too_many(wait: std::time::Duration) -> String {
+    let minutes = wait.as_secs().div_ceil(60).max(1);
+    format!(
+        "Too many failed attempts. Try again in {minutes} minute{}.",
+        if minutes == 1 { "" } else { "s" }
+    )
 }
 
 pub async fn login_page(
@@ -63,16 +74,21 @@ pub async fn login(
     Form(f): Form<LoginForm>,
 ) -> AppResult<Response> {
     let username = f.username.trim().to_string();
-    let ip = client_ip(peer, &headers);
-    if let Some(wait) = st.limiter.blocked_for(&username, ip) {
-        let minutes = wait.as_secs().div_ceil(60).max(1);
-        let msg = format!(
-            "Too many failed attempts. Try again in {minutes} minute{}.",
-            if minutes == 1 { "" } else { "s" }
-        );
+    // No principal has a name this long: refused before it is remembered or looked up.
+    if username.chars().count() > MAX_USERNAME {
+        return Ok((
+            StatusCode::UNAUTHORIZED,
+            account::login("", &f.next, Some(LOGIN_FAILED)),
+        )
+            .into_response());
+    }
+    let ip = client_ip(peer, &headers, st.cfg.trust_forwarded_for);
+    // The attempt is counted before the password is looked at, so that attempts made at
+    // the same moment cannot all pass the limit; a success forgets them.
+    if let Err(wait) = st.limiter.attempt(&username, ip) {
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
-            account::login(&username, &f.next, Some(&msg)),
+            account::login(&username, &f.next, Some(&too_many(wait))),
         )
             .into_response());
     }
@@ -91,7 +107,6 @@ pub async fn login(
     };
     let ok = password::verify_async(f.password.clone(), hash).await && principal.is_some();
     let Some(principal) = principal.filter(|_| ok) else {
-        st.limiter.record_failure(&username, ip);
         return Ok((
             StatusCode::UNAUTHORIZED,
             account::login(&username, &f.next, Some(LOGIN_FAILED)),
@@ -155,11 +170,20 @@ pub struct PasswordForm {
 
 pub async fn change_password(
     State(st): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     db: Db,
     user: CurrentUser,
     hx: Hx,
     Form(f): Form<PasswordForm>,
 ) -> AppResult<Response> {
+    // Guesses of the current password count like failed logins of this user.
+    let ip = client_ip(peer, &headers, st.cfg.trust_forwarded_for);
+    if let Err(wait) = st.limiter.attempt(&user.name, ip) {
+        let fr = frame(&db, &user, hx, None, &[]).await?;
+        let page = account::account(fr, Notice::Error(&too_many(wait)));
+        return Ok((StatusCode::TOO_MANY_REQUESTS, page).into_response());
+    }
     let problem = if f.new.chars().count() < 10 {
         Some("The new password must have at least 10 characters.")
     } else if f.new != f.confirm {
@@ -187,6 +211,7 @@ pub async fn change_password(
     let problem = if !current_ok {
         Some("The current password is not correct.")
     } else {
+        st.limiter.clear(&user.name, ip);
         problem
     };
     if let Some(p) = problem {

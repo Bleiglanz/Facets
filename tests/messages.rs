@@ -220,7 +220,7 @@ async fn content_is_validated_and_text_and_mentions_are_derived_by_the_server() 
         )
         .await;
     assert!(
-        body.starts_with("Hi @cy <script>alert(1)</script> Plans"),
+        body.starts_with("Hi @cy <script>alert(1)</script> [document]"),
         "{body}"
     );
     assert!(body.contains("one"));

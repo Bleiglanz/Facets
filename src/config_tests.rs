@@ -21,7 +21,8 @@ const DB: (&str, &str) = ("DATABASE_URL", "postgres://facets_app@localhost/facet
 fn defaults() {
     let c = from(&[DB]).unwrap();
     assert_eq!(c.database_url, "postgres://facets_app@localhost/facets");
-    assert_eq!(c.migrate_database_url, None);
+    assert!(!c.migrate_url_set);
+    assert!(!c.trust_forwarded_for);
     assert_eq!(c.bind_addr, "0.0.0.0:8080".parse().unwrap());
     assert_eq!(c.public_url, "http://localhost:8080");
     assert_eq!(c.session_ttl_days, 14);
@@ -43,6 +44,7 @@ fn defaults() {
         ("FILES_DIR", ""),
         ("MAX_UPLOAD_BYTES", "\t"),
         ("MIGRATE_DATABASE_URL", ""),
+        ("TRUST_FORWARDED_FOR", " "),
     ])
     .unwrap();
     assert_eq!(format!("{blank:?}"), format!("{c:?}"));
@@ -63,10 +65,18 @@ fn every_value_can_be_set() {
         ("DB_MAX_CONNECTIONS", "5"),
         ("FILES_DIR", "/var/lib/facets/files"),
         ("MAX_UPLOAD_BYTES", "1048576"),
+        ("TRUST_FORWARDED_FOR", "true"),
     ])
     .unwrap();
+    assert!(c.trust_forwarded_for);
+    assert!(
+        !from(&[DB, ("TRUST_FORWARDED_FOR", "false")])
+            .unwrap()
+            .trust_forwarded_for
+    );
     assert_eq!(
-        c.migrate_database_url.as_deref(),
+        c.migrate_url_set
+            .then_some("postgres://facets_owner@localhost/facets"),
         Some("postgres://facets_owner@localhost/facets")
     );
     assert_eq!(c.bind_addr, "127.0.0.1:8095".parse().unwrap());
@@ -139,6 +149,10 @@ fn missing_and_invalid_values_are_named() {
         (
             ("MAX_UPLOAD_BYTES", "-5"),
             "MAX_UPLOAD_BYTES is not a number",
+        ),
+        (
+            ("TRUST_FORWARDED_FOR", "yes"),
+            "TRUST_FORWARDED_FOR must be true or false",
         ),
         (("LOG_FORMAT", "xml"), "LOG_FORMAT must be text or json"),
         (("LOG_FORMAT", "JSON"), "LOG_FORMAT must be text or json"),

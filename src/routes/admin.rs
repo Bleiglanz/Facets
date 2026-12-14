@@ -141,8 +141,20 @@ pub async fn reset_password(
         .await;
     }
     let hash = hash_outside_transaction(&st, &db, &user, f.password).await?;
-    admin::set_password(&mut *db.conn().await?, f.user, &hash).await?;
-    users_view(&db, &user, hx, Some(("Password changed.", false))).await
+    // The master's own session stays when they reset their own password.
+    let keep = (f.user == user.id).then_some(user.token.as_str());
+    let ended = admin::reset_password(&mut *db.conn().await?, f.user, &hash, keep).await?;
+    let page = users_view(
+        &db,
+        &user,
+        hx,
+        Some((
+            "Password changed. The user is signed out everywhere.",
+            false,
+        )),
+    )
+    .await?;
+    Ok(crate::auth::middleware::EndedSessions(ended).attach(page))
 }
 
 #[derive(Deserialize)]

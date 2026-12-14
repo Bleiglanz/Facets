@@ -175,16 +175,53 @@ pub fn removal_cookie(st: &AppState) -> Cookie<'static> {
     rules::removal_cookie(st.cfg.secure_cookies())
 }
 
+/// The largest request body that is read into memory (forms and JSON). Uploads are
+/// multipart and are read by their route, which limits them itself.
+pub const MAX_BODY: usize = 2 * 1024 * 1024;
+
+/// How long a client may take to send its body.
+pub const BODY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Reads the body of a request before anything else is done for it. A request holds a
+/// database connection from its first query to its answer; a client that sends its
+/// headers and then nothing must not hold one while the server waits for the rest.
+/// Multipart bodies stay as they are: only the upload route reads them, and it gives its
+/// connection back while it does.
+async fn with_body_read(req: Request) -> Result<Request, Response> {
+    let multipart = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("multipart/form-data")
+        });
+    if multipart {
+        return Ok(req);
+    }
+    let (parts, body) = req.into_parts();
+    match tokio::time::timeout(BODY_TIMEOUT, axum::body::to_bytes(body, MAX_BODY)).await {
+        Ok(Ok(bytes)) => Ok(Request::from_parts(parts, axum::body::Body::from(bytes))),
+        Ok(Err(_)) => Err(StatusCode::PAYLOAD_TOO_LARGE.into_response()),
+        Err(_) => Err(StatusCode::REQUEST_TIMEOUT.into_response()),
+    }
+}
+
 /// Resolves the session, begins the request transaction with the principal set, runs the
 /// handler, then commits on success and rolls back otherwise.
 pub async fn require_session(
     State(st): State<AppState>,
     jar: CookieJar,
-    mut req: Request,
+    req: Request,
     next: Next,
 ) -> Response {
     let Some(token) = jar.get(session::COOKIE).map(|c| c.value().to_string()) else {
         return unauthenticated(&req);
+    };
+    let mut req = match with_body_read(req).await {
+        Ok(req) => req,
+        Err(res) => return res,
     };
     let mut tx = match crate::diag::begin(&st.pool).await {
         Ok(tx) => tx,

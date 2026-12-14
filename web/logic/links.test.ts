@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_HREF, linkTarget, typedLink } from "./links";
+import { MAX_HREF, isId, linkAttributes, linkTarget, typedLink } from "./links";
 
 // The same cases as the server's rule (src/model/content_tests.rs): one rule, two places.
 describe("where a link may lead", () => {
@@ -83,5 +83,54 @@ describe("the editor's link input", () => {
   });
   it("refuses what is no address", () => {
     for (const text of ["", "  ", "two words", "#top", "?q", "./page", "word"]) expect(typedLink(text), JSON.stringify(text)).toBeNull();
+  });
+});
+
+describe("how a link of a document is shown", () => {
+  it("keeps the address and the title, and fixes how it opens", () => {
+    expect(linkAttributes({ href: "https://example.com/a", title: "Example" })).toEqual({
+      href: "https://example.com/a",
+      target: "_blank",
+      rel: "noopener noreferrer nofollow",
+      title: "Example",
+    });
+  });
+
+  it("drops what a document says about class, rel and target", () => {
+    const stored = { href: "/d/1", target: "_top", rel: "opener", class: "btn btn--primary", onclick: "x" };
+    expect(linkAttributes(stored)).toEqual({ href: "/d/1", target: "_blank", rel: "noopener noreferrer nofollow" });
+  });
+
+  it("leads nowhere when the address is not allowed or not text", () => {
+    for (const href of ["javascript:alert(1)", "data:text/html,x", "//example.com", null, 5, { a: 1 }]) {
+      expect(linkAttributes({ href }).href).toBe("");
+    }
+  });
+
+  it("ignores a title that is not text and cuts a long one", () => {
+    expect(linkAttributes({ href: "/a", title: 5 }).title).toBeUndefined();
+    expect(linkAttributes({ href: "/a", title: "t".repeat(2000) }).title).toHaveLength(1000);
+  });
+});
+
+describe("ids from a document", () => {
+  it("accepts an id", () => {
+    expect(isId("018f3b1c-7a3e-7c11-9a55-0123456789ab")).toBe(true);
+  });
+
+  it("refuses everything that could change an address", () => {
+    for (const v of [
+      "",
+      "../../f/018f3b1c-7a3e-7c11-9a55-0123456789ab",
+      "018f3b1c-7a3e-7c11-9a55-0123456789ab/../x",
+      "018F3B1C-7A3E-7C11-9A55-0123456789AB",
+      "018f3b1c7a3e7c119a550123456789ab",
+      "018f3b1c-7a3e-7c11-9a55-0123456789ab?x=1",
+      null,
+      undefined,
+      5,
+    ]) {
+      expect(isId(v)).toBe(false);
+    }
   });
 });

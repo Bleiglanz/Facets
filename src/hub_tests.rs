@@ -547,3 +547,82 @@ fn the_hub_hands_out_each_event_once_either_from_the_log_or_live() {
         Some(Replay::Resync)
     );
 }
+
+#[test]
+fn the_registry_names_the_sessions_that_hold_a_connection() {
+    let reg = Arc::new(Registry::default());
+    assert!(reg.session_keys().is_empty());
+    let a = reg.register(vec![1u8; 32], Kind::Stream);
+    let _b = reg.register(vec![2u8; 32], Kind::Socket);
+    let mut keys = reg.session_keys();
+    keys.sort();
+    assert_eq!(keys, [vec![1u8; 32], vec![2u8; 32]]);
+    drop(a);
+    assert_eq!(reg.session_keys(), [vec![2u8; 32]]);
+}
+
+#[test]
+fn a_change_is_screened_by_what_the_subscriber_can_read_now() {
+    let id = |n: u128| Uuid::from_u128(n);
+    let (own, space, page, hidden, other) = (id(1), id(2), id(3), id(4), id(5));
+    let change = |object, container| Change { object, container };
+    let all = |_: Uuid| true;
+    let none_of = |hide: &'static [u128]| move |x: Uuid| !hide.contains(&x.as_u128());
+
+    // Readable object in a readable, watched container: as it is.
+    let mut scopes = HashSet::from([space, own]);
+    assert_eq!(
+        screen(&mut scopes, own, &change(page, Some(space)), all),
+        [change(page, Some(space))]
+    );
+    // A child the subscriber cannot read is not named: the container changed, no more.
+    assert_eq!(
+        screen(
+            &mut scopes,
+            own,
+            &change(hidden, Some(space)),
+            none_of(&[4])
+        ),
+        [change(space, None)]
+    );
+    assert!(scopes.contains(&space));
+    // The watched object itself, in a container that cannot be read: without the container.
+    let mut on_page = HashSet::from([page]);
+    assert_eq!(
+        screen(&mut on_page, own, &change(page, Some(other)), none_of(&[5])),
+        [change(page, None)]
+    );
+    // A scope that can no longer be read: one last event naming it alone, then nothing.
+    assert_eq!(
+        screen(&mut scopes, own, &change(page, Some(space)), none_of(&[2])),
+        [change(space, None)]
+    );
+    assert!(!scopes.contains(&space));
+    assert_eq!(
+        screen(&mut scopes, own, &change(page, Some(space)), all),
+        []
+    );
+    // The watched object itself became unreadable: the same, once.
+    let mut on_page = HashSet::from([page]);
+    assert_eq!(
+        screen(&mut on_page, own, &change(page, Some(space)), none_of(&[3])),
+        [change(page, None)]
+    );
+    assert!(on_page.is_empty());
+    // Object and container both watched and both gone: each named once, alone.
+    let mut both = HashSet::from([page, space]);
+    assert_eq!(
+        screen(&mut both, own, &change(page, Some(space)), none_of(&[2, 3])),
+        [change(page, None), change(space, None)]
+    );
+    assert!(both.is_empty());
+    // The subscriber's own id is theirs whatever the database says about reading it.
+    let mut inbox = HashSet::from([own]);
+    assert_eq!(
+        screen(&mut inbox, own, &change(own, None), none_of(&[1])),
+        [change(own, None)]
+    );
+    assert!(to_check(own, &change(own, None)).is_empty());
+    assert_eq!(to_check(own, &change(page, Some(space))), [page, space]);
+    assert_eq!(to_check(own, &change(page, Some(own))), [page]);
+}

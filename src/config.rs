@@ -7,8 +7,12 @@ use std::net::SocketAddr;
 pub struct Config {
     /// Connection for the running application (role `facets_app`).
     pub database_url: String,
-    /// Connection for migrations (role `facets_owner`). Optional at run time.
-    pub migrate_database_url: Option<String>,
+    /// Whether the owner's connection (`MIGRATE_DATABASE_URL`) is in the environment. The
+    /// server never uses it, and does not keep it: it only says that it should not be there.
+    pub migrate_url_set: bool,
+    /// Whether the last `X-Forwarded-For` entry names the client (`TRUST_FORWARDED_FOR`):
+    /// true only behind a reverse proxy that sets it.
+    pub trust_forwarded_for: bool,
     pub bind_addr: SocketAddr,
     /// The public origin, e.g. `https://facets.example.com`, without a trailing slash.
     pub public_url: String,
@@ -39,9 +43,15 @@ impl Config {
             Some("json") => true,
             Some(other) => bail!("LOG_FORMAT must be text or json, not {other:?}"),
         };
+        let trust_forwarded_for = match var("TRUST_FORWARDED_FOR").as_deref() {
+            None | Some("false") => false,
+            Some("true") => true,
+            Some(other) => bail!("TRUST_FORWARDED_FOR must be true or false, not {other:?}"),
+        };
         Ok(Config {
             database_url,
-            migrate_database_url: var("MIGRATE_DATABASE_URL"),
+            migrate_url_set: var("MIGRATE_DATABASE_URL").is_some(),
+            trust_forwarded_for,
             bind_addr: var("BIND_ADDR")
                 .unwrap_or_else(|| "0.0.0.0:8080".into())
                 .parse()

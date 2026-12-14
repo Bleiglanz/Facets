@@ -222,7 +222,6 @@ measures palette queries (it takes several minutes and is not part of `scripts/v
 ```sh
 cp .env.example deploy/.env        # set the three passwords and PUBLIC_URL
 docker compose -f deploy/compose.yaml up -d --build
-docker compose -f deploy/compose.yaml exec app facets migrate
 docker compose -f deploy/compose.yaml exec app facets set-password system
 ```
 
@@ -236,8 +235,10 @@ and the schema:
 - `facets_owner` owns the schema and runs the migrations.
 - `facets_app` is the application role and is subject to row-level security.
 
-Because `MIGRATE_DATABASE_URL` is set in the Compose file, `facets serve` also applies
-pending migrations when it starts.
+Migrations are a step of their own. The Compose file runs them in the one-shot service
+`migrate` before the application starts; only that service gets the owner's connection
+(`MIGRATE_DATABASE_URL`). The running server connects as `facets_app` and never holds the
+owner's password.
 
 For HTTPS, put a reverse proxy in front. `deploy/Caddyfile.example` is a complete Caddy
 configuration. WebSocket and server-sent events pass through it without extra settings.
@@ -252,8 +253,10 @@ origin check matches.
    `target/release/facets`.
 2. As a superuser, run `deploy/init-db.sh` with `FACETS_OWNER_PASSWORD` and
    `FACETS_APP_PASSWORD` set.
-3. Install the systemd unit from `deploy/facets.service`. Its header comment lists the
-   steps.
+3. Install the systemd units `deploy/facets.service` and `deploy/facets-migrate.service`.
+   Their header comments list the steps. The second applies pending migrations before
+   every start of the first, from an environment file of its own
+   (`/etc/facets/migrate.env`) that holds the owner's connection.
 
 The command line:
 
@@ -273,7 +276,8 @@ All configuration comes from the environment. `.env.example` documents every var
 | Variable | Default | Meaning |
 |---|---|---|
 | `DATABASE_URL` | required | Connection as the application role `facets_app` |
-| `MIGRATE_DATABASE_URL` | unset | Connection as the owner `facets_owner`. Required by `migrate`. When set, `serve` migrates on start |
+| `MIGRATE_DATABASE_URL` | unset | Connection as the owner `facets_owner`. Read by `migrate` only; `serve` never uses it and warns when it is set |
+| `TRUST_FORWARDED_FOR` | `false` | `true` behind a reverse proxy that sets `X-Forwarded-For`: the login limit counts by the client address the proxy names. Leave it off while clients can reach the port directly |
 | `BIND_ADDR` | `0.0.0.0:8080` | Listen address |
 | `PUBLIC_URL` | `http://localhost:8080` | The address users open. Used for the origin check, `Secure` cookies and the CSP |
 | `SESSION_TTL_DAYS` | `14` | Sliding session lifetime |
@@ -335,12 +339,12 @@ or snapshot the disk, to survive the loss of the machine.
 
 1. Take a backup.
 2. Run `git pull` (or fetch the new release), then
-   `docker compose -f deploy/compose.yaml up -d --build`.
-3. Run `docker compose -f deploy/compose.yaml exec app facets migrate`. With
-   `MIGRATE_DATABASE_URL` set, the new process has already migrated on start.
+   `docker compose -f deploy/compose.yaml up -d --build`. The service `migrate` applies
+   the pending migrations before the application starts. Without Docker, install the new
+   binary and `systemctl restart facets`; `facets-migrate.service` does the same.
 
-The server refuses to start while migrations are pending and it has no owner connection to
-apply them. Migrations are versioned and are applied once each.
+The server refuses to start while migrations are pending: it does not apply them itself.
+Migrations are versioned and are applied once each.
 
 ### From a database made before schema v2
 
@@ -432,6 +436,8 @@ The script runs these steps and stops at the first failure:
    that test, `e2e/08-quiet-stall.spec.ts`.
 5. A container build: Docker, or Podman when Docker is missing. It prints `DOCKER SKIPPED`
    when neither is available.
+6. `cargo audit` and `npm audit`: known vulnerabilities in the dependencies. This step
+   needs the network and `cargo install cargo-audit --locked`.
 
 It prints `VERIFY OK` as its last line only when every step passed. A run takes about 25
 minutes: the two quiet-period tests replay a browser session with real idle gaps (five

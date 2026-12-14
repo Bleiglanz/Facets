@@ -17,7 +17,8 @@ pub const SYSTEM: Uuid = Uuid::from_u128(0x00000000_0000_7000_8000_000000000001)
 /// The "everyone" group.
 pub const EVERYONE: Uuid = Uuid::from_u128(0x00000000_0000_7000_8000_000000000002);
 
-/// Sets a password acting as the master (`facets set-password`).
+/// Sets a password acting as the master (`facets set-password`) and ends the user's
+/// sessions. A running server closes their open connections at its next session sweep.
 pub async fn set_password_as_master(pool: &PgPool, username: &str, hash: &str) -> Result<()> {
     let mut tx = crate::db::begin_as(pool, SYSTEM).await?;
     let work = async {
@@ -36,6 +37,7 @@ pub async fn set_password_as_master(pool: &PgPool, username: &str, hash: &str) -
             .bind(hash)
             .execute(&mut *tx)
             .await?;
+        session::delete_all(&mut tx, id).await?;
         Ok(())
     }
     .await;
