@@ -8,8 +8,11 @@ user's browser, and no way to read the content of an object without the right to
 a request. There are 19 findings. The most serious ones let a user keep or change access
 they should not have: a password reset does not end sessions, a writer can change who reads
 a page by moving it, and titles of restricted pages leak through mentions. Five findings let
-a signed-in user, and one lets anyone, take the service down. Nothing is fixed yet; every
-finding has a proposed fix below.
+a signed-in user, and one lets anyone, take the service down.
+
+**State on 14 December 2026.** All 19 findings are fixed and the ten decisions marked
+"change" are carried out; see "What was done" below. The findings are kept as they were
+written, so "proposed fix" there is what was proposed at the time.
 
 ## How it was done
 
@@ -20,9 +23,8 @@ finding has a proposed fix below.
 - Every finding below was then reproduced a second time by the coordinating session, on a
   fresh database where that was practical. The two that were not rerun say so.
 - Probes that are cheap to repeat are now tests: the catalog probes in `sql/99_smoke.sql`,
-  the others in `tests/security.rs`. A test for a finding that is not fixed is marked
-  `#[ignore = "finding …: not fixed"]`; it states the behaviour that should hold and fails
-  today (`cargo test --test security -- --ignored`).
+  the others in `tests/security.rs`. While a finding was open its test was marked
+  `#[ignore]`; with the fixes none is ignored any more.
 
 ## Result sheet
 
@@ -271,6 +273,77 @@ cannot read; the log is readable by whoever can read the object now, including o
 the master reads everything, including direct messages; nothing is physically deleted
 (functions do delete rows in `edge`, `acl_entry`, `column_choice` and
 `container_workflow`).
+
+## What was done
+
+Fixed on 14 December 2026, on the branch `security-fixes`. Database changes are in
+`sql/07_security.sql`, each with a check in `sql/99_smoke.sql` (checks 60 to 67).
+
+| # | What holds now | Where | Test |
+|---|---|---|---|
+| F1 | A password set by the master, in the admin page or with `facets set-password`, ends the user's sessions and closes their streams and sockets (for the command line: at the server's next sweep, within a minute) | `src/routes/admin.rs`, `src/auth/mod.rs`, `src/server.rs` | `tests/security.rs` (two tests) |
+| F2 | A move that changes who has rights on the object needs the admin right on it | `object_move` | smoke 61, `a_writer_cannot_take_a_page_away_by_moving_it` |
+| F3 | A message's plain-text body names a linked object by what it is ("[document]"), never by title; existing bodies were rewritten by the migration | `src/model/content.rs`, `message_body` | smoke 67, `a_restricted_title_does_not_leak_…` |
+| F4 | Every editing connection reads its rights again every 5 seconds, whatever it sends | `src/collab/mod.rs` | `tests/collab.rs` `a_reader_removed_from_a_group_stops_receiving_edits` |
+| F5 | Presence is what the session says: the server sets name and person id, keeps only cursor and caret colour from the client, and lets nobody touch another connection's entry | `src/collab/protocol.rs` `own_presence` | `presence_names_come_from_the_session`, unit tests |
+| F6 | Entries of the log about rights (`kind = 'acl'`) are readable only with the admin right | policy `op_select` | smoke 63, `a_reader_does_not_read_the_rights_history` |
+| F7 | A link is rendered with fixed `target` and `rel` and without `class`; ids from a document reach an address only when they are ids | `web/editor-schema.ts`, `web/docrefs.ts`, `web/logic/links.ts` | `web/logic/links.test.ts` |
+| F8 | The body of a request is read (2 MB, 10 seconds) before a database connection is taken | `src/auth/middleware.rs` | `idle_request_bodies_do_not_take_the_database_connections` |
+| F9 | At most 50 filters per grid request | `src/model/rowsql.rs` | `the_grid_refuses_more_filters_than_a_view_may_have` |
+| F10 | A username longer than 200 characters is refused before it is counted or looked up | `src/routes/auth.rs` | `an_overlong_username_is_refused_and_not_counted` |
+| F11 | A document's state is limited to 4 MB; the update that would pass it is refused and its connection closed (code 4413), and a WebSocket message may not be larger than that | `src/collab/protocol.rs`, `src/routes/collab.rs`, `web/editor.ts` | `a_document_has_a_size_limit`, unit test |
+| F12 | `statement_timeout = 10s` for `facets_app` | `deploy/init-db.sh`, `scripts/fresh-db.sh`, `scripts/dev-db.sh` | `the_application_role_has_a_statement_timeout` |
+| F13 | `object_delete` refuses the built-in spaces, for everyone | `object_delete` | smoke 62, `an_ordinary_user_cannot_delete_a_built_in_space_…` |
+| F14 | An attempt is counted before the password is hashed (checking and counting are one step); `X-Forwarded-For` is believed only with `TRUST_FORWARDED_FOR=true` | `src/auth/ratelimit.rs`, `src/auth/rules.rs`, `src/config.rs` | `parallel_wrong_passwords_…`, `a_forged_forwarded_address_…`, unit tests |
+| F15 | A stream names an object only if its reader can read it now; a change of a hidden child is sent as a change of the container alone; see D6 | `src/hub.rs` `screen`, `src/routes/events.rs`, `web/grid.ts` | `tests/events.rs` `a_stream_sends_only_what_its_reader_may_read_now` |
+| F16 | The five routes answer 404 for what the caller cannot see | `nodes::must_read` in the four route files | `requests_that_name_an_unreadable_object_answer_not_found` |
+| F17 | `GET /inbox/{id}` only redirects; the page marks a notification read with `POST /ui/inbox/{id}/read` when its link is clicked | `src/routes/inbox.rs`, `web/unread.ts` | `tests/inbox.rs`, `e2e/17-inbox.spec.ts` |
+| F18 | `object_move`, `object_delete`, `acl_override`, `object_set_state`, `channel_create`, `ticket_create`, `tag_create` and `row_create` check rights before they say anything else; `partitions_ensure` is for the master (the server calls it as the master) | `sql/07_security.sql` | smoke 64 |
+| F19 | A trigger on `document` and every user table refuses a change of a rich-text column outside `richtext_save`; a new row cannot carry rich text | `richtext_guard`, `src/model/rowsql.rs` | smoke 65 and 6, unit test |
+| D2 | `object_within` and `workflow_for` are no longer callable; `workflow_in` and `in_templates` check reading first; `read_marker`, `container_workflow` and `saved_view` show nothing about unreadable objects | `sql/07_security.sql` | smoke 66 |
+| D3 | A restricted object keeps the administrators of the place above it. The share dialog says so | `acl_recompute`, `src/views/share.rs` | smoke 60, `a_creator_who_loses_write_loses_admin` |
+| D4 | "Duplicate" asks first, and "Save as template" warns, when the object or something in it has an access list of its own | `src/routes/templates.rs`, `src/views/templates.rs` | `copying_something_restricted_warns_first` |
+| D5 | At most four passwords are hashed at a time; the rest wait | `src/auth/password.rs` | covered by the login tests |
+| D6 | Rights are read again for every event (the answer is kept for 3 seconds). A scope that is no longer readable gets one last event that names it alone and is then dropped | as F15 | as F15, unit test of `screen` |
+| D10 | An upload stops with 400 at the first field that is not the file | `src/routes/files.rs` | `an_upload_with_another_field_is_refused_before_it_is_read` |
+| D11 | After every writer's update the server takes out what the editor's schema does not allow (unknown node types, attributes, text formats), for all clients and in what is stored; stored documents are checked when they are opened | `src/collab/schema.rs` | `content_outside_the_editors_schema_is_removed_by_the_server`, unit tests |
+| D12 | `facets serve` never migrates and warns when the owner's connection is in its environment; migrations are a step of their own (`facets migrate`, the `migrate` service in Compose, `facets-migrate.service`) | `src/main.rs`, `deploy/` | `src/config_tests.rs` |
+| D13 | `serde` updated to 1.0.230; `cargo audit` and `npm audit` are step 10 of `scripts/verify.sh` | `Cargo.lock`, `scripts/verify.sh` | the step itself |
+| D14 | Wrong guesses of the current password count in the login limiter | `src/routes/auth.rs` | `guesses_of_the_current_password_are_limited` |
+
+D1, D7, D8 and D9 were accepted and nothing was changed for them.
+
+### Limits of the fixes, and what they cost
+
+- **D11** checks node types, attributes and text formats, not which node may be inside
+  which. A misplaced node of a known type is harmless; the editor repairs it when the page
+  is opened. The lists in `src/collab/schema.rs` repeat the editor's schema: a node type or
+  attribute added to the editor must be added there, or the server removes it from every
+  document.
+- **F15/D6**: a change of something the reader of a stream cannot read is sent as "the
+  container changed", without the object's id. It has to be sent: the object may be one
+  the reader could see a moment ago, and their open listing or grid must drop it. So a
+  reader of a space still learns when something hidden in it changes, but not what.
+- **F4, F15**: each open editor asks the database for its rights every 5 seconds, and each
+  stream once per event (at most every 3 seconds per object). That is one short query each.
+- **F13**: whether deleting a container should also need write on everything inside it was
+  not decided and is unchanged.
+- **D14** shares its count with the login: six wrong guesses of the current password also
+  stop logins of that user from that address for 15 minutes.
+- **F12**: a statement that runs longer than 10 seconds is cancelled; the request answers
+  with an error.
+- **F17**: without JavaScript, following a notification no longer marks it read.
+- **F8**: a request body larger than 2 MB (other than an upload) is answered 413, a body
+  that takes longer than 10 seconds 408.
+
+### To do by hand on an installation that exists
+
+1. As a superuser, once: `alter role facets_app set statement_timeout = '10s';`
+2. Behind a reverse proxy: `TRUST_FORWARDED_FOR=true` in the server's environment.
+   Without it every login counts for the proxy's address.
+3. Take `MIGRATE_DATABASE_URL` out of the server's environment and run `facets migrate`
+   before the new server starts (for systemd: `/etc/facets/migrate.env` and
+   `deploy/facets-migrate.service`).
 
 ## Every check
 

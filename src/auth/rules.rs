@@ -162,10 +162,12 @@ pub fn safe_next(next: &str) -> &str {
     }
 }
 
-/// The client address. Behind a local reverse proxy (peer on loopback), the last
-/// X-Forwarded-For entry, which the proxy appended, is the client.
-pub fn client_ip(peer: SocketAddr, forwarded_for: Option<&str>) -> IpAddr {
-    if peer.ip().is_loopback()
+/// The client address: the peer of the connection. Only when the installation says that
+/// it runs behind a reverse proxy (`trust_forwarded`), the last X-Forwarded-For entry,
+/// which the proxy appended, is the client. Without that setting the header is whatever
+/// the client sent and is ignored: it must not choose the address its attempts count for.
+pub fn client_ip(peer: SocketAddr, forwarded_for: Option<&str>, trust_forwarded: bool) -> IpAddr {
+    if trust_forwarded
         && let Some(ip) = forwarded_for
             .and_then(|v| v.rsplit(',').next())
             .and_then(|v| v.trim().parse().ok())

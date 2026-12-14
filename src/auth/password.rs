@@ -33,11 +33,22 @@ pub fn verify(password: &str, phc: &str) -> bool {
 pub static DUMMY_HASH: LazyLock<String> =
     LazyLock::new(|| hash("dummy password that never matches").expect("dummy hash"));
 
+/// How many passwords are hashed at the same time. Each takes 19 MB and a processor core
+/// for a moment; without a limit, a burst of logins takes memory by the gigabyte. More
+/// attempts wait their turn.
+pub const MAX_HASHING: usize = 4;
+
+static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_HASHING);
+
 pub async fn hash_async(password: String) -> anyhow::Result<String> {
+    let _turn = HASHING.acquire().await?;
     tokio::task::spawn_blocking(move || hash(&password)).await?
 }
 
 pub async fn verify_async(password: String, phc: String) -> bool {
+    let Ok(_turn) = HASHING.acquire().await else {
+        return false;
+    };
     tokio::task::spawn_blocking(move || verify(&password, &phc))
         .await
         .unwrap_or(false)

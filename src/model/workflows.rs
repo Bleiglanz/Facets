@@ -260,7 +260,7 @@ pub async fn overrides(conn: &mut PgConnection, space: Uuid) -> AppResult<Vec<Ov
         }
         let inherited: Option<i32> = match parent {
             Some(p) => {
-                sqlx::query_scalar("select workflow_for($1, $2)")
+                sqlx::query_scalar("select workflow_in($1, $2)")
                     .bind(kind.facet)
                     .bind(p)
                     .fetch_one(&mut *conn)

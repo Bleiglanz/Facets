@@ -112,6 +112,20 @@ pub async fn set_password(conn: &mut PgConnection, user: Uuid, hash: &str) -> Ap
     Ok(())
 }
 
+/// Sets a user's password as the master and ends the user's sessions: whoever signed in
+/// with the old password is signed out. `keep` is the session that stays (the master's
+/// own, when they reset their own password). Returns the token hashes of the sessions
+/// ended, for closing their connections.
+pub async fn reset_password(
+    conn: &mut PgConnection,
+    user: Uuid,
+    hash: &str,
+    keep: Option<&str>,
+) -> AppResult<Vec<Vec<u8>>> {
+    set_password(conn, user, hash).await?;
+    Ok(crate::auth::session::delete_others(conn, user, keep).await?)
+}
+
 /// Deactivates a user: deletes the principal object and ends every session. Returns the
 /// token hashes of the sessions ended, for closing their connections.
 pub async fn deactivate(conn: &mut PgConnection, user: Uuid) -> AppResult<Vec<Vec<u8>>> {

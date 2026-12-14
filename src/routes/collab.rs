@@ -42,9 +42,12 @@ pub async fn ws(
         .register_socket(crate::auth::session::token_hash(&user.token));
     // Changes are heard from before the upgrade, so that none is missed in between.
     let changes = st.live.subscribe();
-    Ok(upgrade.on_upgrade(move |socket| {
-        collab::serve(
-            rooms, socket, key, user.id, can_write, shutdown, slot, changes,
-        )
-    }))
+    Ok(upgrade
+        .max_message_size(collab::MAX_MESSAGE)
+        .max_frame_size(collab::MAX_MESSAGE)
+        .on_upgrade(move |socket| {
+            collab::serve(
+                rooms, socket, key, user.id, user.name, can_write, shutdown, slot, changes,
+            )
+        }))
 }

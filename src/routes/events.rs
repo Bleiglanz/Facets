@@ -8,10 +8,12 @@ use axum::extract::{RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::stream::Stream;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::time::Instant;
+use uuid::Uuid;
 
 pub use crate::hub::MAX_SCOPES;
 pub const STREAM_LIFETIME: Duration = Duration::from_secs(600);
@@ -20,6 +22,58 @@ pub const STREAM_LIFETIME: Duration = Duration::from_secs(600);
 /// so that a page that opens its next stream asks for little.
 pub const TICK: Duration = Duration::from_secs(5);
 
+/// How long a stream relies on what it last read about an object's readability. Rights
+/// that are taken away stop the events for that object after this time at the latest.
+pub const SIGHT_TTL: Duration = Duration::from_secs(3);
+
+/// What a stream's principal can read, as far as the stream asked, each answer with its
+/// time. Rights are decided by the database, for every event: the stream only remembers
+/// the answer for a moment so that a burst of changes is one question.
+struct Sight {
+    pool: sqlx::PgPool,
+    principal: Uuid,
+    seen: HashMap<Uuid, (bool, Instant)>,
+}
+
+impl Sight {
+    /// Asks the database about the ids it has no fresh answer for.
+    async fn look(&mut self, ids: &[Uuid]) -> AppResult<()> {
+        let now = Instant::now();
+        let mut ask: Vec<Uuid> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.seen
+                    .get(id)
+                    .is_none_or(|(_, at)| now.duration_since(*at) >= SIGHT_TTL)
+            })
+            .collect();
+        ask.sort_unstable();
+        ask.dedup();
+        if ask.is_empty() {
+            return Ok(());
+        }
+        let mut tx = crate::db::begin_as(&self.pool, self.principal).await?;
+        let rows: Result<Vec<(Uuid, bool)>, sqlx::Error> =
+            sqlx::query_as("select id, my_rights(id) & 1 <> 0 from unnest($1::uuid[]) as t(id)")
+                .bind(&ask)
+                .fetch_all(&mut *tx)
+                .await;
+        let rows = crate::db::finish(tx, rows).await?;
+        if self.seen.len() > 4096 {
+            self.seen.clear();
+        }
+        for (id, readable) in rows {
+            self.seen.insert(id, (readable, now));
+        }
+        Ok(())
+    }
+
+    fn readable(&self, id: Uuid) -> bool {
+        self.seen.get(&id).is_some_and(|(r, _)| *r)
+    }
+}
+
 pub async fn events(
     State(st): State<AppState>,
     db: Db,
@@ -27,8 +81,8 @@ pub async fn events(
     headers: HeaderMap,
     RawQuery(raw): RawQuery,
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
-    // Rights are checked once, at subscribe time; the stream ends after ten minutes so the
-    // browser reconnects and they are checked again.
+    // Rights are checked here, for the scopes, and again for every event that is sent
+    // (`hub::screen`): the scope and the object it names must be readable then.
     let mut scopes = HashSet::new();
     {
         let mut conn = db.conn().await?;
@@ -65,6 +119,12 @@ pub async fn events(
         .live
         .register_stream(crate::auth::session::token_hash(&user.token));
     let shutdown = st.shutdown.clone();
+    let own = user.id;
+    let mut sight = Sight {
+        pool: st.pool.clone(),
+        principal: own,
+        seen: HashMap::new(),
+    };
     let stream = async_stream(move |yield_| async move {
         let change = |n: u64, c: &hub::Change| {
             Event::default()
@@ -75,9 +135,22 @@ pub async fn events(
         // First what was missed, then where the stream stands now.
         match replay {
             Some(hub::Replay::Changes(missed)) => {
-                for (n, c) in missed {
-                    if yield_.send(change(n, &c)).await.is_err() {
+                let ids: Vec<Uuid> = missed
+                    .iter()
+                    .flat_map(|(_, c)| hub::to_check(own, c))
+                    .collect();
+                if sight.look(&ids).await.is_err() {
+                    // What may be shown cannot be told: the page refetches.
+                    if yield_.send(resync(now.clone())).await.is_err() {
                         return;
+                    }
+                } else {
+                    for (n, c) in missed {
+                        for c in hub::screen(&mut scopes, own, &c, |id| sight.readable(id)) {
+                            if yield_.send(change(n, &c)).await.is_err() {
+                                return;
+                            }
+                        }
                     }
                 }
             }
@@ -93,7 +166,7 @@ pub async fn events(
         {
             return;
         }
-        let mut told = tokio::time::Instant::now();
+        let mut told = Instant::now();
         let deadline = tokio::time::sleep(STREAM_LIFETIME);
         tokio::pin!(deadline);
         loop {
@@ -113,24 +186,38 @@ pub async fn events(
                 }
                 msg = rx.recv() => match msg {
                     Ok(hub::Sent::Change { n, change: c }) => {
-                        // Never wait for a slow subscriber: one whose queue is full
-                        // is dropped; its page reconnects and catches up.
-                        match hub::deliver(&scopes, &c, &yield_, |c| change(n, c)) {
-                            hub::Delivery::Dropped => break,
-                            hub::Delivery::Queued => told = tokio::time::Instant::now(),
-                            hub::Delivery::Skipped => {
-                                // Not for this stream; now and then it still learns
-                                // how far the hub is.
-                                if told.elapsed() >= TICK {
-                                    told = tokio::time::Instant::now();
-                                    let id = live.event_id(n);
-                                    let tick = Event::default().event("hello").id(id.clone()).data(id);
-                                    if yield_.try_send(tick).is_err() {
-                                        break;
-                                    }
-                                }
+                        // What the principal may read is asked now, not remembered from
+                        // when the stream was opened.
+                        let mut send = Vec::new();
+                        if hub::matches(&scopes, &c) {
+                            if sight.look(&hub::to_check(own, &c)).await.is_ok() {
+                                send = hub::screen(&mut scopes, own, &c, |id| sight.readable(id));
+                            } else if yield_.try_send(resync(live.event_id(n))).is_err() {
+                                break;
+                            } else {
+                                told = Instant::now();
+                                continue;
                             }
                         }
+                        if send.is_empty() {
+                            // Not for this stream; now and then it still learns how far
+                            // the hub is.
+                            if told.elapsed() >= TICK {
+                                told = Instant::now();
+                                let id = live.event_id(n);
+                                let tick = Event::default().event("hello").id(id.clone()).data(id);
+                                if yield_.try_send(tick).is_err() {
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
+                        // Never wait for a slow subscriber: one whose queue is full
+                        // is dropped; its page reconnects and catches up.
+                        if send.iter().any(|c| yield_.try_send(change(n, c)).is_err()) {
+                            break;
+                        }
+                        told = Instant::now();
                     }
                     Ok(hub::Sent::Resync { n }) => {
                         if yield_.try_send(resync(live.event_id(n))).is_err() {

@@ -50,6 +50,8 @@ import iTrash from "./icons/trash-2.svg";
 
 /** Close codes from the server that require a fresh document. */
 const RELOAD_CODES = [4001, 4002];
+/** The server refused a change that would make the text larger than it may be. */
+const CLOSE_TOO_LARGE = 4413;
 
 // ---------------------------------------------------------------------------
 // Block types: the slash menu and "turn into"
@@ -664,6 +666,17 @@ export function mountEditor(host: HTMLElement): Island {
           teardown();
           mount();
         }
+        return;
+      }
+      if (ev && ev.code === CLOSE_TOO_LARGE && !destroyed) {
+        // The last change is not kept: start over from what the server has.
+        toastError("This text has reached its largest size. Your last change was not saved.");
+        setStatus("error", "Too large. Reloading…");
+        setTimeout(() => {
+          if (destroyed) return;
+          teardown();
+          mount();
+        }, 300);
         return;
       }
       if (ev && RELOAD_CODES.includes(ev.code) && !destroyed) {

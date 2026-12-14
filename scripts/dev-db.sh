@@ -81,7 +81,8 @@ fi
 
 # The safety nets of deploy/init-db.sh, also for a cluster created before they existed.
 psql "$ADMIN_URL" -X -q -c "alter role facets_app set idle_in_transaction_session_timeout = '15s'" \
-  -c "alter role facets_app set lock_timeout = '5s'" >/dev/null
+  -c "alter role facets_app set lock_timeout = '5s'" \
+  -c "alter role facets_app set statement_timeout = '10s'" >/dev/null
 
 cat <<ENV
 # PostgreSQL $(psql "$ADMIN_URL" -tAc 'show server_version') is running on 127.0.0.1:$PORT

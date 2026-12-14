@@ -2,7 +2,9 @@
 # WebSocket (/ws/rt/…) and server-sent events (/events) work through reverse_proxy without
 # extra configuration: Caddy passes the upgrade through and does not buffer streaming
 # responses. Set PUBLIC_URL=https://facets.example.com for the app so that its origin
-# check, cookies (Secure) and Content-Security-Policy match this address.
+# check, cookies (Secure) and Content-Security-Policy match this address, and
+# TRUST_FORWARDED_FOR=true so that the login limit counts by the client's address (Caddy
+# sets X-Forwarded-For) and not by Caddy's.
 
 #
 # Uploads: the app refuses files larger than MAX_UPLOAD_BYTES (25 MB by default) and says

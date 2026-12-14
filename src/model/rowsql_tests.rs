@@ -1189,6 +1189,11 @@ fn a_new_row_passes_its_values_by_display_name_without_nulls() {
     assert!(new_row_values(&t, &values(json!({"11": 99}))).is_err());
     assert!(new_row_values(&t, &values(json!({"8": [UUID_A, UUID_B]}))).is_err());
     assert!(new_row_values(&t, &Map::new()).unwrap().0.is_empty());
+    // Rich text is written by the editor only, also in a new row.
+    match new_row_values(&t, &values(json!({"1": "Acme", "7": "typed in"}))) {
+        Err(AppError::BadRequest(m)) => assert_eq!(m, "rich text is edited in its editor"),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -1215,6 +1220,16 @@ fn filters_and_sorts_of_a_grid_request_are_parsed() {
     }
     let deep = "[".repeat(5000);
     assert!(parse_filters(Some(&deep)).is_err());
+    // As many as a saved view may have, and not one more.
+    let many = |n: usize| {
+        let one = r#"{"col":1,"op":"contains","value":"a"}"#;
+        format!("[{}]", vec![one; n].join(","))
+    };
+    assert_eq!(parse_filters(Some(&many(MAX_FILTERS))).unwrap().len(), 50);
+    match parse_filters(Some(&many(MAX_FILTERS + 1))) {
+        Err(AppError::BadRequest(m)) => assert_eq!(m, "too many filters: at most 50"),
+        other => panic!("{:?}", other.map(|f| f.len())),
+    }
 
     assert_eq!(parse_sorts(None, None, None).unwrap(), vec![]);
     assert_eq!(

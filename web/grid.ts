@@ -1097,6 +1097,12 @@ export function mountGrid(host: HTMLElement): Island {
           tab?.setColumns(columnDefs());
           renderToolbar();
           reload();
+        } else if (!e.container && !host.querySelector(".tabulator-editing")) {
+          // Something in the table changed that this reader may not see by name: a row
+          // that was restricted, for one. The rows are fetched again, and the schema just
+          // read says whether the table may now be incomplete.
+          reload();
+          renderFooter();
         }
       }, 200);
     } else if (e.container === tableId) {

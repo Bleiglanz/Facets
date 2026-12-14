@@ -140,7 +140,7 @@ pub async fn list(conn: &mut PgConnection, limit: i64) -> AppResult<Vec<Item>> {
 
 /// Marks one notification read and says where it leads; None when it is not the caller's
 /// or its object is gone.
-pub async fn open(conn: &mut PgConnection, id: i64) -> AppResult<Option<String>> {
+pub async fn target(conn: &mut PgConnection, id: i64) -> AppResult<Option<String>> {
     let object: Option<Uuid> = sqlx::query_scalar(
         "select t.object_id from notification t join object o on o.id = t.object_id
          where o.deleted_at is null and t.id = $1",
@@ -151,21 +151,29 @@ pub async fn open(conn: &mut PgConnection, id: i64) -> AppResult<Option<String>>
     let Some(object) = object else {
         return Ok(None);
     };
-    mark(conn, Some(id)).await?;
     Ok(refs::resolve(conn, &[object])
         .await?
         .get(&object)
         .and_then(|r| r.url.clone()))
 }
 
-/// Marks one notification read, or all of them.
-pub async fn mark(conn: &mut PgConnection, id: Option<i64>) -> AppResult<()> {
+/// Marks one notification read, or all of them. False when the one named is not among
+/// the caller's notifications (read ones count: marking twice is no error).
+pub async fn mark(conn: &mut PgConnection, id: Option<i64>) -> AppResult<bool> {
     sqlx::query(
         "update notification set read_at = now()
          where read_at is null and ($1::bigint is null or id = $1)",
     )
     .bind(id)
-    .execute(conn)
+    .execute(&mut *conn)
     .await?;
-    Ok(())
+    match id {
+        None => Ok(true),
+        Some(id) => Ok(sqlx::query_scalar(
+            "select exists (select 1 from notification where id = $1)",
+        )
+        .bind(id)
+        .fetch_one(conn)
+        .await?),
+    }
 }

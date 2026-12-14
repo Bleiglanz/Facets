@@ -408,7 +408,17 @@ fn lines(blocks: &[Block], names: &Labels, prefix: &str, out: &mut Vec<String>) 
                                 s.push('@');
                                 s.push_str(&l.text);
                             }
-                            Some(l) => s.push_str(&l.text),
+                            // A linked object by what it is, never by its title: the
+                            // body is shown where the message is not (search, excerpts,
+                            // the inbox), also to people who may not read the object.
+                            Some(l) => {
+                                s.push('[');
+                                s.push_str(match l.facet.as_str() {
+                                    "datatable" => "table",
+                                    other => other,
+                                });
+                                s.push(']');
+                            }
                             None => s.push_str("@someone"),
                         },
                     }
@@ -485,7 +495,8 @@ impl Content {
     }
 
     /// The plain-text projection: one line per block, list items prefixed with "- ",
-    /// people as "@name" and linked objects by title, as the author could see them.
+    /// people as "@name" and linked objects as what they are ("[document]"), without
+    /// their titles (`message_body` in sql/07_security.sql is the same projection).
     pub fn body(&self, names: &Labels) -> String {
         let mut out = Vec::new();
         lines(&self.blocks, names, "", &mut out);

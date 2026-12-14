@@ -40,6 +40,7 @@ select exists (select 1 from pg_roles where rolname = 'facets_owner') as has_own
 -- The safety nets of deploy/init-db.sh, also for roles created before they existed.
 alter role facets_app set idle_in_transaction_session_timeout = '15s';
 alter role facets_app set lock_timeout = '5s';
+alter role facets_app set statement_timeout = '10s';
 select pg_advisory_unlock(424242);
 SQL
 } >/dev/null

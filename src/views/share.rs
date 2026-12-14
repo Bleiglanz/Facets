@@ -91,7 +91,10 @@ pub fn share_body(
                         }
                     } @else if !info.inherits {
                         div class="share-source__title" { "Restricted" }
-                        div class="share-source__text" { "Only the people listed below can open this." }
+                        div class="share-source__text" {
+                            "Only the people listed below can open this. Administrators of \
+                             the place above keep their access."
+                        }
                     } @else {
                         div class="share-source__title" { "Own settings, plus inherited access" }
                         div class="share-source__text" {

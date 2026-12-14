@@ -23,13 +23,23 @@ pub async fn list(db: Db) -> AppResult<Markup> {
     Ok(v::list(&inbox::list(&mut *db.conn().await?, SHOWN).await?))
 }
 
-/// `GET /inbox/{id}`: opens what a notification is about and marks it read. Reading is
-/// the only effect, and only on the caller's own row.
+/// `GET /inbox/{id}`: opens what a notification is about. It changes nothing: a link
+/// from another site can lead here, and a GET must not have an effect. The page marks the
+/// notification read with the request below when its link is clicked.
 pub async fn open(db: Db, Path(id): Path<i64>) -> AppResult<Response> {
-    let url = inbox::open(&mut *db.conn().await?, id)
+    let url = inbox::target(&mut *db.conn().await?, id)
         .await?
         .ok_or(AppError::NotFound)?;
     Ok(Redirect::to(&url).into_response())
+}
+
+/// `POST /ui/inbox/{id}/read`: marks one of the caller's notifications read.
+pub async fn read(db: Db, Path(id): Path<i64>) -> AppResult<axum::http::StatusCode> {
+    let mut c = db.conn().await?;
+    if !inbox::mark(&mut c, Some(id)).await? {
+        return Err(AppError::NotFound);
+    }
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 /// `POST /ui/inbox/read-all`

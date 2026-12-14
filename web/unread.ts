@@ -151,5 +151,17 @@ export function initUnread() {
   onResync(schedule);
   onStreamOpen(schedule);
   document.addEventListener("visibilitychange", applyUnread);
+  // Opening a notification marks it read. The link itself only leads to its target (a
+  // GET changes nothing), so the mark is a request of its own that outlives the page.
+  const markRead = (ev: MouseEvent) => {
+    if (ev.type === "auxclick" && ev.button !== 1) return;
+    const item = (ev.target as Element | null)?.closest?.<HTMLElement>("a.inbox-item[data-notification]");
+    const id = item?.dataset.notification;
+    if (!item || !id || !/^[0-9]+$/.test(id)) return;
+    item.classList.remove("is-unread");
+    void fetch(`/ui/inbox/${id}/read`, { method: "POST", credentials: "same-origin", keepalive: true }).catch(() => undefined);
+  };
+  document.addEventListener("click", markRead, true);
+  document.addEventListener("auxclick", markRead, true);
   schedule();
 }

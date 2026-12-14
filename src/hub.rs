@@ -61,6 +61,67 @@ pub fn matches(scopes: &HashSet<Uuid>, change: &Change) -> bool {
     scopes.contains(&change.object) || change.container.is_some_and(|c| scopes.contains(&c))
 }
 
+/// The ids whose readability decides what a subscriber gets of a change that matches its
+/// scopes: the object and its container. The subscriber's own principal id is never among
+/// them (it is the scope of their inbox and theirs by definition).
+pub fn to_check(own: Uuid, change: &Change) -> Vec<Uuid> {
+    [Some(change.object), change.container]
+        .into_iter()
+        .flatten()
+        .filter(|id| *id != own)
+        .collect()
+}
+
+/// What a subscriber gets of a change that matches its scopes, given what its principal
+/// can read right now (`readable`), not what it could read when the stream was opened.
+///
+/// - A scope that can no longer be read is taken out of `scopes`; the subscriber gets one
+///   last event that names the scope alone, so its page asks again and learns that the
+///   object is gone for it.
+/// - A change of an object the subscriber cannot read does not name it: watching a
+///   container does not tell which children one may not see. The subscriber is told that
+///   the container changed, and no more. It has to be told that much: the object may be
+///   one it could read a moment ago, and its page must take it out of what it shows.
+/// - A container the subscriber cannot read is not named.
+pub fn screen(
+    scopes: &mut HashSet<Uuid>,
+    own: Uuid,
+    change: &Change,
+    readable: impl Fn(Uuid) -> bool,
+) -> Vec<Change> {
+    let can = |id: Uuid| id == own || readable(id);
+    let mut out = Vec::new();
+    let watched: Vec<Uuid> = [Some(change.object), change.container]
+        .into_iter()
+        .flatten()
+        .filter(|id| scopes.contains(id))
+        .collect();
+    for scope in &watched {
+        if !can(*scope) {
+            scopes.remove(scope);
+            out.push(Change {
+                object: *scope,
+                container: None,
+            });
+        }
+    }
+    if !matches(scopes, change) {
+        return out;
+    }
+    if can(change.object) {
+        out.push(Change {
+            object: change.object,
+            container: change.container.filter(|c| can(*c)),
+        });
+    } else if let Some(container) = change.container.filter(|c| scopes.contains(c)) {
+        out.push(Change {
+            object: container,
+            container: None,
+        });
+    }
+    out
+}
+
 /// What became of a change at one subscriber.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delivery {
@@ -330,6 +391,11 @@ impl Registry {
     /// Sessions with at least one open connection.
     pub fn sessions(&self) -> usize {
         self.by_session.lock().unwrap().len()
+    }
+
+    /// The sessions (by the hash of their token) that hold an open connection.
+    pub fn session_keys(&self) -> Vec<Vec<u8>> {
+        self.by_session.lock().unwrap().keys().cloned().collect()
     }
 }
 

@@ -391,12 +391,13 @@ fn the_projection_to_plain_text() {
             json!([{ "type": "codeBlock", "content": [text("let x = 1;\n\nx")] }, p(json!([text("after")]))]),
             "let x = 1;\n\nx\nafter",
         ),
-        // Mentions: a person by "@name", an object by its title, an unknown target namelessly.
+        // Mentions: a person by "@name", an object as what it is (its title
+        // may be restricted), an unknown target namelessly.
         (
             json!([p(
                 json!([text("cc "), { "type": "mention", "attrs": { "id": ada } }, text(" see "), { "type": "mention", "attrs": { "id": page } }, text(" and "), { "type": "mention", "attrs": { "id": gone } }])
             )]),
-            "cc @ada see Roadmap and @someone",
+            "cc @ada see [document] and @someone",
         ),
         // Empty lines at the end are dropped.
         (

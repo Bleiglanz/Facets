@@ -9,6 +9,7 @@ import { navigate, type Island } from "./app";
 import { mentionMenu, refIcon, searchMentions, isPerson, type MentionItem } from "./mentions";
 import { addScopeSource } from "./live";
 import { escapeHtml, iconMarkup, openDialogs } from "./ui";
+import { isId } from "./logic/links";
 
 import iLock from "./icons/lock.svg";
 import iX from "./icons/x.svg";
@@ -54,6 +55,8 @@ async function flush() {
 
 /** What the viewer may see of an id; null when they cannot read it. Asked in batches. */
 function resolveRef(id: string): Promise<Ref | null> {
+  // Only an id goes into an address; anything else in a document names nothing.
+  if (!isId(id)) return Promise.resolve(null);
   let p = known.get(id);
   if (!p) {
     p = new Promise<Ref | null>((done) => {
@@ -162,8 +165,11 @@ async function mountEmbed(dom: HTMLElement, id: string): Promise<Island | null> 
   dom.innerHTML = `<div class="embed__loading" aria-busy="true" aria-label="Loading the view"><span class="skeleton"></span><span class="skeleton"></span><span class="skeleton"></span></div>`;
   let e: Embedded;
   try {
-    const res = await fetch(`/ui/embed/${id}`, { credentials: "same-origin", headers: { Accept: "application/json" } });
-    if (res.status === 404) {
+    // Only an id goes into an address: anything else is shown like a view that is gone.
+    const res = isId(id)
+      ? await fetch(`/ui/embed/${id}`, { credentials: "same-origin", headers: { Accept: "application/json" } })
+      : null;
+    if (!res || res.status === 404) {
       dom.classList.add("embed--none");
       dom.innerHTML = `<div class="embed__none">${iconMarkup(iLock)}<div><div class="embed__none-title">No access</div>
         <div class="embed__none-text">This view was deleted, or you cannot see what it shows.</div></div></div>`;
