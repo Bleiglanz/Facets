@@ -245,24 +245,25 @@ Proposed fix: refuse rich text at row creation (application code); a guard trigg
 
 ## Decisions for the owner
 
-These are not defects with one right answer. Each needs "accept" or "change".
+These are not defects with one right answer. The owner decided each on 14 December 2026
+(last column).
 
-| # | Check | What is so | If changed |
-|---|---|---|---|
-| D1 | 1.2 | Every signed-in user reads `membership` (who is in which group), the whole column catalog (`column_def`, `column_choice`: names and options of tables they cannot read), and `schema_migration` | Row level security on the catalog through `facet_def.owner_object`; a policy on `membership` |
-| D2 | 1.7 | Existence oracles: `object_within`, `workflow_for`, `in_templates`; an insert into `read_marker`; `saved_view.source` and `container_workflow` show ids of unreadable objects. Ids are uuidv7, so they also carry the creation time | Revoke the helpers from the application role or make them check read |
-| D3 | 1.12 | A writer who restricts a page they created to themselves keeps all rights after being removed from the space; the space's administrator cannot see or reclaim it, only the master. The plain case holds (test `a_creator_who_loses_write_loses_admin`) | The administrator of the enclosing space keeps the admin right on everything in it |
-| D4 | 1.15 | "Duplicate" and "Save as template" of a restricted page produce a copy that takes the rights of where it lands: a duplicate in Home is writable by everyone, a template is readable by everyone. Only someone who can read the page can do it, and what the copier cannot read is left out | The copy of an object with its own access list gets the same list; or the dialog warns |
-| D5 | 2.7 | Password hashing has no concurrency cap: 100 parallel logins used about 1 GB, and unknown usernames are never limited | A semaphore around hashing |
-| D6 | 6.1 | A stream's rights are checked when it opens. After a restriction the subscriber still gets change events (ids only) until the stream is renewed, at most 10 minutes | Re-check on delivery; goes with F15 |
-| D7 | 6.3 | The `hello` tick shows the hub's global event counter to every user: how much changes instance-wide, at 5 seconds resolution | A counter per stream |
-| D8 | 6.4 | Streams are capped per session (3), sessions per user are not. 58 sessions held 120 streams at small cost | A cap per user |
-| D9 | 3.6 | PostgreSQL messages of class 22 (bad input for a type) go to the client verbatim. They contained only the caller's own value and a type name | A fixed text |
-| D10 | 4.11 | A multipart field not named `file` is read to the end before the 400, at any size. Nothing reaches disk or memory | Stop at the first field that is not expected |
-| D11 | 4.3 | Documents are not validated by the server; the editor's schema and the CSP are the only layers. They held in every probe | A server-side check of each update against the schema |
-| D12 | 7.2 | The owner connection string is in the environment of the running service on the server (and in `deploy/compose.yaml`), so the process that serves requests holds the owner's password. It is used at start only | Run `facets migrate` as a separate step and remove the variable from the service |
-| D13 | 7.6 | `cargo audit` and `npm audit` find no vulnerability. Warnings: `smallstr` is unmaintained; the pinned `serde` 1.0.229 is yanked. The audits are not part of `scripts/verify.sh` | `cargo update -p serde`; add both audits to `verify.sh` (needs the network) |
-| D14 | 2.8 | `/account/password` accepts unlimited guesses of the current password (needs a session) | Count them in the login limiter |
+| # | Check | What is so | If changed | Decision |
+|---|---|---|---|---|
+| D1 | 1.2 | Every signed-in user reads `membership` (who is in which group), the whole column catalog (`column_def`, `column_choice`: names and options of tables they cannot read), and `schema_migration` | Row level security on the catalog through `facet_def.owner_object`; a policy on `membership` | Accept |
+| D2 | 1.7 | Existence oracles: `object_within`, `workflow_for`, `in_templates`; an insert into `read_marker`; `saved_view.source` and `container_workflow` show ids of unreadable objects. Ids are uuidv7, so they also carry the creation time | Revoke the helpers from the application role or make them check read | Change |
+| D3 | 1.12 | A writer who restricts a page they created to themselves keeps all rights after being removed from the space; the space's administrator cannot see or reclaim it, only the master. The plain case holds (test `a_creator_who_loses_write_loses_admin`) | The administrator of the enclosing space keeps the admin right on everything in it | Change |
+| D4 | 1.15 | "Duplicate" and "Save as template" of a restricted page produce a copy that takes the rights of where it lands: a duplicate in Home is writable by everyone, a template is readable by everyone. Only someone who can read the page can do it, and what the copier cannot read is left out | The copy of an object with its own access list gets the same list; or the dialog warns | Change, i.e. warn |
+| D5 | 2.7 | Password hashing has no concurrency cap: 100 parallel logins used about 1 GB, and unknown usernames are never limited | A semaphore around hashing | Change, use a semaphore |
+| D6 | 6.1 | A stream's rights are checked when it opens. After a restriction the subscriber still gets change events (ids only) until the stream is renewed, at most 10 minutes | Re-check on delivery; goes with F15 | Change, recheck |
+| D7 | 6.3 | The `hello` tick shows the hub's global event counter to every user: how much changes instance-wide, at 5 seconds resolution | A counter per stream | Accept |
+| D8 | 6.4 | Streams are capped per session (3), sessions per user are not. 58 sessions held 120 streams at small cost | A cap per user | Accept |
+| D9 | 3.6 | PostgreSQL messages of class 22 (bad input for a type) go to the client verbatim. They contained only the caller's own value and a type name | A fixed text | Accept |
+| D10 | 4.11 | A multipart field not named `file` is read to the end before the 400, at any size. Nothing reaches disk or memory | Stop at the first field that is not expected | Change |
+| D11 | 4.3 | Documents are not validated by the server; the editor's schema and the CSP are the only layers. They held in every probe | A server-side check of each update against the schema | Change |
+| D12 | 7.2 | The owner connection string is in the environment of the running service on the server (and in `deploy/compose.yaml`), so the process that serves requests holds the owner's password. It is used at start only | Run `facets migrate` as a separate step and remove the variable from the service | Change |
+| D13 | 7.6 | `cargo audit` and `npm audit` find no vulnerability. Warnings: `smallstr` is unmaintained; the pinned `serde` 1.0.229 is yanked. The audits are not part of `scripts/verify.sh` | `cargo update -p serde`; add both audits to `verify.sh` (needs the network) | Change, add both audits |
+| D14 | 2.8 | `/account/password` accepts unlimited guesses of the current password (needs a session) | Count them in the login limiter | Change |
 
 The four decisions the schema already made (section 1 of the checklist) were confirmed by
 probe and need the owner's "still agreed": a reader sees the ids of link targets they
