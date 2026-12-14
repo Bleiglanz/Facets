@@ -110,7 +110,7 @@ pub async fn update(
 pub async fn states(conn: &mut PgConnection, table: &Table) -> AppResult<Vec<Group>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "select name, category from workflow_state
-         where workflow_id = workflow_for($1, $2) order by position, id",
+         where workflow_id = workflow_in($1, $2) order by position, id",
     )
     .bind(table.facet_id)
     .bind(table.id)

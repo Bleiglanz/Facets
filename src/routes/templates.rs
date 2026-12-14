@@ -100,6 +100,7 @@ pub async fn use_template(
     if templates::get(&mut c, id).await?.is_none() {
         return Err(AppError::NotFound);
     }
+    nodes::must_read(&mut c, f.container).await?;
     let (made, facet) = templates::use_in(&mut c, id, f.container).await?;
     go(StatusCode::CREATED, made, node_url(&facet, made))
 }
@@ -118,7 +119,8 @@ pub async fn save_dialog(db: Db, Path(id): Path<Uuid>) -> AppResult<Markup> {
     if !node.can_write() {
         return Err(AppError::Forbidden);
     }
-    Ok(v::save_dialog(id, &node.facet, &node.title))
+    let restricted = crate::model::sharing::restricted_inside(&mut *db.conn().await?, id).await?;
+    Ok(v::save_dialog(id, &node.facet, &node.title, restricted))
 }
 
 #[derive(Deserialize)]
@@ -149,12 +151,22 @@ pub async fn update(db: Db, Path(id): Path<Uuid>, Form(f): Form<SaveForm>) -> Ap
     go(StatusCode::OK, id, format!("/templates/{id}"))
 }
 
-/// `POST /ui/nodes/{id}/duplicate`: a copy beside the original.
+#[derive(Deserialize)]
+pub struct Confirmed {
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// `POST /ui/nodes/{id}/duplicate`: a copy beside the original. When the original or
+/// something in it has an access list of its own, the copy would not have it: the answer
+/// is then a dialog that says so (200, for `#dialog-root`), and the copy is made by the
+/// same request with `?confirm=true`.
 pub async fn duplicate(
     State(st): State<AppState>,
     db: Db,
     user: CurrentUser,
     Path(id): Path<Uuid>,
+    Query(q): Query<Confirmed>,
 ) -> AppResult<Response> {
     db.fresh(&st.pool, user.id).await?;
     let mut c = db.conn().await?;
@@ -163,6 +175,16 @@ pub async fn duplicate(
         return Err(AppError::Rule(
             "Documents, tables and spaces can be duplicated".into(),
         ));
+    }
+    // The question is for a copy that can be made: who may not make it, or asks for the
+    // copy of a root space, gets the function's own answer below.
+    let node = nodes::get(&mut c, id).await?.ok_or(AppError::NotFound)?;
+    let possible = node.can_write() && node.container_id.is_some();
+    if possible && !q.confirm && crate::model::sharing::restricted_inside(&mut c, id).await? {
+        let mut h = HeaderMap::new();
+        h.insert("hx-retarget", HeaderValue::from_static("#dialog-root"));
+        h.insert("hx-reswap", HeaderValue::from_static("innerHTML"));
+        return Ok((h, v::duplicate_dialog(id, &node.title)).into_response());
     }
     let (made, facet) = templates::duplicate(&mut c, id).await?;
     go(StatusCode::CREATED, made, node_url(&facet, made))

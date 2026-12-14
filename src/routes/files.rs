@@ -52,60 +52,64 @@ impl files::Chunks for FieldChunks<'_, '_> {
 /// Streams the `file` field of the form to a temporary file while hashing and counting,
 /// stops at the size limit, and moves the result to its content address.
 async fn receive(cfg: &Config, form: &mut Multipart) -> AppResult<Stored> {
-    while let Some(mut field) = form.next_field().await.map_err(bad)? {
-        if field.name() != Some("file") {
-            continue;
-        }
-        let name = files::clean_name(field.file_name().unwrap_or("file"));
-        let claimed = field.content_type().map(str::to_string);
-        let tmp_dir = cfg.files_dir.join("tmp");
-        tokio::fs::create_dir_all(&tmp_dir).await.map_err(io)?;
-        let tmp = tmp_dir.join(Uuid::new_v4().simple().to_string());
-        let mut out = tokio::fs::File::create(&tmp).await.map_err(io)?;
-        // Everything that can go wrong from here on leaves no temporary file behind.
-        let result: AppResult<files::Received> = async {
-            let got = files::receive(&mut FieldChunks(&mut field), &mut out, cfg.max_upload_bytes)
-                .await?;
-            out.sync_all().await.map_err(io)?;
-            Ok(got)
-        }
-        .await;
-        drop(out);
-        let got = match result {
-            Ok(got) => got,
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(e);
-            }
-        };
-        let Some(dest) = files::path_for(&cfg.files_dir, &got.sha256) else {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(AppError::Internal(anyhow::anyhow!("not a hash")));
-        };
-        let moved: std::io::Result<()> = async {
-            if tokio::fs::try_exists(&dest).await? {
-                // Identical content is stored once.
-                tokio::fs::remove_file(&tmp).await
-            } else {
-                if let Some(dir) = dest.parent() {
-                    tokio::fs::create_dir_all(dir).await?;
-                }
-                tokio::fs::rename(&tmp, &dest).await
-            }
-        }
-        .await;
-        if let Err(e) = moved {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(io(e));
-        }
-        return Ok(Stored {
-            name,
-            media_type: files::stored_type(files::detect(&got.head), claimed.as_deref()),
-            size: got.size as i64,
-            sha256: got.sha256,
-        });
+    let Some(mut field) = form.next_field().await.map_err(bad)? else {
+        return Err(AppError::BadRequest("the form has no file".into()));
+    };
+    // The form has one field. Another one is not read to its end first: its size is
+    // the sender's choice.
+    if field.name() != Some("file") {
+        return Err(AppError::BadRequest(
+            "the form has a field that is not the file".into(),
+        ));
     }
-    Err(AppError::BadRequest("the form has no file".into()))
+    let name = files::clean_name(field.file_name().unwrap_or("file"));
+    let claimed = field.content_type().map(str::to_string);
+    let tmp_dir = cfg.files_dir.join("tmp");
+    tokio::fs::create_dir_all(&tmp_dir).await.map_err(io)?;
+    let tmp = tmp_dir.join(Uuid::new_v4().simple().to_string());
+    let mut out = tokio::fs::File::create(&tmp).await.map_err(io)?;
+    // Everything that can go wrong from here on leaves no temporary file behind.
+    let result: AppResult<files::Received> = async {
+        let got =
+            files::receive(&mut FieldChunks(&mut field), &mut out, cfg.max_upload_bytes).await?;
+        out.sync_all().await.map_err(io)?;
+        Ok(got)
+    }
+    .await;
+    drop(out);
+    let got = match result {
+        Ok(got) => got,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(e);
+        }
+    };
+    let Some(dest) = files::path_for(&cfg.files_dir, &got.sha256) else {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(AppError::Internal(anyhow::anyhow!("not a hash")));
+    };
+    let moved: std::io::Result<()> = async {
+        if tokio::fs::try_exists(&dest).await? {
+            // Identical content is stored once.
+            tokio::fs::remove_file(&tmp).await
+        } else {
+            if let Some(dir) = dest.parent() {
+                tokio::fs::create_dir_all(dir).await?;
+            }
+            tokio::fs::rename(&tmp, &dest).await
+        }
+    }
+    .await;
+    if let Err(e) = moved {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(io(e));
+    }
+    Ok(Stored {
+        name,
+        media_type: files::stored_type(files::detect(&got.head), claimed.as_deref()),
+        size: got.size as i64,
+        sha256: got.sha256,
+    })
 }
 
 /// `POST /ui/files/{container}` (multipart, field `file`): attaches a file to an object.

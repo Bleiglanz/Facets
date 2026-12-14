@@ -134,3 +134,53 @@ fn the_clock_of_the_machine_is_used_when_none_is_given() {
     assert_eq!(l.len(), 1);
     assert_eq!((MAX_FAILURES, WINDOW), (5, MIN * 15));
 }
+
+#[test]
+fn an_attempt_is_counted_when_it_is_allowed_and_refused_at_the_limit() {
+    let l = LoginLimiter::default();
+    let t0 = Instant::now();
+    let a = ip("203.0.113.7");
+    for i in 0..MAX_FAILURES {
+        assert_eq!(
+            l.attempt_at("Ada", a, t0 + Duration::from_secs(i as u64)),
+            Ok(())
+        );
+    }
+    // The next one is refused and not counted; the name is the same in any case.
+    let wait = l
+        .attempt_at("ada", a, t0 + Duration::from_secs(10))
+        .unwrap_err();
+    assert_eq!(wait, WINDOW - Duration::from_secs(10));
+    assert_eq!(
+        l.attempt_at("ada", a, t0 + Duration::from_secs(20))
+            .unwrap_err(),
+        WINDOW - Duration::from_secs(20)
+    );
+    // Another address and another name have their own count.
+    assert_eq!(l.attempt_at("ada", ip("203.0.113.8"), t0), Ok(()));
+    assert_eq!(l.attempt_at("bob", a, t0), Ok(()));
+    // When the first attempt leaves the window, one more is allowed.
+    assert_eq!(l.attempt_at("ada", a, t0 + WINDOW), Ok(()));
+    assert!(l.attempt_at("ada", a, t0 + WINDOW).is_err());
+    // A success forgets the attempts.
+    l.clear("ADA", a);
+    assert_eq!(l.attempt_at("ada", a, t0 + WINDOW), Ok(()));
+}
+
+#[test]
+fn attempts_at_the_same_moment_cannot_all_pass() {
+    let l = std::sync::Arc::new(LoginLimiter::default());
+    let a = ip("203.0.113.7");
+    let threads: Vec<_> = (0..40)
+        .map(|_| {
+            let l = l.clone();
+            std::thread::spawn(move || l.attempt("ada", a).is_ok())
+        })
+        .collect();
+    let passed = threads
+        .into_iter()
+        .map(|t| t.join().unwrap())
+        .filter(|ok| *ok)
+        .count();
+    assert_eq!(passed, MAX_FAILURES);
+}

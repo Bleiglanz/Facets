@@ -307,3 +307,92 @@ async fn an_interrupted_listening_connection_tells_every_stream_to_refetch() {
         ("message", doc)
     );
 }
+
+/// The changes (not the ticks) a stream receives within `wait`.
+async fn changes(s: &mut Sse, wait: Duration) -> Vec<Ev> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut out = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+        match s.next(left).await {
+            Some(ev) if ev.event == "message" => out.push(ev),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    out
+}
+
+/// Security review, finding F15 and decision D6: what a stream sends is decided by what
+/// its reader may read when the event is sent. A space's stream does not name the pages
+/// in it that the reader cannot see, live or when catching up, and a space that is taken
+/// away stops sending.
+#[tokio::test]
+async fn a_stream_sends_only_what_its_reader_may_read_now() {
+    let app = TestApp::start().await;
+    let olga_id = app.create_user("olga", "olga-password-1").await;
+    app.create_user("rita", "rita-password-1").await;
+    let olga = app.login("olga", "olga-password-1").await;
+    let rita = app.login("rita", "rita-password-1").await;
+    let home = home(&app).await;
+    let open = new_doc(&app, &olga, home).await;
+    let hidden = new_doc(&app, &olga, home).await;
+    app.restrict(olga_id, hidden).await;
+    // Longer than a stream remembers what it read about an object.
+    let forget = facets::routes::events::SIGHT_TTL + Duration::from_millis(300);
+    tokio::time::sleep(forget).await;
+
+    let mut s = Sse::open(&app, &rita, &[home], None, None).await;
+    let start = s.hello().await;
+    rename(&app, &olga, hidden, "Secret plans").await;
+    rename(&app, &olga, open, "For everyone").await;
+    let got = changes(&mut s, Duration::from_millis(1500)).await;
+    // The hidden page's change says only that something in the space changed.
+    assert_eq!(
+        got.iter().map(object_of).collect::<Vec<_>>(),
+        [home, open],
+        "the stream of a space names a page its reader cannot see"
+    );
+    assert!(got.iter().all(|e| !e.data.contains(&hidden.to_string())));
+
+    // Catching up is no way around it.
+    drop(s);
+    rename(&app, &olga, hidden, "Secret plans, revised").await;
+    rename(&app, &olga, open, "For everyone, revised").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut s = Sse::open(&app, &rita, &[home], Some(&start), None).await;
+    let missed = s.until_hello().await;
+    assert!(!missed.is_empty());
+    assert!(
+        missed.iter().all(|e| !e.data.contains(&hidden.to_string()))
+            && missed.iter().any(|e| object_of(e) == open),
+        "the replay names a page its reader cannot see: {missed:?}"
+    );
+
+    // A page that is taken away from a reader who watches it: one last event that names
+    // it, so that the reader's page asks and learns it is gone, and then nothing.
+    let mut on_page = Sse::open(&app, &rita, &[open], None, None).await;
+    on_page.hello().await;
+    tokio::time::sleep(forget).await;
+    app.restrict(olga_id, open).await;
+    rename(&app, &olga, open, "Not for everyone").await;
+    rename(&app, &olga, open, "Not for everyone at all").await;
+    let got = changes(&mut on_page, Duration::from_millis(1500)).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(object_of(&got[0]), open);
+    assert!(got[0].data.contains("\"container\":null"), "{got:?}");
+    // The space's stream goes on, without that page.
+    rename(&app, &olga, open, "Still not").await;
+    let other = new_doc(&app, &olga, home).await;
+    let got = changes(&mut s, Duration::from_millis(1500)).await;
+    assert!(got.iter().any(|e| object_of(e) == other), "{got:?}");
+    assert!(got.iter().all(|e| object_of(e) != open), "{got:?}");
+    tokio::time::sleep(forget).await;
+    rename(&app, &olga, open, "Long gone").await;
+    let got = changes(&mut s, Duration::from_millis(1500)).await;
+    assert_eq!(
+        got.iter().map(object_of).collect::<Vec<_>>(),
+        [home],
+        "{got:?}"
+    );
+    app.stop().await;
+}

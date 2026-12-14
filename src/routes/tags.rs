@@ -80,7 +80,9 @@ pub struct CreateBody {
 
 /// `POST /ui/tags`: a new tag in a space, or the one of that name that is there.
 pub async fn create(db: Db, Json(b): Json<CreateBody>) -> AppResult<Response> {
-    let tag = tags::create(&mut *db.conn().await?, b.space, &b.name, b.color.as_deref()).await?;
+    let mut c = db.conn().await?;
+    nodes::must_read(&mut c, b.space).await?;
+    let tag = tags::create(&mut c, b.space, &b.name, b.color.as_deref()).await?;
     Ok(Json(tag).into_response())
 }
 

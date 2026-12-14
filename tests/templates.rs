@@ -302,7 +302,14 @@ async fn a_document_is_duplicated_with_its_text_and_pages_and_is_independent() {
         w.ada_id,
         &[
             (
-                "update document set title = 'Plan B', body = 'Changed.' where object_id = $1",
+                "update document set title = 'Plan B' where object_id = $1",
+                &[doc],
+            ),
+            // The text changes only through its function.
+            (
+                "select richtext_save($1, (select id from column_def
+                                            where facet_id = facet('document') and pg_name = 'body'),
+                                      '\\x00'::bytea, 'Changed.')",
                 &[doc],
             ),
             ("select object_delete($1)", &[doc]),
@@ -323,8 +330,12 @@ async fn a_document_is_duplicated_with_its_text_and_pages_and_is_independent() {
     )
     .await;
     assert_eq!(duplicate(&w, &w.ada, ticket).await.0, 422);
+    // The team's space has its own access list, which a copy does not take along: the
+    // first answer is the question, the confirmed request makes the copy.
+    assert_eq!(duplicate(&w, &w.ada, w.team).await.0, 200);
+    let confirmed = format!("/ui/nodes/{}/duplicate?confirm=true", w.team);
     assert_eq!(
-        duplicate(&w, &w.ada, w.team).await.0,
+        post(&w, &w.ada, &confirmed, &[]).await.0,
         201,
         "a space inside Home"
     );
@@ -620,8 +631,13 @@ async fn a_space_is_copied_with_relations_between_its_tables_pointing_to_the_cop
         one::<bool>(
             app,
             w.ada_id,
-            "select not exists (select 1 from object o where object_within(o.id, $1)
-                                and o.acl_id <> (select acl_id from object where id = $1))",
+            "with recursive sub as (
+               select $1::uuid as id
+               union all
+               select c.id from object c join sub on c.container_id = sub.id)
+             select not exists (select 1 from object o
+                                where o.id in (select id from sub)
+                                  and o.acl_id <> (select acl_id from object where id = $1))",
             &[copy]
         )
         .await

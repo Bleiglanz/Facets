@@ -885,6 +885,12 @@ pub(crate) fn new_row_values(table: &Table, values: &Map<String, Value>) -> AppR
     let mut relations = Vec::new();
     for (key, v) in values {
         let c = column_of(table, key)?;
+        // As in `update_sql`: rich text is written by the editor, through richtext_save.
+        if c.kind == "richtext" {
+            return Err(AppError::BadRequest(
+                "rich text is edited in its editor".into(),
+            ));
+        }
         if c.is_list() {
             let ids = checked_targets(c, v)?;
             if !ids.is_empty() {
@@ -907,11 +913,24 @@ pub(crate) fn new_row_values(table: &Table, values: &Map<String, Value>) -> AppR
     Ok((by_name, relations))
 }
 
-/// The filters of a grid request: a JSON array of `{col, op, value, value2}`.
+/// The most filters one request may carry: as many as a saved view may have.
+pub const MAX_FILTERS: usize = 50;
+
+/// The filters of a grid request: a JSON array of `{col, op, value, value2}`, at most
+/// [`MAX_FILTERS`] of them. Every filter is a condition in the query, and conditions on
+/// relations are subqueries: without a limit, one request costs what its sender likes.
 pub fn parse_filters(raw: Option<&str>) -> AppResult<Vec<Filter>> {
     match raw.filter(|f| !f.trim().is_empty()) {
-        Some(f) => serde_json::from_str(f)
-            .map_err(|e| AppError::BadRequest(format!("invalid filters: {e}"))),
+        Some(f) => {
+            let filters: Vec<Filter> = serde_json::from_str(f)
+                .map_err(|e| AppError::BadRequest(format!("invalid filters: {e}")))?;
+            if filters.len() > MAX_FILTERS {
+                return Err(AppError::BadRequest(format!(
+                    "too many filters: at most {MAX_FILTERS}"
+                )));
+            }
+            Ok(filters)
+        }
         None => Ok(Vec::new()),
     }
 }

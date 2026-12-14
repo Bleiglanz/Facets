@@ -786,19 +786,20 @@ async fn an_object_is_made_from_another_for_each_supported_pair() {
         422
     );
 
-    // Rights on both ends: read on the source, write on the place.
+    // Rights on both ends: read on the source, write on the place. What cannot be seen
+    // is not found.
     let private = create_node(&app, &ada, home, "space").await;
     app.restrict(ada_id, private).await;
     assert_eq!(
         derive(&app, &bob, spec, "ticket", private).await.0,
-        403,
-        "no write on the place"
+        404,
+        "a place that cannot be seen"
     );
     app.restrict(ada_id, spec).await;
     assert_eq!(
         derive(&app, &bob, spec, "ticket", home).await.0,
-        403,
-        "no read on the source"
+        404,
+        "a source that cannot be seen"
     );
     assert_eq!(
         get_text(&app, &bob, &format!("/ui/derive/{spec}?to=ticket"))

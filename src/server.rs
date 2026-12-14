@@ -58,6 +58,19 @@ impl AppState {
         for session in &ended {
             self.live.close_session(session);
         }
+        // Sessions that were ended from outside this process (`facets set-password`):
+        // their connections are still open here.
+        let open = self.live.sessions_with_connections();
+        if !open.is_empty() {
+            let alive: Vec<Vec<u8>> =
+                sqlx::query_scalar("select token_hash from session where token_hash = any($1)")
+                    .bind(&open)
+                    .fetch_all(&self.pool)
+                    .await?;
+            for session in open.iter().filter(|s| !alive.contains(s)) {
+                self.live.close_session(session);
+            }
+        }
         Ok(ended.len())
     }
 
@@ -99,10 +112,16 @@ impl AppState {
                     _ = tick.tick() => {}
                     _ = st.shutdown.wait() => break,
                 }
-                if let Err(e) = sqlx::query("select partitions_ensure(3)")
-                    .execute(&st.pool)
-                    .await
-                {
+                // As the master: nobody else makes partitions.
+                let made = async {
+                    let mut tx = crate::db::begin_as(&st.pool, crate::auth::SYSTEM).await?;
+                    let made = sqlx::query("select partitions_ensure(3)")
+                        .execute(&mut *tx)
+                        .await
+                        .map(|_| ());
+                    crate::db::finish(tx, made).await
+                };
+                if let Err(e) = made.await {
                     tracing::warn!(error = %e, "partitions_ensure failed");
                 }
             }
@@ -173,6 +192,7 @@ pub fn router(state: AppState) -> Router {
         .route("/inbox/{id}", get(routes::inbox::open))
         .route("/ui/inbox", get(routes::inbox::list))
         .route("/ui/inbox/read-all", post(routes::inbox::read_all))
+        .route("/ui/inbox/{id}/read", post(routes::inbox::read))
         .route(
             "/ui/derive/{id}",
             get(routes::derive::dialog).post(routes::derive::make),

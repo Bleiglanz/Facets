@@ -229,7 +229,41 @@ pub fn template_page(frame: Frame<'_>, t: &Template, outlines: &Outlines) -> Mar
 }
 
 /// `GET /ui/templates/save/{id}`
-pub fn save_dialog(source: Uuid, facet: &str, title: &str) -> Markup {
+/// What a copy does to access, said where the original had rules of its own.
+fn access_warning(text: &str) -> Markup {
+    html! {
+        p class="dialog__warning" role="note" { (icon("triangle-alert")) span { (text) } }
+    }
+}
+
+/// The question before a duplicate of something with an access list of its own.
+pub fn duplicate_dialog(source: Uuid, title: &str) -> Markup {
+    html! {
+        dialog class="dialog" data-dialog data-duplicate-confirm aria-labelledby="duplicate-title" {
+            form class="dialog__form" hx-post={"/ui/nodes/" (source) "/duplicate?confirm=true"} hx-swap="none"
+                hx-disabled-elt="find button[type=submit]" {
+                div class="dialog__header" {
+                    h2 class="dialog__title" id="duplicate-title" { "Duplicate without its access rules?" }
+                    button type="button" class="icon-btn" data-close aria-label="Close" { (icon("x")) }
+                }
+                div class="dialog__body stack" {
+                    (access_warning(&format!(
+                        "“{}” or something in it has its own access list. Access lists are not \
+                         copied: the copy can be seen and changed by everyone who has access to \
+                         the place it is created in.",
+                        crate::views::text::display_title(title)
+                    )))
+                }
+                div class="dialog__footer" {
+                    button type="button" class="btn btn--secondary" data-close autofocus { "Cancel" }
+                    button type="submit" class="btn btn--primary" { "Duplicate" }
+                }
+            }
+        }
+    }
+}
+
+pub fn save_dialog(source: Uuid, facet: &str, title: &str, restricted: bool) -> Markup {
     let what = match facet {
         "datatable" => "The table’s columns, options and views are copied; its rows are not.",
         "space" => {
@@ -248,6 +282,13 @@ pub fn save_dialog(source: Uuid, facet: &str, title: &str) -> Markup {
                 div class="dialog__body stack" {
                     p class="dialog__hint faint" {
                         (what) " Everyone in the workspace can see and use the template."
+                    }
+                    @if restricted {
+                        (access_warning(
+                            "This has its own access list, or something in it has. Access lists \
+                             are not copied: everyone in the workspace can read what the template \
+                             contains."
+                        ))
                     }
                     div class="field" {
                         label class="label" for="template-save-name" { "Name" }

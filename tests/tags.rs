@@ -354,8 +354,8 @@ async fn rights_decide_who_tags_and_a_hidden_tag_stays_hidden_and_survives() {
     let (_, html) = get_text(app, &w.cy, &format!("/d/{}", w.doc)).await;
     assert_eq!(chips(&html), ["urgent"]);
     assert!(!html.contains("data-tag-edit"));
-    // Nor does a writer of another space create one here.
-    assert_eq!(new_tag(&w, &w.bob, w.hidden, "mine", "red").await.0, 403);
+    // Nor does a writer of another space create one here: the space is not there for him.
+    assert_eq!(new_tag(&w, &w.bob, w.hidden, "mine", "red").await.0, 404);
 
     // The tag of a space bob cannot read is not there for him: not on the object, not
     // among the options, not as a page, and not to be added by its id.

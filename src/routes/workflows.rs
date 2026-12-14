@@ -157,6 +157,10 @@ pub async fn set_override(
     Path(space): Path<Uuid>,
     Form(f): Form<Assign>,
 ) -> AppResult<Markup> {
-    workflows::set_override(&mut *db.conn().await?, space, f.facet, f.workflow()?).await?;
+    {
+        let mut c = db.conn().await?;
+        crate::model::nodes::must_read(&mut c, space).await?;
+        workflows::set_override(&mut c, space, f.facet, f.workflow()?).await?;
+    }
     dialog_for(&db, space, true).await
 }

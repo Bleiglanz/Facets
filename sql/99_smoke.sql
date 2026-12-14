@@ -30,13 +30,18 @@ do $$
 declare
   priv uuid;
   bob  uuid;
+  outer_space uuid;
 begin
   bob  := principal_create('user', 'bob');
-  priv := space_create('Private', (select home from ctx));
+  -- Not inside Home: whoever administers a space keeps that right on everything in it
+  -- (07_security.sql), and alice administers Home.
+  outer_space := space_create('Outer');
+  perform acl_grant(outer_space, everyone_principal(), 1);
+  priv := space_create('Private', outer_space);
   perform acl_override(priv);
   perform acl_set_inherits(priv, false);   -- keeps the caller (system) as admin
   perform document_create(priv, 'Secret plan', 'Not for everyone.');
-  create temp table ctx2 as select priv, bob;
+  create temp table ctx2 as select priv, bob, outer_space;
   grant select on ctx2 to app_user;
 end $$;
 
@@ -63,7 +68,8 @@ begin
   assert n = 2, 'admin must see both contacts';
 
   -- 3. The invisible-rows marker is on for Home and off for a table without hidden parts.
-  assert scope_incomplete((select home from ctx)), 'marker must be on for Home';
+  assert scope_incomplete((select outer_space from ctx2)), 'marker must be on for the space around Private';
+  assert not scope_incomplete((select home from ctx)), 'marker must be off for Home';
   assert not scope_incomplete((select contacts from ctx)), 'marker must be off for Contacts';
 
   -- 4. Relation columns produce edges; backlinks are a lookup on dst.
@@ -85,7 +91,15 @@ begin
   update document set title = 'Welcome!' where object_id = (select doc from ctx);
   assert exists (select 1 from op where object_id = (select doc from ctx) and kind = 'set'),
     'title change not logged';
-  update document set body = body || ' Edited.' where object_id = (select doc from ctx);
+  -- Rich text is the exception: it changes only through richtext_save (07_security.sql).
+  begin
+    update document set body = body || ' Edited.' where object_id = (select doc from ctx);
+    assert false, 'a direct write of rich text was accepted';
+  exception when raise_exception then null;
+  end;
+  perform richtext_save((select doc from ctx),
+    (select c.id from column_def c where c.facet_id = facet('document') and c.pg_name = 'body'),
+    '\x00'::bytea, 'Edited.');
   assert exists (select 1 from op where object_id = (select doc from ctx)
                  and kind = 'text_version' and new is null), 'rich text must log a version mark only';
 
@@ -437,7 +451,7 @@ begin
   perform acl_grant(team, pg_temp.g('erin'),  7);
   perform group_set_member(g, pg_temp.g('carol'), true);
   perform group_set_member(g, pg_temp.g('dave'),  true);
-  -- A document only the master can read.
+  -- A document only the master and alice, who administers Home around it, can read.
   perform pg_temp.put('vault', space_create('Vault', (select home from ctx)));
   perform acl_override(pg_temp.g('vault'));
   perform acl_set_inherits(pg_temp.g('vault'), false);
@@ -618,7 +632,8 @@ do $$ begin
   begin
     perform object_delete(pg_temp.g('m1'));
     assert false, 'object_delete on a message was accepted';
-  exception when raise_exception then null;
+  -- Refused as a message for whoever can write here, as not permitted for the others.
+  exception when raise_exception or insufficient_privilege then null;
   end;
 end $$;
 
@@ -795,7 +810,7 @@ begin
   begin
     perform ticket_create(pg_temp.g('teamdoc'), 'In a document');
     assert false, 'a ticket outside a space was accepted';
-  exception when raise_exception then null;
+  exception when raise_exception or insufficient_privilege then null;
   end;
   begin
     perform ticket_create(pg_temp.g('team'), 'Without write');
@@ -1682,8 +1697,8 @@ select set_config('app.principal', system_principal()::text, true);
 do $$
 declare
   home uuid := (select home from ctx);
-  cs   uuid := space_create('Copy source', home);
-  ro   uuid := space_create('Copy read-only', home);
+  cs   uuid := space_create('Copy source');
+  ro   uuid := space_create('Copy read-only');
 begin
   perform acl_override(cs);
   perform acl_set_inherits(cs, false);
@@ -1798,7 +1813,11 @@ begin
     'the configuration of the copied view: ' || cfg;
   -- The copy inherits from its new container and starts in the initial state.
   assert not exists (select 1 from object o
-                     where object_within(o.id, cp)
+                     where o.id in (with recursive sub as (
+                                      select cp as id
+                                      union all
+                                      select c.id from object c join sub on c.container_id = sub.id)
+                                    select id from sub)
                        and o.acl_id <> (select acl_id from object where id = cp)),
          'no permissions are copied';
 
@@ -1888,5 +1907,372 @@ begin
 end $$;
 
 reset role;
+
+-- ---------------------------------------------------------------------------
+-- 07_security.sql: the fixes of the security review
+-- ---------------------------------------------------------------------------
+-- olga administers a root space, walter writes in it, rita reads it. walter also writes
+-- in a second root space.
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  olga   uuid := principal_create('user', 'sec_olga');
+  walter uuid := principal_create('user', 'sec_walter');
+  rita   uuid := principal_create('user', 'sec_rita');
+  team   uuid := space_create('Sec team');
+  other  uuid := space_create('Sec other');
+begin
+  perform acl_grant(team, olga, 15);
+  perform acl_grant(team, walter, 7);
+  perform acl_grant(team, rita, 1);
+  perform acl_grant(other, walter, 7);
+  perform pg_temp.put('x_olga', olga);
+  perform pg_temp.put('x_walter', walter);
+  perform pg_temp.put('x_rita', rita);
+  perform pg_temp.put('x_team', team);
+  perform pg_temp.put('x_other', other);
+  perform pg_temp.put('x_page', document_create(team, 'A page of the team'));
+  perform pg_temp.put('x_sub', space_create('Sec sub', team));
+end $$;
+
+set local role app_user;
+
+-- 60. (D3) A space that its creator restricts to themselves stays with the administrators
+-- of the space around it; everyone else loses it.
+select set_config('app.principal', pg_temp.g('x_walter')::text, true);
+do $$
+declare
+  nest uuid := space_create('Sec nest', pg_temp.g('x_team'));
+begin
+  perform acl_override(nest);
+  perform acl_set_inherits(nest, false);
+  perform pg_temp.put('x_nest', nest);
+  perform pg_temp.put('x_mine', document_create(nest, 'Sec mine'));
+  perform container_workflow_set(nest, facet('document'),
+            (select id from workflow where name = 'ticket'));
+end $$;
+select set_config('app.principal', pg_temp.g('x_rita')::text, true);
+do $$ begin
+  assert my_rights(pg_temp.g('x_nest')) = 0, 'a reader of the space must lose the restricted part';
+  assert not exists (select 1 from document where title = 'Sec mine'), 'the restricted page leaked';
+end $$;
+select set_config('app.principal', pg_temp.g('x_olga')::text, true);
+do $$ begin
+  assert my_rights(pg_temp.g('x_nest')) = 15, 'the administrator of the space keeps the restricted part';
+  assert exists (select 1 from document where title = 'Sec mine'), 'the administrator must see the page';
+  perform acl_grant(pg_temp.g('x_nest'), pg_temp.g('x_walter'), 1);   -- and can take it back
+end $$;
+select set_config('app.principal', pg_temp.g('x_walter')::text, true);
+do $$ begin
+  assert my_rights(pg_temp.g('x_nest')) = 1, 'the administrator lowered the creator''s rights';
+end $$;
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+select acl_grant(pg_temp.g('x_nest'), pg_temp.g('x_walter'), 15);
+set local role app_user;
+
+-- 61. (F2) A move that changes the permissions of the object needs the admin right on it.
+select set_config('app.principal', pg_temp.g('x_walter')::text, true);
+do $$
+declare
+  own uuid;
+begin
+  begin
+    perform object_move(pg_temp.g('x_page'), pg_temp.g('x_nest'));
+    assert false, 'a writer took a page away by moving it into their restricted space';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform object_move(pg_temp.g('x_page'), pg_temp.g('x_other'));
+    assert false, 'a writer moved a page of others under other permissions';
+  exception when insufficient_privilege then null;
+  end;
+  -- Within the same permissions write is enough, there and back.
+  perform object_move(pg_temp.g('x_page'), pg_temp.g('x_sub'));
+  perform object_move(pg_temp.g('x_page'), pg_temp.g('x_team'));
+  -- What they created they may take along (owner rule).
+  own := document_create(pg_temp.g('x_team'), 'Sec own');
+  perform object_move(own, pg_temp.g('x_other'));
+  assert (select acl_id from object where id = own)
+       = (select acl_id from object where id = pg_temp.g('x_other')), 'the moved page follows its new place';
+end $$;
+select set_config('app.principal', pg_temp.g('x_olga')::text, true);
+select object_move(pg_temp.g('x_page'), pg_temp.g('x_nest'));   -- the administrator may
+select object_move(pg_temp.g('x_page'), pg_temp.g('x_team'));
+
+-- 62. (F13) The built-in spaces cannot be deleted, by a user or by the master.
+select set_config('app.principal', pg_temp.g('alice')::text, true);
+do $$ begin
+  begin
+    perform object_delete(pg_temp.g('home'));
+    assert false, 'Home was deleted by a user';
+  exception when raise_exception then null;
+  end;
+end $$;
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  r record;
+begin
+  for r in select name, object_id from core_ref loop
+    begin
+      perform object_delete(r.object_id);
+      assert false, 'the master deleted the built-in space ' || r.name;
+    exception when raise_exception then null;
+    end;
+  end loop;
+end $$;
+set local role app_user;
+
+-- 63. (F6) The log entries of permission changes are read with the admin right.
+select set_config('app.principal', pg_temp.g('x_rita')::text, true);
+do $$ begin
+  assert exists (select 1 from op where object_id = pg_temp.g('x_page')), 'a reader reads the log of a page';
+  assert not exists (select 1 from op where kind = 'acl'), 'a reader read the history of rights';
+end $$;
+select set_config('app.principal', pg_temp.g('x_olga')::text, true);
+do $$ begin
+  assert (select count(*) from op where object_id = pg_temp.g('x_team') and kind = 'acl') = 3,
+    'the administrator reads the history of rights';
+end $$;
+
+-- 64. (F18) Rights first: unknown, unreadable and unsuitable objects are refused alike.
+select set_config('app.principal', pg_temp.g('x_rita')::text, true);
+do $$
+declare
+  v_id uuid;
+  v_n  int := 0;
+begin
+  foreach v_id in array array[uuidv7(), pg_temp.g('x_mine'), pg_temp.g('x_nest')] loop
+    begin perform acl_override(v_id);                    assert false; exception when insufficient_privilege then v_n := v_n + 1; end;
+    begin perform object_move(v_id, pg_temp.g('x_team')); assert false; exception when insufficient_privilege then v_n := v_n + 1; end;
+    begin perform object_delete(v_id);                   assert false; exception when insufficient_privilege then v_n := v_n + 1; end;
+    begin perform object_set_state(v_id, 'no state');    assert false; exception when insufficient_privilege then v_n := v_n + 1; end;
+    begin perform channel_create(v_id, 'c');             assert false; exception when insufficient_privilege then v_n := v_n + 1; end;
+    begin perform ticket_create(v_id, 't');              assert false; exception when insufficient_privilege then v_n := v_n + 1; end;
+    begin perform tag_create(v_id, 'tag');               assert false; exception when insufficient_privilege then v_n := v_n + 1; end;
+    begin perform row_create(v_id, '{"No": 1}');         assert false; exception when insufficient_privilege then v_n := v_n + 1; end;
+  end loop;
+  assert v_n = 24, 'every call must be refused as not permitted';
+  begin
+    perform partitions_ensure(1);
+    assert false, 'a user made partitions';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+select set_config('app.principal', '', true);
+do $$ begin
+  begin
+    perform acl_override(pg_temp.g('x_nest'));
+    assert false, 'acl_override answered without a principal';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+select set_config('app.principal', system_principal()::text, true);
+do $$ begin
+  begin
+    perform partitions_ensure(25);
+    assert false, 'partitions for more than two years';
+  exception when raise_exception then null;
+  end;
+end $$;
+set local role app_user;
+
+-- 65. (F19) Rich text changes only through richtext_save: documents and user tables.
+select set_config('app.principal', pg_temp.g('x_walter')::text, true);
+do $$
+declare
+  t   uuid := datatable_create(pg_temp.g('x_nest'), 'Sec notes');
+  f   int  := (select row_facet from datatable where object_id = t);
+  tn  text := (select pg_table from facet_def where id = f);
+  c_t int  := datatable_add_column(t, 'Name', 'text');
+  c_r int  := datatable_add_column(t, 'Notes', 'richtext');
+  r   uuid := row_create(t, '{"Name": "one"}');
+begin
+  perform pg_temp.put('x_table', t);
+  begin
+    update document set body = 'direct' where object_id = pg_temp.g('x_mine');
+    assert false, 'the body of a document was written directly';
+  exception when raise_exception then null;
+  end;
+  update document set title = 'Sec mine' where object_id = pg_temp.g('x_mine');   -- other columns are free
+  begin
+    execute format('update %I set %I = $1 where object_id = $2', tn, 'c_' || c_r) using 'direct', r;
+    assert false, 'the rich text of a row was written directly';
+  exception when raise_exception then null;
+  end;
+  execute format('update %I set %I = $1 where object_id = $2', tn, 'c_' || c_t) using 'two', r;
+  perform richtext_save(r, c_r, '\x00'::bytea, 'through the function');
+  -- A view of this table, kept in the team space (check 66).
+  perform pg_temp.put('x_view', view_create(pg_temp.g('x_team'), 'Sec view', t, f, 'grid', '{}'));
+end $$;
+
+-- 66. (D2) No answer about what the caller cannot read.
+do $$ begin
+  assert workflow_in(facet('document'), pg_temp.g('x_nest')) = (select id from workflow where name = 'ticket'),
+    'who reads the space gets its workflow';
+  assert (select count(*) from container_workflow where container_id = pg_temp.g('x_nest')) = 1;
+  assert (select count(*) from saved_view where object_id = pg_temp.g('x_view')) = 1;
+  insert into read_marker (principal_id, container_id, last_read_at)
+    values (pg_temp.g('x_walter'), pg_temp.g('x_nest'), now());
+end $$;
+select set_config('app.principal', pg_temp.g('x_rita')::text, true);
+do $$ begin
+  begin
+    perform object_within(pg_temp.g('x_mine'), pg_temp.g('x_nest'));
+    assert false, 'object_within is callable by the application role';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform workflow_for(facet('document'), pg_temp.g('x_nest'));
+    assert false, 'workflow_for is callable by the application role';
+  exception when insufficient_privilege then null;
+  end;
+  assert workflow_in(facet('document'), pg_temp.g('x_nest'))
+       = (select workflow_id from facet_def where name = 'document'), 'an unreadable space answers like none';
+  assert workflow_in(facet('document'), uuidv7())
+       = (select workflow_id from facet_def where name = 'document');
+  assert not in_templates(pg_temp.g('x_mine')) and not in_templates(uuidv7());
+  assert (select count(*) from container_workflow where container_id = pg_temp.g('x_nest')) = 0,
+    'the overrides of an unreadable space leaked';
+  assert exists (select 1 from object where id = pg_temp.g('x_view')), 'the view object is in a readable space';
+  assert (select count(*) from saved_view where object_id = pg_temp.g('x_view')) = 0,
+    'a view named a source its reader cannot read';
+  begin
+    insert into read_marker (principal_id, container_id, last_read_at)
+      values (pg_temp.g('x_rita'), pg_temp.g('x_nest'), now());
+    assert false, 'a read marker on an unreadable object was accepted';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    insert into read_marker (principal_id, container_id, last_read_at)
+      values (pg_temp.g('x_rita'), uuidv7(), now());
+    assert false, 'a read marker on nothing was accepted';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+
+reset role;
+
+-- 67. (F3) The body of a message names people; a linked object is only said to be one.
+select set_config('app.principal', system_principal()::text, true);
+do $$
+declare
+  v_content jsonb := jsonb_build_object('type', 'doc', 'content', jsonb_build_array(
+    jsonb_build_object('type', 'paragraph', 'content', jsonb_build_array(
+      jsonb_build_object('type', 'text', 'text', 'see '),
+      jsonb_build_object('type', 'mention', 'attrs', jsonb_build_object('id', pg_temp.g('x_mine'))),
+      jsonb_build_object('type', 'hardBreak'),
+      jsonb_build_object('type', 'mention', 'attrs', jsonb_build_object('id', pg_temp.g('x_rita'))),
+      jsonb_build_object('type', 'mention', 'attrs', jsonb_build_object('id', uuidv7())))),
+    jsonb_build_object('type', 'bulletList', 'content', jsonb_build_array(
+      jsonb_build_object('type', 'listItem', 'content', jsonb_build_array(
+        jsonb_build_object('type', 'paragraph', 'content', jsonb_build_array(
+          jsonb_build_object('type', 'text', 'text', 'first'))),
+        jsonb_build_object('type', 'paragraph', 'content', jsonb_build_array(
+          jsonb_build_object('type', 'text', 'text', 'second'))))))),
+    jsonb_build_object('type', 'blockquote', 'content', jsonb_build_array(
+      jsonb_build_object('type', 'paragraph', 'content', jsonb_build_array(
+        jsonb_build_object('type', 'mention', 'attrs', jsonb_build_object('id', pg_temp.g('x_table'))))))),
+    jsonb_build_object('type', 'codeBlock', 'content', jsonb_build_array(
+      jsonb_build_object('type', 'text', 'text', E'a\nb'))),
+    jsonb_build_object('type', 'codeBlock'),
+    jsonb_build_object('type', 'paragraph')));
+  v_body text := message_body(v_content);
+begin
+  assert v_body = E'see [document] @sec_rita@someone\n- first\nsecond\n[table]\na\nb', 'the body: ' || v_body;
+  assert position('Sec mine' in v_body) = 0, 'a title in a body';
+end $$;
+
+-- ---- Catalog probes of docs/security-review.md, section 1 ---------------------------------
+-- Run as the owner. They hold for everything this file created above as well (tables of
+-- users, their views), which is the point: a new table or function must not open a door.
+do $$
+declare
+  v text;
+begin
+  -- Probe 1: no security definer function without a pinned search_path.
+  select string_agg(p.proname, ', ') into v
+  from pg_proc p
+  where p.pronamespace = current_schema()::regnamespace and p.prosecdef
+    and not exists (select 1 from unnest(coalesce(p.proconfig, '{}')) c where c like 'search_path=%');
+  assert v is null, 'security definer without search_path: ' || v;
+
+  -- Probe 2: readable without row level security are only the catalog, the workflows,
+  -- core_ref, membership, session and the migration list.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
+    and not c.relispartition and not c.relrowsecurity
+    and has_any_column_privilege('app_user', c.oid, 'select')
+    and c.relname not in ('facet_def', 'column_def', 'column_choice', 'workflow', 'workflow_state',
+                          'workflow_transition', 'container_workflow', 'core_ref', 'membership',
+                          'session', 'schema_migration');
+  assert v is null, 'readable without row level security: ' || v;
+
+  -- Probe 3: direct writes, column grants included (the checklist's query misses those).
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
+    and not c.relispartition
+    and (has_any_column_privilege('app_user', c.oid, 'insert')
+         or has_any_column_privilege('app_user', c.oid, 'update')
+         or has_table_privilege('app_user', c.oid, 'delete'))
+    and c.relname !~ '^row_[0-9]+$'
+    and c.relname not in ('space', 'document', 'channel', 'ticket', 'read_marker', 'session',
+                          'notification', 'tag', 'template');
+  assert v is null, 'writable by the application role: ' || v;
+  -- ... and each of them except session is guarded by row level security.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p')
+    and not c.relispartition and not c.relrowsecurity and c.relname <> 'session'
+    and (has_any_column_privilege('app_user', c.oid, 'insert')
+         or has_any_column_privilege('app_user', c.oid, 'update')
+         or has_table_privilege('app_user', c.oid, 'delete'));
+  assert v is null, 'writable without row level security: ' || v;
+
+  -- Probe 4: every view runs with the caller's rights.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind = 'v'
+    and not coalesce('security_invoker=true' = any (c.reloptions), false);
+  assert v is null, 'view without security_invoker: ' || v;
+
+  -- Probe 5: no partition is reachable directly.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relispartition
+    and has_any_column_privilege('app_user', c.oid, 'select');
+  assert v is null, 'partition readable directly: ' || v;
+
+  -- Probe 6: row level security without a read policy.
+  select string_agg(c.relname, ', ') into v
+  from pg_class c
+  where c.relnamespace = current_schema()::regnamespace and c.relkind in ('r', 'p') and c.relrowsecurity
+    and has_any_column_privilege('app_user', c.oid, 'select')
+    and not exists (select 1 from pg_policy p where p.polrelid = c.oid and p.polcmd in ('r', '*'));
+  assert v is null, 'row level security without a read policy: ' || v;
+
+  -- Probe 8: the internal helpers stay closed to the application role.
+  select string_agg(n, ', ') into v
+  from unnest(array['acl_recompute', 'acl_rematerialize', 'facet_secure', 'facet_view_refresh',
+                    'mention_people', 'notification_add', 'object_create', 'object_guard_structural',
+                    'principal_has_right', 'refs_replace', 'object_within', 'workflow_for',
+                    'container_write_guard', 'message_body', 'message_body_lines',
+                    'message_mention_text']) n
+  where exists (select 1 from pg_proc p
+                where p.pronamespace = current_schema()::regnamespace and p.proname = n
+                  and has_function_privilege('app_user', p.oid, 'execute'));
+  assert v is null, 'internal function callable by the application role: ' || v;
+
+  -- Probe 9: no schema changes, no credentials, no ACL entries.
+  assert not has_schema_privilege('app_user', current_schema(), 'create'), 'app_user may create in the schema';
+  assert not has_any_column_privilege('app_user', 'credential', 'select'), 'app_user reads credentials';
+  assert not has_any_column_privilege('app_user', 'acl_entry', 'select'), 'app_user reads acl entries';
+end $$;
+
 select 'all checks passed' as result;
 rollback;

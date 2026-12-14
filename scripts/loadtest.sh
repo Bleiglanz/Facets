@@ -40,6 +40,8 @@ if [ -n "${LOAD_KEEP:-}" ] && [ -f "$OUT/data.json" ] && [ "$(seeded)" -ge "$USE
   echo "reusing the seeded database $DB"
   export DATABASE_URL="postgres://facets_app:$APP_PW@$HOSTPORT/$DB"
   export MIGRATE_DATABASE_URL="postgres://facets_owner:$OWNER_PW@$HOSTPORT/$DB"
+  # The server does not migrate; a seeded database may be older than the build.
+  target/release/facets migrate
 else
   while IFS= read -r line; do export "${line?}"; done < <(TEST_ADMIN_URL="$ADMIN" scripts/fresh-db.sh "$DB")
   target/release/facets migrate
@@ -49,7 +51,7 @@ fi
 
 export FILES_DIR="$OUT/files" RUST_LOG="${RUST_LOG:-warn}" LOG_FORMAT=text
 export PUBLIC_URL="http://127.0.0.1:$PORT" BIND_ADDR="127.0.0.1:$PORT"
-target/release/facets serve > "$OUT/server.log" 2>&1 &
+env -u MIGRATE_DATABASE_URL target/release/facets serve > "$OUT/server.log" 2>&1 &
 SERVER=$!
 cleanup() {
   kill "$SERVER" 2>/dev/null || true

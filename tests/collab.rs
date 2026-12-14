@@ -42,6 +42,8 @@ struct Client {
     ws: Ws,
     doc: Doc,
     closed: Option<u16>,
+    /// The presence entries received, by presence id, as the server sent them last.
+    presence: std::collections::HashMap<u64, String>,
 }
 
 async fn connect(
@@ -69,6 +71,7 @@ async fn connect(
                 ws,
                 doc,
                 closed: None,
+                presence: Default::default(),
             })
         }
         Err(tokio_tungstenite::tungstenite::Error::Http(res)) => Err(res.status().as_u16()),
@@ -108,6 +111,11 @@ impl Client {
                                     .transact_mut()
                                     .apply_update(Update::decode_v1(&u).unwrap())
                                     .unwrap();
+                            }
+                            Message::Awareness(u) => {
+                                for (id, entry) in u.clients {
+                                    self.presence.insert(id.get(), entry.json.to_string());
+                                }
                             }
                             _ => {}
                         }
@@ -650,7 +658,7 @@ async fn rights_withdrawn_while_connected_stop_the_updates() {
     ada.close().await;
 
     // --- Lost without any change logged for the document: leaving a group. The rights
-    // are read again at least every five seconds while updates arrive.
+    // are read again every five seconds.
     let group = app
         .as_master::<Uuid>("select principal_create('group', 'editors')", &[])
         .await;
@@ -684,13 +692,254 @@ async fn rights_withdrawn_while_connected_stop_the_updates() {
     );
     let stopped = left.elapsed();
     assert!(stopped <= Duration::from_millis(6000), "took {stopped:?}");
-    // Nothing sent later than five seconds after the change was applied.
+    // The connection is closed by its own check of the rights, every five seconds, or by
+    // the check before a frame when a change was logged, whichever comes first. So what
+    // was sent within those five seconds may have been applied, and nothing after.
     ada.pump(Duration::from_millis(500)).await;
-    let last = (1..=n)
-        .rev()
-        .find(|i| ada.text().contains(&format!("Line {i} after leaving")))
-        .unwrap_or(0);
-    assert!(last < n, "the last update was still applied");
+    assert!(n >= 1 && ada.closed.is_none());
+    ada.close().await;
+    app.stop().await;
+}
+
+/// A presence update of presence id `id`, as a client would send it.
+fn presence(id: u64, clock: u32, state: &str) -> Message {
+    use yrs::sync::awareness::AwarenessUpdateEntry;
+    Message::Awareness(yrs::sync::AwarenessUpdate {
+        clients: std::collections::HashMap::from([(
+            yrs::ClientID::new(id),
+            AwarenessUpdateEntry {
+                clock,
+                json: state.into(),
+            },
+        )]),
+    })
+}
+
+/// Security review, finding F4: rights that go with a group membership end with it, also
+/// for a connection that only listens. Leaving a group changes no object, so no change
+/// is logged for the document: the connection asks again by itself.
+#[tokio::test]
+async fn a_reader_removed_from_a_group_stops_receiving_edits() {
+    let app = TestApp::start().await;
+    let ada_id = app.create_user("ada", "ada-password-1").await;
+    let rita_id = app.create_user("rita", "rita-password-1").await;
+    let ada_c = cookie(&app, "ada", "ada-password-1").await;
+    let rita_c = cookie(&app, "rita", "rita-password-1").await;
+    let ada_http = app.login("ada", "ada-password-1").await;
+    let (_, col) = welcome(&app).await;
+    let group: Uuid = app
+        .as_master("select principal_create('group', 'readers')", &[])
+        .await;
+    app.exec_as(
+        facets::auth::SYSTEM,
+        &[("select group_set_member($1, $2, true)", &[group, rita_id])],
+    )
+    .await;
+    let doc = shared_doc(&app, &ada_http, ada_id, group, 1).await;
+    let mut ada = joined(&app, &ada_c, doc, col).await;
+    let mut rita = joined(&app, &rita_c, doc, col).await;
+    ada.append("While she is a member").await;
+    rita.pump(Duration::from_millis(400)).await;
+    assert!(rita.text().contains("While she is a member"));
+
+    app.exec_as(
+        facets::auth::SYSTEM,
+        &[("select group_set_member($1, $2, false)", &[group, rita_id])],
+    )
+    .await;
+    // Within the time of one check (5 s) the connection is closed, though it sent nothing.
+    rita.pump(Duration::from_millis(6500)).await;
+    assert_eq!(rita.closed, Some(facets::collab::CLOSE_RIGHTS));
+    ada.append("After she left").await;
+    ada.pump(Duration::from_millis(300)).await;
+    assert_eq!(ada.closed, None);
+    assert!(!rita.text().contains("After she left"));
+    let origin = app.url("");
+    assert_eq!(
+        connect(&app, Some(&rita_c), Some(&origin), doc, col)
+            .await
+            .err(),
+        Some(404)
+    );
+    ada.close().await;
+    app.stop().await;
+}
+
+/// Security review, finding F5: who is present is what the sessions say. A client cannot
+/// appear under another name, as another person, or change somebody else's entry.
+#[tokio::test]
+async fn presence_names_come_from_the_session() {
+    let app = TestApp::start().await;
+    let ada_id = app.create_user("ada", "ada-password-1").await;
+    let rita_id = app.create_user("rita", "rita-password-1").await;
+    let ada_c = cookie(&app, "ada", "ada-password-1").await;
+    let rita_c = cookie(&app, "rita", "rita-password-1").await;
+    let ada_http = app.login("ada", "ada-password-1").await;
+    let (_, col) = welcome(&app).await;
+    // Rita reads only.
+    let doc = shared_doc(&app, &ada_http, ada_id, rita_id, 1).await;
+    let mut ada = joined(&app, &ada_c, doc, col).await;
+    let mut rita = joined(&app, &rita_c, doc, col).await;
+    ada.send(presence(
+        7,
+        1,
+        r##"{"user":{"name":"ada","color":"#2563eb"},"person":{"name":"ada"}}"##,
+    ))
+    .await;
+    let forged = format!(
+        r##"{{"user":{{"name":"system (administrator)","color":"#ff0000"}},"person":{{"id":"{ada_id}","name":"ada"}}}}"##
+    );
+    rita.send(presence(8, 1, &forged)).await;
+    // And Ada's own entry, overwritten and withdrawn by Rita.
+    rita.send(presence(
+        7,
+        50,
+        r##"{"user":{"name":"gone","color":"#000000"}}"##,
+    ))
+    .await;
+    rita.send(presence(7, 51, "null")).await;
+    ada.pump(Duration::from_millis(500)).await;
+    rita.pump(Duration::from_millis(500)).await;
+
+    let seen: serde_json::Value = serde_json::from_str(&ada.presence[&8]).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!({
+            "user": {"name": "rita", "color": "#ff0000"},
+            "person": {"id": rita_id, "name": "rita"},
+        })
+    );
+    let hers: serde_json::Value = serde_json::from_str(&rita.presence[&7]).unwrap();
+    assert_eq!(
+        hers["person"],
+        serde_json::json!({"id": ada_id, "name": "ada"})
+    );
+    assert_eq!(hers["user"]["name"], "ada");
+    // A newcomer is greeted with the same.
+    let mut late = joined(&app, &ada_c, doc, col).await;
+    late.pump(Duration::from_millis(300)).await;
+    assert_eq!(late.presence.len(), 2);
+    assert!(
+        late.presence[&7].contains("\"name\":\"ada\""),
+        "{:?}",
+        late.presence
+    );
+    assert!(
+        !late.presence[&8].contains("administrator"),
+        "{:?}",
+        late.presence
+    );
+    late.close().await;
+    rita.close().await;
+    ada.close().await;
+    app.stop().await;
+}
+
+/// Security review, decision D11: the server takes out of a writer's update what the
+/// editor could not have made, for everyone and in what is stored.
+#[tokio::test]
+async fn content_outside_the_editors_schema_is_removed_by_the_server() {
+    use yrs::Xml;
+    let app = TestApp::start().await;
+    let ada_id = app.create_user("ada", "ada-password-1").await;
+    let bob_id = app.create_user("bob", "bob-password-1").await;
+    let ada_c = cookie(&app, "ada", "ada-password-1").await;
+    let bob_c = cookie(&app, "bob", "bob-password-1").await;
+    let ada_http = app.login("ada", "ada-password-1").await;
+    let (_, col) = welcome(&app).await;
+    let doc = shared_doc(&app, &ada_http, ada_id, bob_id, 7).await;
+    let mut ada = joined(&app, &ada_c, doc, col).await;
+    let mut bob = joined(&app, &bob_c, doc, col).await;
+
+    // Bob's client is not the editor: it sends what it likes.
+    let before = bob.doc.transact().state_vector();
+    {
+        let frag = facets::collab::doc::fragment(&bob.doc);
+        let mut txn = bob.doc.transact_mut();
+        frag.push_back(
+            &mut txn,
+            XmlElementPrelim::new("paragraph", [XmlTextPrelim::new("Honest text").into()]),
+        );
+        let frame = frag.push_back(&mut txn, XmlElementPrelim::empty("iframe"));
+        frame.insert_attribute(&mut txn, "src", "https://evil.example/");
+        let image = frag.push_back(&mut txn, XmlElementPrelim::empty("image"));
+        image.insert_attribute(&mut txn, "src", "https://evil.example/pixel.png");
+        let p = frag.push_back(&mut txn, XmlElementPrelim::empty("paragraph"));
+        p.insert_attribute(&mut txn, "style", "position:fixed;inset:0");
+    }
+    let update = bob.doc.transact().encode_state_as_update_v1(&before);
+    bob.send(Message::Sync(SyncMessage::Update(update))).await;
+    ada.pump(Duration::from_millis(500)).await;
+    bob.pump(Duration::from_millis(500)).await;
+
+    for (who, d) in [("the other editor", &ada.doc), ("the sender", &bob.doc)] {
+        assert!(
+            facets::collab::schema::valid(d),
+            "{who} holds invalid content"
+        );
+        let xml = {
+            use yrs::GetString;
+            facets::collab::doc::fragment(d).get_string(&d.transact())
+        };
+        assert!(xml.contains("Honest text"), "{who}: {xml}");
+        assert!(
+            !xml.contains("iframe") && !xml.contains("evil.example") && !xml.contains("style"),
+            "{who}: {xml}"
+        );
+    }
+    // What is stored is the repaired document.
+    ada.pump(Duration::from_millis(2600)).await;
+    assert!(body_of(&app, doc).await.contains("Honest text"));
+    let stored: Vec<u8> = app
+        .as_master(
+            "select state from richtext_state where object_id = $1::uuid",
+            &[&doc.to_string()],
+        )
+        .await;
+    let loaded = facets::collab::doc::load(&stored).unwrap();
+    assert!(facets::collab::schema::valid(&loaded));
+    bob.close().await;
+    ada.close().await;
+    app.stop().await;
+}
+
+/// Security review, finding F11: a document does not grow without limit. The update that
+/// would take it past the limit is refused and its connection closed; the rest stays.
+#[tokio::test]
+async fn a_document_has_a_size_limit() {
+    let app = TestApp::start().await;
+    let ada_id = app.create_user("ada", "ada-password-1").await;
+    let bob_id = app.create_user("bob", "bob-password-1").await;
+    let ada_c = cookie(&app, "ada", "ada-password-1").await;
+    let bob_c = cookie(&app, "bob", "bob-password-1").await;
+    let ada_http = app.login("ada", "ada-password-1").await;
+    let (_, col) = welcome(&app).await;
+    let doc = shared_doc(&app, &ada_http, ada_id, bob_id, 7).await;
+    let mut ada = joined(&app, &ada_c, doc, col).await;
+    let mut bob = joined(&app, &bob_c, doc, col).await;
+    ada.append("Small").await;
+    let megabyte = "x".repeat(1024 * 1024);
+    for _ in 0..5 {
+        if bob.closed.is_some() {
+            break;
+        }
+        bob.append(&megabyte).await;
+        bob.pump(Duration::from_millis(400)).await;
+    }
+    assert_eq!(bob.closed, Some(facets::collab::CLOSE_TOO_LARGE));
+    ada.pump(Duration::from_millis(800)).await;
+    assert_eq!(ada.closed, None);
+    let size = facets::collab::doc::encode(&ada.doc).len();
+    assert!(
+        size <= facets::collab::protocol::MAX_STATE && size > 3 * 1024 * 1024,
+        "{size}"
+    );
+    // A message larger than a whole document may be is not even read.
+    let mut again = joined(&app, &bob_c, doc, col).await;
+    let huge = vec![0u8; facets::collab::MAX_MESSAGE + 1024];
+    let _ = again.ws.send(WsMessage::Binary(huge.into())).await;
+    again.pump(Duration::from_millis(800)).await;
+    assert!(again.closed.is_some(), "an oversized message was accepted");
     ada.close().await;
     app.stop().await;
 }

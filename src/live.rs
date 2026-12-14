@@ -100,6 +100,11 @@ impl Hub {
         self.connections.close_session(session)
     }
 
+    /// The sessions (by the hash of their token) that hold an open stream or socket.
+    pub fn sessions_with_connections(&self) -> Vec<Vec<u8>> {
+        self.connections.session_keys()
+    }
+
     /// Open event streams of `session` (for tests and diagnostics).
     pub fn open_streams(&self, session: &[u8]) -> usize {
         self.connections.open(session, Kind::Stream)

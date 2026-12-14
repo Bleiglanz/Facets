@@ -165,3 +165,24 @@ pub async fn grant(
         .await?;
     Ok(())
 }
+
+/// Whether the object, or something inside it that the caller can read, has an access
+/// list of its own. A copy does not take access lists along (it takes the access of the
+/// place it lands in), so whoever copies should know that there was something to lose.
+pub async fn restricted_inside(conn: &mut PgConnection, id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "with recursive sub as (
+           select $1::uuid as id
+           union all
+           select c.id from object c join sub on c.container_id = sub.id
+           where c.deleted_at is null)
+         select (select i.is_override from acl_info($1) i)
+             or exists (select 1 from sub s
+                        join object o on o.id = s.id
+                        join object p on p.id = o.container_id
+                        where s.id <> $1 and o.acl_id <> p.acl_id)",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await?)
+}

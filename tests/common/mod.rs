@@ -62,6 +62,7 @@ pub async fn fresh_db() -> TestDb {
     for stmt in [
         "alter role facets_app set idle_in_transaction_session_timeout = '15s'",
         "alter role facets_app set lock_timeout = '5s'",
+        "alter role facets_app set statement_timeout = '10s'",
     ] {
         sqlx::raw_sql(stmt).execute(&mut admin).await.unwrap();
     }
@@ -186,7 +187,8 @@ impl TestApp {
         let base = format!("http://127.0.0.1:{}", addr.port());
         let cfg = Config {
             database_url: db.app_url.clone(),
-            migrate_database_url: None,
+            migrate_url_set: false,
+            trust_forwarded_for: false,
             bind_addr: addr,
             public_url: base.clone(),
             session_ttl_days: 14,
@@ -309,8 +311,15 @@ impl TestApp {
         c
     }
 
+    /// A client signed in as the master. The password is set the first time only:
+    /// setting a password ends the sessions of its user, also the master's earlier ones.
     pub async fn master(&self) -> reqwest::Client {
-        self.set_master_password().await;
+        let known: bool = self
+            .as_master("select exists (select 1 from auth_lookup('system'))", &[])
+            .await;
+        if !known {
+            self.set_master_password().await;
+        }
         self.login("system", MASTER_PW).await
     }
 
